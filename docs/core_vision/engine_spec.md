@@ -404,6 +404,7 @@ If a mod is removed or fails to load, unknown materials, items, objects, entitie
 ### 13.1 Scene-level boundary with a Vulkan backend
 
 - Presentation consumes read-only extracted snapshots; it never owns or mutates authoritative state.
+- The same view gives the same picture anywhere in the world, pixel for pixel. Positions are subtracted as integers before they become `f32`.
 - `hs_render` describes **what** to draw, plus backend-neutral work such as meshing. Backends decide **how**:
   - **Vulkan 1.3** (primary GPU backend via `ash`, owning all GPU handles, memory allocation, pipelines, and command submission privately). There is no general GPU abstraction layer around it.
   - **Headless backend** for client tests in CI. The dedicated server contains no renderer at all.
@@ -411,7 +412,7 @@ If a mod is removed or fails to load, unknown materials, items, objects, entitie
 
 ### 13.2 Shaders, resource packs, and shader packs
 
-- Shaders are written in WGSL and compiled by the engine with `naga`, both for the engine and for packs.
+- Shaders are written in WGSL and compiled by the engine with `naga`, both for the engine and for packs. Every compiled shader must pass full validation, without exceptions.
 - Resource packs override textures, meshes, audio, UI skins, and material parameters via logical IDs without altering gameplay authority.
 - Shader packs plug into validated engine extension points (surface materials, water, foliage, sky, post-processing) and are compiled/validated by the engine, with bounds checks inserted. A pack that fails falls back to the engine's shader. Mods never receive raw Vulkan access.
 
@@ -423,11 +424,11 @@ Beyond the full-detail radius, clients generate coarse terrain themselves using 
 
 - Game screens, HUD, and controls are built by client mod components from engine widgets, layout, and text. Input arrives as named, rebindable actions.
 - The engine provides positional audio with occlusion, music, and particles, triggered by mods.
-- Debug tools use a separate UI that does not depend on mods.
+- Debug tools use a separate UI (`egui`) that does not depend on mods.
 
 ### 13.5 Built-in debug infrastructure
 
-Debug inspection is first-class engine infrastructure from the first window onward, including overlays and inspectors for:
+Debug inspection is first-class engine infrastructure from the first window onward. Each overlay or inspector arrives together with the system it inspects:
 
 - `i64` coordinates, spaces, chunk/region boundaries, and halo/dirty-revision state.
 - Normal vs. microvoxel cell inspection and palette/provenance trace.
@@ -446,6 +447,7 @@ Debug inspection is first-class engine infrastructure from the first window onwa
 | Multiplayer | 8 players |
 | Platforms | Windows and Linux |
 | Reference hardware | 1080p at 60 fps on a GTX 1060-class GPU |
+| Required graphics | A GPU and driver with Vulkan 1.3 |
 | World size | Configured per world, within the limit in 2.1 |
 
 Performance is judged on the reference hardware, not on a faster development machine.
@@ -507,6 +509,7 @@ Recorded so they are not reopened by accident. "Old engine" means measurements f
 - **No general GPU layer (13.1).** Rendering was by far the largest part of the old engine, at 180 files. A second GPU backend is not planned.
 - **WGSL and `naga` (13.2).** Pure Rust, no toolchain to install, and able to validate shader packs at runtime.
 - **Vulkan 1.3 (13.1).** The last `ash` release is from April 2024 and covers 1.3 fully.
+- **`egui` for debug tools (13.4).** Every inspector would otherwise need its own layout, scrolling, and input code.
 - **"Replication", not "NetworkWorld" (1).** "Network" means power, fluid, and item networks in this engine.
 - **QUIC (10.1).** Encryption and congestion control come with it. The old engine's own UDP protocol lacked both.
 

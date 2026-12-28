@@ -138,7 +138,7 @@ heartstead/
 
 Crates are created when the roadmap reaches them, not all at once.
 
-Dependencies point strictly inward toward `hs_core` and `wit/`. Neither `engine/*` nor `apps/server` may depend on anything in `mods/`. `apps/server` may not depend on `hs_client`, `hs_ui`, `hs_audio`, or any `hs_render*` crate. Mods depend only on `sdk/`.
+Dependencies point strictly inward toward `hs_core` and `wit/`. Neither `engine/*` nor `apps/server` may depend on anything in `mods/`. `apps/server` may not depend on `hs_client`, `hs_ui`, `hs_audio`, or any `hs_render*` crate. Mods depend only on `sdk/`. `hs_render_vk` is the only crate that may contain `unsafe` code.
 
 ---
 
