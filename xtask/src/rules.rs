@@ -19,8 +19,9 @@ pub struct Dep {
     pub test_only: bool,
 }
 
-/// Crates that may set their own lints, for example to use `unsafe`.
-const OWN_LINTS: &[&str] = &[];
+/// Crates that may set their own lints. The workspace lints forbid `unsafe`, which every call to
+/// Vulkan needs.
+const OWN_LINTS: &[&str] = &["hs_render_vk"];
 
 /// Describes every broken rule in one line each.
 pub fn violations(crates: &[Crate]) -> Vec<String> {
@@ -229,6 +230,17 @@ mod tests {
         let mut plain = krate("engine/hs_net", &[]);
         plain.uses_workspace_lints = false;
         assert_one(&[plain], &["hs_net", "lints"]);
+    }
+
+    #[test]
+    fn only_the_vulkan_crate_may_use_unsafe_code() {
+        let mut vulkan = krate("engine/hs_render_vk", &[]);
+        vulkan.uses_workspace_lints = false;
+        assert_eq!(violations(&[vulkan]), Vec::<String>::new());
+        // Not even one with a similar name.
+        let mut other = krate("engine/hs_render", &[]);
+        other.uses_workspace_lints = false;
+        assert_one(&[other], &["hs_render ", "lints"]);
     }
 
     #[test]

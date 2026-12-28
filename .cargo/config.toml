@@ -1,2 +1,7 @@
 [alias]
 xtask = "run --quiet --package xtask --"
+
+# Overlays of other programs, such as Steam, hook into everything that uses Vulkan. Without them,
+# tests and measurements only depend on this project.
+[env]
+VK_LOADER_LAYERS_DISABLE = "~implicit~"
