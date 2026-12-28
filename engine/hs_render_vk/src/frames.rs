@@ -3,7 +3,11 @@
 //! Each piece has a number, starting at 1. A counter on the graphics card shows the number of the
 //! last finished one. Whatever a piece may still use is kept until the counter has reached it.
 
-use std::{collections::VecDeque, sync::Arc, time::Duration};
+use std::{
+    collections::VecDeque,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use ash::vk;
 
@@ -46,6 +50,8 @@ pub(crate) struct Frames {
     /// Things to drop once the piece with that number is finished, lowest number first.
     retired: VecDeque<(u64, Box<dyn Send>)>,
     pub gpu_time: Option<Duration>,
+    /// Time spent waiting since the last `begin`, including that one.
+    pub waited: Duration,
 }
 
 impl Frames {
@@ -101,6 +107,7 @@ impl Frames {
             slots,
             retired: VecDeque::new(),
             gpu_time: None,
+            waited: Duration::ZERO,
         })
     }
 
@@ -108,7 +115,9 @@ impl Frames {
     /// be abandoned by not handing it over.
     pub fn begin(&mut self) -> Result<Work, VulkanError> {
         let next = self.submitted + 1;
+        let start = Instant::now();
         self.wait_for(next.saturating_sub(IN_PROGRESS as u64))?;
+        self.waited = start.elapsed();
 
         let index = (next % IN_PROGRESS as u64) as usize;
         self.read_times(index);

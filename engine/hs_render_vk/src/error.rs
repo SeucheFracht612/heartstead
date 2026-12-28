@@ -12,7 +12,10 @@ pub enum VulkanError {
     NotInstalled(String),
     #[error("The Vulkan validation layers were not found. They are part of the Vulkan SDK.")]
     NoValidation,
-    #[error("No graphics card with a driver for Vulkan 1.3 was found. {}", list(.found))]
+    #[error(
+        "No graphics card with a driver for Vulkan 1.3 was found. Installing a current driver may \
+         help. {}", list(.found)
+    )]
     NoUsableGpu { found: Vec<String> },
     #[error("There is no usable graphics card called \"{wanted}\". {}", list(.found))]
     UnknownGpu { wanted: String, found: Vec<String> },

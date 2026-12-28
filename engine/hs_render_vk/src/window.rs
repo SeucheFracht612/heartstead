@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Instant};
 
 use ash::{khr, vk};
 use hs_render::{Drawn, Frame, ImageChanges, RenderError, Renderer};
@@ -260,11 +260,13 @@ impl WindowRenderer {
         self.painter.check(frame, chain.size)?;
         let work = self.painter.frames.begin()?;
         let available = self.available[work.slot].raw;
+        let start = Instant::now();
         // SAFETY: the semaphore is free, because the last work in this slot is finished.
         let next = unsafe {
             let none = vk::Fence::null();
             (self.functions).acquire_next_image(chain.raw.raw, PATIENCE_NS, available, none)
         };
+        self.painter.frames.waited += start.elapsed();
         let picture = match next {
             // Even if the picture no longer fits perfectly, it has to be used now.
             Ok((picture, _)) => picture,
@@ -294,8 +296,11 @@ impl WindowRenderer {
             .wait_semaphores(&wait)
             .swapchains(&chains)
             .image_indices(&index);
+        // Depending on the driver, this is where it waits for the screen.
+        let start = Instant::now();
         // SAFETY: the picture was acquired from this chain, and drawing signals the semaphore.
         let shown = unsafe { (self.functions).queue_present(self.painter.gpu.queue, &info) };
+        self.painter.frames.waited += start.elapsed();
         match shown {
             Ok(false) => {}
             // It still works, but would work better with new pictures. Some systems always say so,

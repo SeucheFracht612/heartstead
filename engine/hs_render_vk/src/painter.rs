@@ -131,6 +131,8 @@ pub struct Stats {
     pub gpu_name: String,
     /// How long the graphics card took to draw the last measured frame, if it can tell.
     pub gpu_time: Option<Duration>,
+    /// How much of the last call to `draw` was spent waiting for the graphics card or the screen.
+    pub waited: Duration,
     /// Bytes of graphics memory in use.
     pub memory_used: u64,
     /// Bytes of graphics memory taken from the system, including what is kept for later.
@@ -202,6 +204,7 @@ impl Painter {
         Stats {
             gpu_name: self.gpu.name.clone(),
             gpu_time: self.frames.gpu_time,
+            waited: self.frames.waited,
             memory_used,
             memory_reserved,
         }

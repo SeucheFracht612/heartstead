@@ -111,8 +111,8 @@ mod tests {
         let error = choose(&found[..2], None).unwrap_err().to_string();
         assert_eq!(
             error,
-            "No graphics card with a driver for Vulkan 1.3 was found. \
-             Found: Old (Vulkan 1.2), Blind (cannot draw to this window)."
+            "No graphics card with a driver for Vulkan 1.3 was found. Installing a current driver \
+             may help. Found: Old (Vulkan 1.2), Blind (cannot draw to this window)."
         );
         let error = choose(&[], None).unwrap_err().to_string();
         assert!(error.ends_with("There is none at all."), "{error}");
