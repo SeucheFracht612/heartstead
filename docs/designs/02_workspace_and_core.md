@@ -1,7 +1,7 @@
 # Chunk 2: workspace and core
 
 **Date:** 2026-12-28
-**Status:** Proposed
+**Status:** Approved
 **Spec:** sections 2, 8.1, 9.3, and 14 of the [Engine Specification](../core_vision/engine_spec.md), and section 3 of the [Architecture Overview](../core_vision/architecture_overview.md)
 
 ## Goal
