@@ -118,7 +118,8 @@ fn listen(client: &mut Client) -> (usize, Duration) {
 /// Changes voxels close to each other, a bit like digging or building.
 fn dig(transaction: &mut Transaction, rng: &mut Rng, count: usize) -> Result<(), WriteError> {
     let mut pick = |size: u32| i64::from(rng.below(size));
-    let corner = [pick(500) - 250, pick(200) - 100, pick(500) - 250];
+    // Even the largest one stays inside the loaded world.
+    let corner = [pick(500) - 250, pick(120) - 110, pick(500) - 250];
     let to = pick(3) as u32;
     for index in 0..count as i64 {
         let (x, y, z) = (index % 16, index / 256, index / 16 % 16);
@@ -133,6 +134,8 @@ fn ms(time: Duration) -> f64 {
 }
 
 fn transactions(server: &mut Server) {
+    // Forgets the clients of the other measurements.
+    server.tick();
     println!("transactions                        kept    taken back");
     let mut rng = Rng::new(Seed(2));
     for (count, repeats) in [(1, 20_000), (100, 2000), (1000, 300), (65_536, 10)] {
@@ -208,30 +211,33 @@ fn eight_clients(server: &mut Server, name: &Name) -> Duration {
     println!("ticks with 8 clients              average   slowest");
     let mut rng = Rng::new(Seed(3));
     let mut step = 0;
-    let mut result = Duration::ZERO;
-    for (label, moving, commands) in [
-        ("nothing happens", 0, 0),
-        ("4 commands each", 0, 4),
-        ("4 commands each, all moving", 8, 4),
+    let mut busy = Duration::ZERO;
+    for (label, ticks_per_chunk, commands) in [
+        ("nothing happens", None, 0),
+        ("4 commands each", None, 4),
+        // About as fast as a falling player.
+        ("and all moving at 32 m/s", Some(30), 4),
+        ("and all in a new chunk", Some(1), 4),
     ] {
         let (average, slowest) = measure(300, || {
             step += 1;
-            for client in &mut clients[..moving] {
-                client.look(view(step % (2 * MARGIN) - MARGIN));
-            }
-            for client in &mut clients {
+            for (index, client) in clients.iter_mut().enumerate() {
+                if let Some(ticks) = ticks_per_chunk
+                    && (step + index as i64 * 4) % ticks == 0
+                {
+                    client.look(view(step / ticks % (2 * MARGIN) - MARGIN));
+                }
                 for _ in 0..commands {
-                    client
-                        .command(name, rng.next_u64().to_le_bytes().to_vec())
-                        .unwrap();
+                    let seed = rng.next_u64().to_le_bytes();
+                    client.command(name, seed.to_vec()).unwrap();
                 }
             }
             let start = Instant::now();
             server.tick();
             let time = start.elapsed();
-            clients.iter_mut().for_each(|client| {
+            for client in &mut clients {
                 listen(client);
-            });
+            }
             time
         });
         println!(
@@ -239,9 +245,11 @@ fn eight_clients(server: &mut Server, name: &Name) -> Duration {
             ms(average),
             ms(slowest)
         );
-        result = average;
+        if ticks_per_chunk == Some(30) {
+            busy = average;
+        }
     }
-    result
+    busy
 }
 
 fn main() -> ExitCode {
