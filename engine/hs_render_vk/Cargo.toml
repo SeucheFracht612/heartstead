@@ -1,0 +1,27 @@
+[package]
+name = "hs_render_vk"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+ash.workspace = true
+ash-window.workspace = true
+bytemuck.workspace = true
+glam.workspace = true
+gpu-allocator.workspace = true
+hs_render.workspace = true
+naga.workspace = true
+raw-window-handle.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+hs_core.workspace = true
+
+# Not the workspace lints, because those forbid `unsafe` and every call to Vulkan needs it.
+# `cargo xtask check` makes sure that this stays the only exception.
+[lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
