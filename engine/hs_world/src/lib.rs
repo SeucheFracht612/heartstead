@@ -3,6 +3,7 @@
 //! This crate stores and finds things. It does not know what a material is called or how it
 //! behaves, and it does not decide who may change what.
 
+mod bricks;
 pub mod chunk;
 pub mod grid;
 pub mod material;

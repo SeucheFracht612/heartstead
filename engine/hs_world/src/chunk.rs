@@ -7,7 +7,7 @@ use hs_core::{
     pos::{LocalPos, MicroPos},
 };
 
-use crate::{material::MaterialId, packed::PackedGrid};
+use crate::{bricks::BrickMap, material::MaterialId, packed::PackedGrid};
 
 /// The content of a chunk.
 ///
@@ -20,8 +20,8 @@ use crate::{material::MaterialId, packed::PackedGrid};
 pub struct Chunk {
     /// The material of whole voxels, and the parent of refined ones.
     solids: PackedGrid<MaterialId, { LocalPos::COUNT }>,
-    /// Sorted by position. `None` instead of an empty list.
-    bricks: Option<Arc<Vec<(LocalPos, Brick)>>>,
+    /// `None` if no voxel is refined.
+    bricks: Option<Arc<BrickMap>>,
     /// The default where there is no fluid.
     fluids: PackedGrid<Fluid, { LocalPos::COUNT }>,
 }
@@ -147,12 +147,12 @@ impl Chunk {
 
     pub fn cell(&self, pos: LocalPos) -> Cell<'_> {
         let material = self.solids.get(pos.index());
-        let solid = match self.find(pos) {
-            Ok(index) => Solid::Refined {
+        let solid = match self.brick(pos) {
+            Some(brick) => Solid::Refined {
                 parent: material,
-                brick: &self.bricks()[index].1,
+                brick,
             },
-            Err(_) => Solid::Whole(material),
+            None => Solid::Whole(material),
         };
         let fluid = self.fluids.get(pos.index());
         Cell {
@@ -172,14 +172,14 @@ impl Chunk {
 
     /// All refined voxels in index order.
     pub fn refined(&self) -> impl Iterator<Item = (LocalPos, &Brick)> {
-        self.bricks().iter().map(|(pos, brick)| (*pos, brick))
+        self.bricks.iter().flat_map(|bricks| bricks.iter())
     }
 
     /// The material of the whole chunk, if it is the same everywhere. Ignores fluid.
     pub fn uniform_solid(&self) -> Option<MaterialId> {
         self.solids
             .uniform_value()
-            .filter(|_| self.bricks().is_empty())
+            .filter(|_| self.bricks.is_none())
     }
 
     /// Uses as little memory as possible without changing the content.
@@ -191,8 +191,10 @@ impl Chunk {
         let Some(bricks) = &mut self.bricks else {
             return;
         };
+        let bricks = Arc::make_mut(bricks);
+        bricks.compact();
         let mut known: FixedHashMap<u64, Brick> = FixedHashMap::default();
-        for (_, brick) in Arc::make_mut(bricks) {
+        for brick in bricks.bricks_mut() {
             brick.cells.compact();
             let first = known
                 .entry(brick.content_hash())
@@ -212,19 +214,21 @@ impl Chunk {
             .filter(|(_, brick)| brick.cells.address().is_none_or(|a| seen.insert(a)))
             .map(|(_, brick)| brick.memory())
             .sum();
-        self.solids.memory() + self.fluids.memory() + size_of_val(self.bricks()) + bricks
+        self.solids.memory()
+            + self.fluids.memory()
+            + self.bricks.as_ref().map_or(0, |bricks| bricks.memory())
+            + bricks
     }
 
     /// Replaces a voxel. Returns whether that changed anything.
     pub(crate) fn set(&mut self, pos: LocalPos, material: MaterialId) -> bool {
-        let was_refined = if let Ok(index) = self.find(pos) {
-            self.bricks_mut().remove(index);
-            true
-        } else {
-            false
-        };
-        if self.bricks().is_empty() {
-            self.bricks = None;
+        let was_refined = self.brick(pos).is_some();
+        if was_refined {
+            let bricks = self.bricks_mut();
+            bricks.remove(pos);
+            if bricks.len() == 0 {
+                self.bricks = None;
+            }
         }
         self.solids.set(pos.index(), material) != material || was_refined
     }
@@ -237,16 +241,16 @@ impl Chunk {
         material: MaterialId,
         limit: usize,
     ) -> Result<bool, TooManyRefined> {
-        let Ok(index) = self.find(pos) else {
+        let Some(brick) = self.brick(pos) else {
             let parent = self.solids.get(pos.index());
             let mut brick = Brick::filled(parent);
             brick.set(micro, material);
             return self.set_brick(pos, parent, brick, limit);
         };
-        if self.bricks()[index].1.get(micro) == material {
+        if brick.get(micro) == material {
             return Ok(false);
         }
-        let brick = &mut self.bricks_mut()[index].1;
+        let brick = self.bricks_mut().get_mut(pos).expect("it was just there");
         brick.set(micro, material);
         if let Some(whole) = brick.cells.uniform_value() {
             self.set(pos, whole);
@@ -265,15 +269,12 @@ impl Chunk {
         if let Some(whole) = brick.cells.uniform_value() {
             return Ok(self.set(pos, whole));
         }
-        match self.find(pos) {
-            Ok(index) => {
-                if self.bricks()[index].1 == brick {
-                    return Ok(self.solids.set(pos.index(), parent) != parent);
-                }
-                self.bricks_mut()[index].1 = brick;
+        match self.brick(pos) {
+            Some(old) if *old == brick => {
+                return Ok(self.solids.set(pos.index(), parent) != parent);
             }
-            Err(_) if self.bricks().len() >= limit => return Err(TooManyRefined { limit }),
-            Err(index) => self.bricks_mut().insert(index, (pos, brick)),
+            None if self.refined_count() >= limit => return Err(TooManyRefined { limit }),
+            _ => self.bricks_mut().insert(pos, brick),
         }
         self.solids.set(pos.index(), parent);
         Ok(true)
@@ -287,17 +288,16 @@ impl Chunk {
         self.fluids.set(pos.index(), fluid) != fluid
     }
 
-    fn bricks(&self) -> &[(LocalPos, Brick)] {
-        self.bricks.as_ref().map_or(&[], |bricks| &bricks[..])
+    fn brick(&self, pos: LocalPos) -> Option<&Brick> {
+        self.bricks.as_ref()?.get(pos)
     }
 
-    fn bricks_mut(&mut self) -> &mut Vec<(LocalPos, Brick)> {
+    fn bricks_mut(&mut self) -> &mut BrickMap {
         Arc::make_mut(self.bricks.get_or_insert_default())
     }
 
-    /// Where the brick of a voxel is, or where it would have to go.
-    fn find(&self, pos: LocalPos) -> Result<usize, usize> {
-        self.bricks().binary_search_by_key(&pos, |(pos, _)| *pos)
+    fn refined_count(&self) -> usize {
+        self.bricks.as_ref().map_or(0, |bricks| bricks.len())
     }
 }
 

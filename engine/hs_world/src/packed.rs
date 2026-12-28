@@ -323,7 +323,8 @@ impl<V: Copy + Eq, const CELLS: usize> PackedGrid<V, CELLS> {
 impl<V: Copy + Eq, const CELLS: usize> PartialEq for PackedGrid<V, CELLS> {
     /// Compares the content, not how it is stored.
     fn eq(&self, other: &Self) -> bool {
-        (0..CELLS).all(|index| self.get(index) == other.get(index))
+        let shared = self.address().is_some() && self.address() == other.address();
+        shared || (0..CELLS).all(|index| self.get(index) == other.get(index))
     }
 }
 
