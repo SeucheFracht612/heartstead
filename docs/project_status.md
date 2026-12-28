@@ -10,11 +10,51 @@ What is implemented, verified, and measured. The plan is in the [Roadmap](roadma
 | 1. Risk tests | Done, 2026-12-28, except Windows against Linux (see below) |
 | 2. Workspace and core | Done, 2026-12-28: [design](designs/02_workspace_and_core.md), [plan](plans/02_workspace_and_core.md) |
 | 3. Voxel storage | Done, 2026-12-28: [design](designs/03_voxel_storage.md), [plan](plans/03_voxel_storage.md) |
-| 4. Server core | In progress: [design](designs/04_server_core.md), [plan](plans/04_server_core.md) |
+| 4. Server core | Done, 2026-12-28: [design](designs/04_server_core.md), [plan](plans/04_server_core.md) |
 
-The engine code so far is `hs_core` (positions, IDs, time, randomness, the job pool, and budgets) and `hs_world` (chunks, microvoxels, fluid storage, batched edits, and raycasts). There is nothing to run or look at before chunk 5.
+The engine code so far:
+
+- `hs_core`: positions, IDs, time, randomness, the job pool, and budgets
+- `hs_world`: chunks, microvoxels, fluid storage, batched edits, raycasts, and chunks as bytes
+- `hs_net`: messages, and connections inside one program that can imitate a bad network
+- `hs_server`: the world, commands, and updates to clients
+- `hs_client`: a copy of the world that follows the server
+
+There is nothing to run or look at before chunk 5.
 
 Run `cargo xtask check` before pushing. GitHub runs the same command on Windows and Linux.
+
+## Chunk 4: server core
+
+- **Exact copies:** in 300 random runs, two clients followed a server through 2.4 million updates and 910,000 commands, on networks with up to 450 ms of delay, 29% loss, and very little capacity. After every update, every chunk that a client had was identical to the server's at that tick.
+- **Failed transactions** leave the same content and revisions as before, and nothing is reported or sent.
+- **Slow clients:** one that stops reading is not read from either. It later gets the latest state in one update, however much has happened.
+- **Damaged data:** random, cut-off, and altered messages, chunks, and patches are refused without a crash.
+- **Deliberate bugs:** at first, the tests caught 53 of 56. Two of the others showed gaps in the tests, now closed. The third showed a line that was not needed, now removed. With two more bugs added, all 58 are caught.
+
+Measured with `cargo bench -p hs_client`. It fails if a tick with 8 clients that move and send commands averages more than 16 ms.
+
+| Transaction | Kept | Failed at the end |
+|---|---:|---:|
+| 1 voxel | 0.3 us | 0.3 us |
+| 1,000 voxels | 64 us | 86 us |
+| 65,536 voxels, the most allowed | 5.4 ms | 7.1 ms |
+
+| Tick with 8 clients, each seeing 10,625 chunks | Average | Slowest |
+|---|---:|---:|
+| 4 commands each, up to 100 voxels per command | 1.1 ms | 1.7 ms |
+| The same, and all moving at 32 m/s | 2.1 ms | 7.6 ms |
+| The same, and all in a new chunk on every tick | 25 ms | 36 ms |
+
+A full view for one client on a connection without delay takes 23 ticks, or 0.8 seconds.
+
+**For later:**
+
+- The 2 ms for new chunks are per client, so 8 clients that all load at once take most of a tick, as the last row shows. This is fine while a tick does little else. Once physics and creatures share the tick, there has to be a limit for all clients together. Encoding a chunk once for several clients would also help (chunk 22).
+- Applying 256 KiB of new chunks takes the client about 11 ms, too long for a single frame. Chunk 6 should spread it out or move it to a background thread.
+- Two clients can use the same player ID until there are logins (chunk 22).
+
+Debug builds are now lightly optimised. This made the slowest test seven times faster.
 
 ## Chunk 3: voxel storage
 
@@ -23,16 +63,16 @@ Run `cargo xtask check` before pushing. GitHub runs the same command on Windows 
 - **Raycasts:** about 6 million random rays agreed with a check of every solid box. Separate tests cover axes, edges, starts inside a solid, negative positions, the world limit, and unloaded chunks.
 - **Deliberate bugs:** the tests caught 25 of 28. Two of the others showed gaps in the tests, now closed. The third showed code that was not needed, now removed.
 
-Measured with `cargo bench -p hs_world` on the machine described under chunk 1. It fails if any kind of edit averages more than 500 ns.
+Measured with `cargo bench -p hs_world` on the machine described under chunk 1. It fails if any kind of edit averages more than 500 ns. The edits were measured again in chunk 4, because each one now also logs what it replaces. That added about 10 to 130 ns.
 
 | Average edit in a batch | Time |
 |---|---:|
-| Random voxels, 2 to 32,768 materials per chunk | 31 to 70 ns |
-| Palette exactly full, each edit a new material | 37 to 91 ns |
-| One voxel per batch | 70 ns |
-| Random fluid | 80 ns |
-| Random microvoxels, 4,096 refined voxels in the chunk | 121 ns |
-| Refining and unrefining a voxel next to 4,095 others | 314 ns |
+| Random voxels, 2 to 32,768 materials per chunk | 54 to 111 ns |
+| Palette exactly full, each edit a new material | 58 to 173 ns |
+| One voxel per batch | 204 ns |
+| Random fluid | 97 ns |
+| Random microvoxels, 4,096 refined voxels in the chunk | 135 ns |
+| Refining and unrefining a voxel next to 4,095 others | 392 ns |
 
 | Other | Result |
 |---|---:|
