@@ -18,6 +18,8 @@ pub mod limits {
     pub const IMAGE_EDGE: u32 = 4_096;
     /// Pixels in all images together. This many take 128 MiB.
     pub const IMAGE_PIXELS: u64 = 32 * 1024 * 1024;
+    /// Rectangles in the mesh of one chunk. This many take 8 MiB.
+    pub const MESH_QUADS: usize = 1 << 20;
     /// How far a point may be from its voxel, and how long a box may be, in metres.
     pub const OFFSET: f32 = 4_096.0;
 }

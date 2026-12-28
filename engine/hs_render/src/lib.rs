@@ -6,10 +6,12 @@
 
 mod check;
 mod frame;
+mod mesh;
 mod overlay;
 
 pub use check::{BoxData, Checker, LineData, PartData, Prepared, Refused, limits};
 pub use frame::{Box3, Camera, Color, Frame, Line, Point};
+pub use mesh::{Around, Detail, Mesh, Mesher, Quad};
 pub use overlay::{ImageChange, ImageChanges, ImageId, Overlay, OverlayPart, OverlayVertex};
 
 /// Draws frames.

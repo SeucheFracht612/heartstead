@@ -845,6 +845,7 @@ dependencies = [
  "bytemuck",
  "glam",
  "hs_core",
+ "hs_world",
  "proptest",
  "thiserror 2.0.27",
 ]

@@ -9,6 +9,7 @@ publish.workspace = true
 bytemuck.workspace = true
 glam.workspace = true
 hs_core.workspace = true
+hs_world.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
