@@ -49,7 +49,7 @@ Each has a test in the task that owns the code.
 | | `SpaceId`, `InSpace<T> { space, pos }` |
 | `id` | `PersistentId::{generated, is_generated, to_bits, from_bits}`, `IdAllocator::{starting_at, allocate, next}` |
 | | `Name`: parsed from text; `namespace()`, `path()`, `as_str()` |
-| | `Revision::{next, bump}` |
+| | `Revision::next` |
 | `time` | `TICKS_PER_SECOND = 30`, `WorldTime`, `Ticks`, `WorldTime + Ticks`, `WorldTime::since(earlier) -> Option<Ticks>` |
 | `rng` | `Seed::{derive(label), at(x, y, z)}`, `Rng::{next_u64, below, unit_f32}` |
 
