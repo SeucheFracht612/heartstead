@@ -81,8 +81,11 @@ function Press-F5 {
 }
 
 try {
-    while (-not (Read-Report) -and -not $client.HasExited) { Start-Sleep -Milliseconds 100 }
-    if ($client.HasExited) { throw 'The client did not start.' }
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    while (-not (Read-Report) -and -not $client.HasExited -and $clock.Elapsed.TotalSeconds -lt 15) {
+        Start-Sleep -Milliseconds 100
+    }
+    if (-not (Read-Report)) { throw 'The client did not start, or does not keep drawing.' }
     $client.Refresh()
     $window = $client.MainWindowHandle
 
