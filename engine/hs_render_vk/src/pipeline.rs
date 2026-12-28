@@ -9,18 +9,26 @@ use crate::{
     error::Attempt,
     gpu::{Gpu, Owned},
     memory::DEPTH,
+    meshes::View,
     shader,
 };
 
 pub(crate) struct Pipelines {
     pub boxes: Owned<vk::Pipeline>,
     pub lines: Owned<vk::Pipeline>,
+    pub meshes: Owned<vk::Pipeline>,
     pub overlay: Owned<vk::Pipeline>,
+    /// For everything but meshes.
     pub layout: Owned<vk::PipelineLayout>,
+    pub mesh_layout: Owned<vk::PipelineLayout>,
     /// The boxes, lines, and overlay vertices of one frame.
     pub data: Owned<vk::DescriptorSetLayout>,
     /// One image of the overlay.
     pub image: Owned<vk::DescriptorSetLayout>,
+    /// The draws of one frame, and the colours of the materials.
+    pub mesh_data: Owned<vk::DescriptorSetLayout>,
+    /// One block of quads.
+    pub mesh_block: Owned<vk::DescriptorSetLayout>,
     _sampler: Owned<vk::Sampler>,
 }
 
@@ -53,28 +61,24 @@ impl Pipelines {
             ],
         )?;
 
-        let sets = [data.raw, image.raw];
-        let constants = [vk::PushConstantRange::default()
-            .stage_flags(vk::ShaderStageFlags::VERTEX)
-            .size(MATRIX_SIZE)];
-        let info = vk::PipelineLayoutCreateInfo::default()
-            .set_layouts(&sets)
-            .push_constant_ranges(&constants);
-        // SAFETY: `info` is complete, and `Owned` destroys what is created.
-        let layout = unsafe { gpu.device.create_pipeline_layout(&info, None) }
-            .attempt("prepare its shaders")?;
-        let layout = Owned::new(gpu, layout, |d, layout| unsafe {
-            d.destroy_pipeline_layout(layout, None);
-        });
+        let mesh_data = set_layout(gpu, &[buffer(0), buffer(1)])?;
+        let mesh_block = set_layout(gpu, &[buffer(0)])?;
+        let layout = pipeline_layout(gpu, &[data.raw, image.raw], MATRIX_SIZE)?;
+        let view = size_of::<View>() as u32;
+        let mesh_layout = pipeline_layout(gpu, &[mesh_data.raw, mesh_block.raw], view)?;
 
         let build = |shader, kind| pipeline(gpu, layout.raw, format, shader, kind);
         Ok(Self {
             boxes: build(shader::BOXES, Kind::Solid)?,
             lines: build(shader::LINES, Kind::Lines)?,
+            meshes: pipeline(gpu, mesh_layout.raw, format, shader::MESHES, Kind::Solid)?,
             overlay: build(shader::OVERLAY, Kind::Flat)?,
             layout,
+            mesh_layout,
             data,
             image,
+            mesh_data,
+            mesh_block,
             _sampler: sampler,
         })
     }
@@ -105,6 +109,26 @@ fn set_layout(
         .attempt("prepare its shaders")?;
     Ok(Owned::new(gpu, layout, |d, layout| unsafe {
         d.destroy_descriptor_set_layout(layout, None);
+    }))
+}
+
+/// `constants` is the size of the data that every vertex shader gets directly.
+fn pipeline_layout(
+    gpu: &Arc<Gpu>,
+    sets: &[vk::DescriptorSetLayout],
+    constants: u32,
+) -> Result<Owned<vk::PipelineLayout>, VulkanError> {
+    let constants = [vk::PushConstantRange::default()
+        .stage_flags(vk::ShaderStageFlags::VERTEX)
+        .size(constants)];
+    let info = vk::PipelineLayoutCreateInfo::default()
+        .set_layouts(sets)
+        .push_constant_ranges(&constants);
+    // SAFETY: `info` is complete, and `Owned` destroys what is created.
+    let layout =
+        unsafe { gpu.device.create_pipeline_layout(&info, None) }.attempt("prepare its shaders")?;
+    Ok(Owned::new(gpu, layout, |d, layout| unsafe {
+        d.destroy_pipeline_layout(layout, None);
     }))
 }
 

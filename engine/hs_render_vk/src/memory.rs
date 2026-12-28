@@ -24,6 +24,16 @@ impl Buffer {
         Self::new(gpu, name, size, usage, MemoryLocation::CpuToGpu)
     }
 
+    /// A buffer that only the graphics card uses.
+    pub fn keep(
+        gpu: &Arc<Gpu>,
+        name: &str,
+        size: usize,
+        usage: vk::BufferUsageFlags,
+    ) -> Result<Self, VulkanError> {
+        Self::new(gpu, name, size, usage, MemoryLocation::GpuOnly)
+    }
+
     /// A buffer that receives a copy from the graphics card, for the processor to read.
     pub fn download(gpu: &Arc<Gpu>, name: &str, size: usize) -> Result<Self, VulkanError> {
         let usage = vk::BufferUsageFlags::TRANSFER_DST;

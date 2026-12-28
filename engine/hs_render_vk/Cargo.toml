@@ -19,6 +19,7 @@ tracing.workspace = true
 
 [dev-dependencies]
 hs_core.workspace = true
+hs_world.workspace = true
 
 # Not the workspace lints, because those forbid `unsafe` and every call to Vulkan needs it.
 # `cargo xtask check` makes sure that this stays the only exception.

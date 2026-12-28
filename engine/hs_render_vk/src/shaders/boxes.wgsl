@@ -18,9 +18,6 @@ struct Corner {
     @location(0) @interpolate(flat) color: vec3<f32>,
 }
 
-// In the order -x, +x, -y, +y, -z, +z.
-const BRIGHTNESS = array<f32, 6>(0.6, 0.7, 0.4, 1.0, 0.8, 0.9);
-
 @vertex
 fn vertex(@builtin(vertex_index) number: u32, @builtin(instance_index) index: u32) -> Corner {
     let side = number / 6u;

@@ -185,6 +185,8 @@ pub(crate) struct Gpu {
     pub name: String,
     /// The largest width or height of a picture.
     pub max_size: u32,
+    /// How many draws one command can start.
+    pub max_draws: usize,
     /// Nanoseconds per step of the clock on the graphics card, and which bits of it are valid.
     pub clock: Option<(f32, u64)>,
     memory: Mutex<Option<Allocator>>,
@@ -205,7 +207,12 @@ impl Gpu {
         let mut families = vec![];
         for &card in &physical {
             // SAFETY: as above.
-            let properties = unsafe { vk.get_physical_device_properties(card) };
+            let (properties, features) = unsafe {
+                (
+                    vk.get_physical_device_properties(card),
+                    vk.get_physical_device_features(card),
+                )
+            };
             let family = drawing_family(&instance, card, surface)?;
             candidates.push(Candidate {
                 name: (properties.device_name_as_c_str())
@@ -222,6 +229,8 @@ impl Gpu {
                     vk::api_version_minor(properties.api_version),
                 ),
                 can_draw: family.is_some(),
+                many_draws: features.multi_draw_indirect != 0
+                    && features.draw_indirect_first_instance != 0,
             });
             families.push(family.unwrap_or_default());
         }
@@ -243,6 +252,10 @@ impl Gpu {
             Some(_) => &[khr::swapchain::NAME.as_ptr()],
             None => &[],
         };
+        // `choose` only takes cards that support these.
+        let features = vk::PhysicalDeviceFeatures::default()
+            .multi_draw_indirect(true)
+            .draw_indirect_first_instance(true);
         // Every driver for Vulkan 1.3 must support these.
         let mut features_1_2 =
             vk::PhysicalDeviceVulkan12Features::default().timeline_semaphore(true);
@@ -252,6 +265,7 @@ impl Gpu {
         let info = vk::DeviceCreateInfo::default()
             .queue_create_infos(&queues)
             .enabled_extension_names(extensions)
+            .enabled_features(&features)
             .push_next(&mut features_1_2)
             .push_next(&mut features_1_3);
         // SAFETY: everything that `info` points to outlives the call.
@@ -265,6 +279,7 @@ impl Gpu {
             queue,
             family,
             max_size: limits.max_image_dimension2_d,
+            max_draws: limits.max_draw_indirect_count.max(1) as usize,
             clock: match family_properties.timestamp_valid_bits {
                 0 => None,
                 bits => Some((limits.timestamp_period, u64::MAX >> (64 - bits))),

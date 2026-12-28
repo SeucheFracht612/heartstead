@@ -1,7 +1,7 @@
 use std::{sync::Arc, time::Instant};
 
 use ash::{khr, vk};
-use hs_render::{Drawn, Frame, ImageChanges, RenderError, Renderer};
+use hs_render::{Color, Drawn, Frame, ImageChanges, MeshChanges, RenderError, Renderer};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 
 use crate::{
@@ -319,6 +319,14 @@ impl WindowRenderer {
 impl Renderer for WindowRenderer {
     fn change_images(&mut self, changes: &ImageChanges) -> Result<(), RenderError> {
         self.painter.change_images(changes)
+    }
+
+    fn change_meshes(&mut self, changes: &MeshChanges) -> Result<(), RenderError> {
+        self.painter.change_meshes(changes)
+    }
+
+    fn set_materials(&mut self, colors: &[Color]) -> Result<(), RenderError> {
+        self.painter.set_materials(colors)
     }
 
     fn draw(&mut self, frame: &Frame) -> Result<Drawn, RenderError> {

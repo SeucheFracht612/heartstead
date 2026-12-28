@@ -7,18 +7,31 @@
 mod check;
 mod frame;
 mod mesh;
+mod meshes;
 mod overlay;
+mod room;
 
 pub use check::{BoxData, Checker, LineData, PartData, Prepared, Refused, limits};
 pub use frame::{Box3, Camera, Color, Frame, Line, Point};
 pub use mesh::{Around, Detail, Mesh, Mesher, Quad};
+pub use meshes::{MeshAt, MeshChanges, MeshDraw, MeshId};
 pub use overlay::{ImageChange, ImageChanges, ImageId, Overlay, OverlayPart, OverlayVertex};
+pub use room::Place;
+
+/// The colour of a material that has none. It is meant to be noticed.
+pub const MISSING: Color = Color([255, 0, 255]);
 
 /// Draws frames.
 pub trait Renderer {
     /// Sends, replaces, and removes the images that overlays use. Either all changes happen, or
     /// none if one of them is refused.
     fn change_images(&mut self, changes: &ImageChanges) -> Result<(), RenderError>;
+
+    /// Sends and removes meshes. Either all changes happen, or none if one of them is refused.
+    fn change_meshes(&mut self, changes: &MeshChanges) -> Result<(), RenderError>;
+
+    /// Sets the colour of each material, starting with number 0. All others are [`MISSING`].
+    fn set_materials(&mut self, colors: &[Color]) -> Result<(), RenderError>;
 
     fn draw(&mut self, frame: &Frame) -> Result<Drawn, RenderError>;
 }

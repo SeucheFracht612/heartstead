@@ -21,6 +21,7 @@ pub struct ShaderError {
 /// The engine's own shaders, with their file names.
 pub(crate) const BOXES: (&str, &str) = ("boxes.wgsl", include_str!("shaders/boxes.wgsl"));
 pub(crate) const LINES: (&str, &str) = ("lines.wgsl", include_str!("shaders/lines.wgsl"));
+pub(crate) const MESHES: (&str, &str) = ("meshes.wgsl", include_str!("shaders/meshes.wgsl"));
 pub(crate) const OVERLAY: (&str, &str) = ("overlay.wgsl", include_str!("shaders/overlay.wgsl"));
 const COMMON: &str = include_str!("shaders/common.wgsl");
 
@@ -51,8 +52,9 @@ mod tests {
     use naga::{ShaderStage, TypeInner};
 
     use super::*;
+    use crate::meshes::{DrawData, View};
 
-    const ALL: [(&str, &str); 3] = [BOXES, LINES, OVERLAY];
+    const ALL: [(&str, &str); 4] = [BOXES, LINES, MESHES, OVERLAY];
 
     #[test]
     fn the_engines_shaders_compile_to_spirv_1_4() {
@@ -98,6 +100,8 @@ mod tests {
         for (shader, name, size) in [
             (BOXES, "BoxData", size_of::<BoxData>()),
             (LINES, "LineData", size_of::<LineData>()),
+            (MESHES, "DrawData", size_of::<DrawData>()),
+            (MESHES, "View", size_of::<View>()),
             (OVERLAY, "OverlayVertex", size_of::<OverlayVertex>()),
         ] {
             let module = naga::front::wgsl::parse_str(&format!("{}{COMMON}", shader.1)).unwrap();

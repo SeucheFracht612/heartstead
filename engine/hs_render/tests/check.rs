@@ -32,6 +32,7 @@ fn empty() -> Frame {
             fov: 1.2,
         },
         background: Color([0, 0, 0]),
+        meshes: vec![],
         boxes: vec![],
         lines: vec![],
         overlay: Overlay::default(),

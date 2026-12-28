@@ -16,6 +16,7 @@ mod error;
 mod frames;
 mod gpu;
 mod memory;
+mod meshes;
 mod offscreen;
 mod painter;
 mod pipeline;

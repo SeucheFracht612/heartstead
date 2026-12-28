@@ -20,6 +20,9 @@ pub(crate) struct Candidate {
     pub version: (u32, u32),
     /// Whether it can draw, and show the result in the window if there is one.
     pub can_draw: bool,
+    /// Whether one command can start many draws. Vulkan does not demand this, but every card from
+    /// the last ten years can do it.
+    pub many_draws: bool,
 }
 
 /// The index of the best graphics card, or of the first one whose name contains `wanted`.
@@ -43,7 +46,7 @@ pub(crate) fn choose(found: &[Candidate], wanted: Option<&str>) -> Result<usize,
 
 impl Candidate {
     fn usable(&self) -> bool {
-        self.can_draw && self.version >= (1, 3)
+        self.can_draw && self.many_draws && self.version >= (1, 3)
     }
 
     fn describe(&self) -> String {
@@ -52,6 +55,8 @@ impl Candidate {
             format!("{} (Vulkan {major}.{minor})", self.name)
         } else if !self.can_draw {
             format!("{} (cannot draw to this window)", self.name)
+        } else if !self.many_draws {
+            format!("{} (cannot start many draws at once)", self.name)
         } else {
             self.name.clone()
         }
@@ -68,6 +73,7 @@ mod tests {
             kind,
             version,
             can_draw: true,
+            many_draws: true,
         }
     }
 

@@ -4,7 +4,10 @@ use std::{collections::BTreeMap, f32::consts::FRAC_PI_2, ops::Range};
 
 use glam::{Mat4, Vec3, camera::rh::proj::directx::perspective_infinite_reverse};
 
-use crate::{Camera, Color, Frame, ImageChanges, ImageId, Overlay, Point};
+use crate::{
+    Camera, Color, Frame, ImageChanges, ImageId, MeshChanges, MeshDraw, MeshId, Overlay, Place,
+    Point, meshes::Meshes,
+};
 
 /// How much one frame may contain. Backends reserve their memory for this once.
 pub mod limits {
@@ -18,13 +21,23 @@ pub mod limits {
     pub const IMAGE_EDGE: u32 = 4_096;
     /// Pixels in all images together. This many take 128 MiB.
     pub const IMAGE_PIXELS: u64 = 32 * 1024 * 1024;
+    /// One for each possible number.
+    pub const MATERIALS: usize = 65_536;
     /// Rectangles in the mesh of one chunk. This many take 8 MiB.
     pub const MESH_QUADS: usize = 1 << 20;
+    /// All meshes together get this many blocks of graphics memory.
+    pub const MESH_BLOCKS: usize = 8;
+    /// Rectangles in one block. This many take 64 MiB.
+    pub const MESH_BLOCK_QUADS: usize = 1 << 23;
+    /// Rectangles in one draw. Larger sides are split.
+    pub const DRAW_QUADS: usize = 1 << 14;
+    /// Draws for all meshes that a frame lists, even if they are not in the picture.
+    pub const MESH_DRAWS: usize = 131_072;
     /// How far a point may be from its voxel, and how long a box may be, in metres.
     pub const OFFSET: f32 = 4_096.0;
 }
 
-/// Why a frame or a change to the images was refused.
+/// Why a frame, or a change to the images or meshes, was refused.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum Refused {
     #[error("{count} {what} are more than the {limit} allowed")]
@@ -48,6 +61,12 @@ pub enum Refused {
     PixelCount(ImageId),
     #[error("a change of image {} reaches outside of it", .0.0)]
     OutsideImage(ImageId),
+    #[error("mesh {} does not exist", .0.0)]
+    UnknownMesh(MeshId),
+    #[error("mesh {} already exists", .0.0)]
+    MeshExists(MeshId),
+    #[error("there is no room left for mesh {}", .0.0)]
+    NoRoom(MeshId),
 }
 
 /// A box as the GPU gets it, relative to the camera.
@@ -86,6 +105,9 @@ pub struct Prepared {
     boxes: Vec<BoxData>,
     lines: Vec<LineData>,
     parts: Vec<PartData>,
+    pub(crate) draws: Vec<MeshDraw>,
+    /// The meshes in the picture: their block, their distance, and where they are in the list.
+    pub(crate) near: Vec<(u32, i64, u32)>,
 }
 
 impl Prepared {
@@ -93,6 +115,11 @@ impl Prepared {
     /// near plane, 5 cm away, and falls towards 0 without ever reaching a far plane.
     pub fn matrix(&self) -> Mat4 {
         self.matrix
+    }
+
+    /// The visible parts of all meshes. Those in the same block follow each other, from near to far.
+    pub fn draws(&self) -> &[MeshDraw] {
+        &self.draws
     }
 
     pub fn boxes(&self) -> &[BoxData] {
@@ -108,10 +135,11 @@ impl Prepared {
     }
 }
 
-/// Checks frames, and keeps track of the images that they can use.
+/// Checks frames, and keeps track of the images and meshes that they can use.
 #[derive(Debug, Clone, Default)]
 pub struct Checker {
     images: BTreeMap<ImageId, [u32; 2]>,
+    meshes: Meshes,
 }
 
 impl Checker {
@@ -145,6 +173,21 @@ impl Checker {
         Ok(())
     }
 
+    /// Checks changes to the meshes, and remembers them if they are fine.
+    pub fn meshes(&mut self, changes: &MeshChanges) -> Result<(), Refused> {
+        self.meshes.change(changes)
+    }
+
+    /// Checks the colours of the materials.
+    pub fn materials(&self, colors: &[Color]) -> Result<(), Refused> {
+        at_most("materials", colors.len() as u64, limits::MATERIALS as u64)
+    }
+
+    /// Where a mesh is in graphics memory.
+    pub fn place(&self, mesh: MeshId) -> Option<Place> {
+        self.meshes.place(mesh)
+    }
+
     /// Checks a frame for a picture of the given size, and fills `out` if it is fine.
     pub fn frame(&self, frame: &Frame, size: [u32; 2], out: &mut Prepared) -> Result<(), Refused> {
         let overlay = &frame.overlay;
@@ -167,6 +210,9 @@ impl Checker {
         }
 
         out.matrix = matrix(&frame.camera, size)?;
+        let matrix = out.matrix;
+        self.meshes
+            .draws(&frame.meshes, &frame.camera, &matrix, out)?;
         let camera = &frame.camera.at;
         out.boxes.clear();
         for (index, shape) in frame.boxes.iter().enumerate() {
@@ -239,7 +285,7 @@ fn area(size: [u32; 2]) -> u64 {
     u64::from(size[0]) * u64::from(size[1])
 }
 
-fn at_most(what: &'static str, count: u64, limit: u64) -> Result<(), Refused> {
+pub(crate) fn at_most(what: &'static str, count: u64, limit: u64) -> Result<(), Refused> {
     if count > limit {
         return Err(Refused::TooMany { what, count, limit });
     }

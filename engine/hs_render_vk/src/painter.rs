@@ -5,8 +5,8 @@ use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use ash::vk;
 use glam::Mat4;
 use hs_render::{
-    BoxData, Checker, Color, Frame, ImageChange, ImageChanges, ImageId, LineData, OverlayVertex,
-    Prepared, Refused, RenderError, limits,
+    BoxData, Checker, Color, Frame, ImageChange, ImageChanges, ImageId, LineData, MeshChanges,
+    OverlayVertex, Prepared, Refused, RenderError, limits,
 };
 
 use crate::{
@@ -15,6 +15,7 @@ use crate::{
     frames::{Frames, IN_PROGRESS, Work},
     gpu::{Gpu, Owned},
     memory::{Buffer, DEPTH, Image, extent, whole},
+    meshes::Meshes,
     pipeline::{MATRIX_SIZE, Pipelines},
 };
 
@@ -148,6 +149,7 @@ pub(crate) struct Painter {
     data: Vec<Data>,
     _data_pool: Owned<vk::DescriptorPool>,
     images: BTreeMap<ImageId, OverlayImage>,
+    meshes: Meshes,
     depth: Option<([u32; 2], Image)>,
 }
 
@@ -191,6 +193,7 @@ impl Painter {
             frames: Frames::new(gpu)?,
             checker: Checker::default(),
             prepared: Prepared::default(),
+            meshes: Meshes::new(gpu, &pipelines)?,
             pipelines,
             data,
             _data_pool: pool,
@@ -225,6 +228,31 @@ impl Painter {
             }
         }
         Ok(self.frames.submit(work, None, None)?)
+    }
+
+    pub fn change_meshes(&mut self, changes: &MeshChanges) -> Result<(), RenderError> {
+        self.checker.meshes(changes)?;
+        for (id, mesh) in &changes.add {
+            // Those that are removed again at once have no place any more.
+            if let Some(place) = self.checker.place(*id) {
+                self.meshes.add(*id, place, mesh);
+            }
+        }
+        for id in &changes.remove {
+            self.meshes.remove(*id);
+        }
+        while self.meshes.has_too_much_waiting() {
+            let work = self.frames.begin()?;
+            (self.meshes).copy(&self.gpu, &self.pipelines, &mut self.frames, work)?;
+            self.frames.submit(work, None, None)?;
+        }
+        Ok(())
+    }
+
+    pub fn set_materials(&mut self, colors: &[Color]) -> Result<(), RenderError> {
+        self.checker.materials(colors)?;
+        self.meshes.set_colors(colors);
+        Ok(())
     }
 
     fn change_image(&mut self, work: Work, change: &ImageChange) -> Result<(), VulkanError> {
@@ -288,6 +316,7 @@ impl Painter {
         self.fill(work, frame);
         let depth = self.depth(target.size)?;
         self.frames.note_time(work, 0);
+        (self.meshes).copy(&self.gpu, &self.pipelines, &mut self.frames, work)?;
         let (gpu, device, commands) = (&self.gpu, &self.gpu.device, work.commands);
 
         let color = [vk::RenderingAttachmentInfo::default()
@@ -354,8 +383,11 @@ impl Painter {
             device.cmd_begin_rendering(commands, &info);
             device.cmd_set_viewport(commands, 0, &[viewport]);
             device.cmd_set_scissor(commands, 0, &[area]);
-            device.cmd_bind_descriptor_sets(commands, graphics, layout, 0, &[data.set], &[]);
+            let meshes = (self.prepared.draws(), target.size[1]);
+            let matrix = self.prepared.matrix();
+            (self.meshes).draw(gpu, &self.pipelines, work, frame, matrix, meshes);
 
+            device.cmd_bind_descriptor_sets(commands, graphics, layout, 0, &[data.set], &[]);
             push(self.prepared.matrix());
             for (pipeline, vertices, count) in [
                 (&self.pipelines.boxes, 36, self.prepared.boxes().len()),
@@ -416,6 +448,7 @@ impl Painter {
         write(LINES_AT, bytemuck::cast_slice(self.prepared.lines()));
         write(VERTICES_AT, bytemuck::cast_slice(&frame.overlay.vertices));
         write(INDICES_AT, bytemuck::cast_slice(&frame.overlay.indices));
+        self.meshes.fill(work, self.prepared.draws());
     }
 
     /// The depth image and its view. All frames share it, one after the other.
@@ -496,7 +529,7 @@ fn overlay_image(
     })
 }
 
-fn pool(
+pub(crate) fn pool(
     gpu: &Arc<Gpu>,
     sets: u32,
     kinds: &[(vk::DescriptorType, u32)],
@@ -520,7 +553,7 @@ fn pool(
 }
 
 /// A new set, which goes away together with its pool.
-fn set(
+pub(crate) fn set(
     gpu: &Gpu,
     pool: vk::DescriptorPool,
     layout: vk::DescriptorSetLayout,

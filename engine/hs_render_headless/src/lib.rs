@@ -1,7 +1,12 @@
 //! Draws nothing, but accepts and refuses exactly the same frames as the real renderer. Tests use
 //! it to look at what a client would have drawn.
 
-use hs_render::{Checker, Drawn, Frame, ImageChanges, Prepared, RenderError, Renderer};
+use std::{collections::HashMap, sync::Arc};
+
+use hs_render::{
+    Checker, Color, Drawn, Frame, ImageChanges, Mesh, MeshChanges, MeshId, Prepared, RenderError,
+    Renderer,
+};
 
 #[derive(Debug, Default)]
 pub struct Headless {
@@ -9,6 +14,7 @@ pub struct Headless {
     checker: Checker,
     prepared: Prepared,
     last: Option<Frame>,
+    meshes: HashMap<MeshId, Arc<Mesh>>,
 }
 
 impl Headless {
@@ -28,11 +34,34 @@ impl Headless {
     pub fn last(&self) -> Option<&Frame> {
         self.last.as_ref()
     }
+
+    /// A mesh that was added and not removed yet.
+    pub fn mesh(&self, mesh: MeshId) -> Option<&Arc<Mesh>> {
+        self.meshes.get(&mesh)
+    }
+
+    /// How many meshes there are.
+    pub fn meshes(&self) -> usize {
+        self.meshes.len()
+    }
 }
 
 impl Renderer for Headless {
     fn change_images(&mut self, changes: &ImageChanges) -> Result<(), RenderError> {
         Ok(self.checker.images(changes)?)
+    }
+
+    fn change_meshes(&mut self, changes: &MeshChanges) -> Result<(), RenderError> {
+        self.checker.meshes(changes)?;
+        self.meshes.extend(changes.add.iter().cloned());
+        for mesh in &changes.remove {
+            self.meshes.remove(mesh);
+        }
+        Ok(())
+    }
+
+    fn set_materials(&mut self, colors: &[Color]) -> Result<(), RenderError> {
+        Ok(self.checker.materials(colors)?)
     }
 
     fn draw(&mut self, frame: &Frame) -> Result<Drawn, RenderError> {
@@ -48,8 +77,11 @@ impl Renderer for Headless {
 #[cfg(test)]
 mod tests {
     use glam::Vec3;
-    use hs_core::pos::{SpaceId, VoxelPos};
-    use hs_render::{Camera, Color, ImageChange, ImageId, Overlay, OverlayPart, Point, Refused};
+    use hs_core::pos::{ChunkPos, Face, InSpace, SpaceId, VoxelPos};
+    use hs_render::{
+        Around, Camera, Detail, ImageChange, ImageId, Mesher, Overlay, OverlayPart, Point, Refused,
+    };
+    use hs_world::{chunk::Chunk, grid::Grid, material::MaterialId};
 
     use super::*;
 
@@ -66,6 +98,7 @@ mod tests {
                 fov: 1.0,
             },
             background: Color([1, 2, 3]),
+            meshes: vec![],
             boxes: vec![],
             lines: vec![],
             overlay: Overlay::default(),
@@ -123,5 +156,41 @@ mod tests {
             })
             .unwrap();
         assert_eq!(renderer.draw(&frame).unwrap(), Drawn::Shown);
+    }
+
+    #[test]
+    fn keeps_meshes_until_they_are_removed() {
+        let at = InSpace {
+            space: SpaceId::DEFAULT,
+            pos: ChunkPos::MAX,
+        };
+        let mut grid = Grid::default();
+        for [x, y, z] in Face::ALL.map(Face::normal).into_iter().chain([[0; 3]]) {
+            if let Some(pos) = at.pos.offset(x, y, z) {
+                grid.insert(InSpace { pos, ..at }, Chunk::uniform(MaterialId(0)));
+            }
+        }
+        let around = Around::of(&grid, at).unwrap();
+        let mesh = Arc::new(Mesher::new().mesh(&around, Detail::FULL));
+        let change = |add: &[u64], remove: &[u64]| MeshChanges {
+            add: add.iter().map(|&id| (MeshId(id), mesh.clone())).collect(),
+            remove: remove.iter().map(|&id| MeshId(id)).collect(),
+        };
+
+        let mut renderer = Headless::new([320, 200]);
+        renderer.change_meshes(&change(&[1, 2], &[])).unwrap();
+        // Refused, so nothing of it happens.
+        renderer.change_meshes(&change(&[3, 1], &[2])).unwrap_err();
+        renderer.change_meshes(&change(&[], &[2, 3])).unwrap_err();
+        assert_eq!(renderer.meshes(), 2);
+        assert!(Arc::ptr_eq(renderer.mesh(MeshId(1)).unwrap(), &mesh));
+        renderer.change_meshes(&change(&[4], &[1, 4])).unwrap();
+        assert_eq!(renderer.meshes(), 1);
+        assert!(renderer.mesh(MeshId(1)).is_none());
+
+        let grey = Color([9; 3]);
+        renderer.set_materials(&vec![grey; 65_536]).unwrap();
+        let refused = renderer.set_materials(&vec![grey; 65_537]).unwrap_err();
+        assert!(matches!(refused, RenderError::Refused(_)));
     }
 }

@@ -1,7 +1,7 @@
 use glam::Vec3;
 use hs_core::pos::{SpaceId, VoxelPos};
 
-use crate::Overlay;
+use crate::{MeshAt, Overlay};
 
 /// A point in the world: a voxel, and the distance in metres from that voxel's lowest corner.
 ///
@@ -63,6 +63,7 @@ pub struct Line {
 pub struct Frame {
     pub camera: Camera,
     pub background: Color,
+    pub meshes: Vec<MeshAt>,
     pub boxes: Vec<Box3>,
     pub lines: Vec<Line>,
     pub overlay: Overlay,

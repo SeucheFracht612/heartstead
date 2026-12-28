@@ -206,6 +206,7 @@ impl Client {
         let drawn = renderer.draw(&Frame {
             camera: self.view.flyer.camera(FIELD_OF_VIEW),
             background: Color([140, 180, 220]),
+            meshes: vec![],
             boxes: self.shapes.clone(),
             lines: scene::borders(self.view.flyer.voxel.pos, self.view.borders),
             overlay: layout.overlay,

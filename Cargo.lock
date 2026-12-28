@@ -857,6 +857,7 @@ dependencies = [
  "glam",
  "hs_core",
  "hs_render",
+ "hs_world",
 ]
 
 [[package]]
@@ -870,6 +871,7 @@ dependencies = [
  "gpu-allocator",
  "hs_core",
  "hs_render",
+ "hs_world",
  "naga",
  "raw-window-handle",
  "thiserror 2.0.27",
