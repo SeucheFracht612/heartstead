@@ -232,6 +232,8 @@ world_time: u64   // simulation ticks, 30 per second, fixed for the life of the 
 
 Saved times are stored in ticks, so the rate cannot change later.
 
+An overloaded server catches up by at most 5 ticks. Beyond that, `world_time` runs slower than real time. No tick is skipped.
+
 Calendars, daylight, seasons, weather, and mod time cycles derive deterministically from `world_time`, world seed, and configuration.
 
 ### 8.2 Activity tiers
@@ -321,6 +323,8 @@ client intent or mod event
 ```
 
 - Replication uses a server-owned stream sequence independent of client command sequences.
+- After applying the update for a tick, every chunk a client has is identical to the server's at the end of that tick. A transaction never shows up in part.
+- Updates carry the latest state of whatever changed, not its history, so a slow client never builds up a backlog.
 - Interest management operates in **3D, per space, across multiple independent players** simultaneously; fields a client may not see (4.1) are stripped before serialization.
 - Clients may predict movement and immediate local presentation feedback, converging smoothly on server corrections.
 
@@ -353,9 +357,9 @@ All lasting mod state lives in engine stores (4.1). Wasm memory is only a cache,
 
 ### 11.4 Handlers are transactions
 
-- Each handler call is one transaction. Writes go into a buffer owned by the engine.
-- Reads of a single cell, object, entity, or container see the handler's own writes. Area and shape queries see the state from before the handler ran.
-- When the handler returns, the engine validates and commits everything. A trap or failed check discards everything.
+- Each handler call is one transaction. Writes go straight into the engine's stores, which log the old values.
+- Reads of a single cell, object, entity, or container, and all voxel queries, see the handler's own writes. Derived data, such as light and enclosed volumes, shows the state from before the handler ran.
+- When the handler returns, the engine validates and commits everything. A trap or failed check takes everything back, including revisions, and nothing is reported or sent.
 - Handlers run in mod load order, then registration order.
 
 ### 11.5 Content pipeline & compatibility
@@ -495,6 +499,8 @@ Recorded so they are not reopened by accident. "Old engine" means measurements f
 - **Double-precision physics (7.2).** Local islands must be created, merged when players meet, and split again. `f64` covers the whole legal range without any of that.
 - **Epochs over fuel (11.2).** Measured overhead on world generation is 2 to 3% for epochs and 7 to 13% for fuel. Stopping at an identical instruction every time matters little when a stopped call is rolled back anyway.
 - **Transactions with read-your-own-writes (11.4).** If handlers only returned a list of commands, a mod could not place a block and check it in the same handler.
+- **Undo log over a write buffer (11.4).** v0.4 first had handlers write into a buffer, so raycasts could not see what the handler had just built. The log was also faster for small transactions, and it knows exactly which voxels to send to clients.
+- **Latest state over a change history (10.2).** Sending every change makes a backlog grow without limit when a connection is slower than the world changes.
 - **Client components (11.2).** With server-only mods and no gameplay in the engine, the base game could not have an inventory screen.
 - **Sampling step from the start (9.2).** Full detail cannot reach the horizon: a radius of 12 chunks, 8 up and down, is already 10,625 chunks. Adding the step once generators exist would mean rewriting them.
 - **Spaces from the start (2.2).** Adding them later would touch coordinates, saves, networking, and every mod.

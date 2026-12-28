@@ -10,6 +10,7 @@ What is implemented, verified, and measured. The plan is in the [Roadmap](roadma
 | 1. Risk tests | Done, 2026-12-28, except Windows against Linux (see below) |
 | 2. Workspace and core | Done, 2026-12-28: [design](designs/02_workspace_and_core.md), [plan](plans/02_workspace_and_core.md) |
 | 3. Voxel storage | Done, 2026-12-28: [design](designs/03_voxel_storage.md), [plan](plans/03_voxel_storage.md) |
+| 4. Server core | In progress: [design](designs/04_server_core.md), [plan](plans/04_server_core.md) |
 
 The engine code so far is `hs_core` (positions, IDs, time, randomness, the job pool, and budgets) and `hs_world` (chunks, microvoxels, fluid storage, batched edits, and raycasts). There is nothing to run or look at before chunk 5.
 

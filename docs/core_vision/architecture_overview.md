@@ -73,7 +73,7 @@ player input / Wasm mod event
   -> interest-filtered replication to subscribed clients
 ```
 
-Wasm mods cannot mutate engine memory directly. Each handler call writes into a transaction buffer that passes through the same validation boundary as player intents. The handler can read back its own point writes; a trap discards them all.
+Wasm mods cannot mutate engine memory directly. Each handler call is one transaction that passes through the same validation boundary as player intents. Its writes go straight into the stores, which log the old values, so the handler sees its own writes in every voxel query. A trap takes them all back.
 
 ### Immutable snapshots & stale-result rejection
 
