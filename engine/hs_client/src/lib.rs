@@ -505,9 +505,9 @@ mod tests {
                 server.say(&welcome());
             }
             server.say(&message);
-            let end = std::iter::repeat_with(|| client.poll())
-                .find_map(Result::err)
-                .unwrap();
+            let polls = std::iter::repeat_with(|| client.poll()).take(5);
+            let end = polls.filter_map(Result::err).next();
+            let end = end.unwrap_or_else(|| panic!("{message:?} was accepted"));
             let expected = matches!(end, Disconnected::Unexpected(_) | Disconnected::BadData(_));
             assert!(expected, "{message:?} led to {end:?}");
             assert_eq!(

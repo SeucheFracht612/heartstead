@@ -15,5 +15,9 @@ tracing.workspace = true
 [dev-dependencies]
 hs_server.workspace = true
 
+[[bench]]
+name = "server"
+harness = false
+
 [lints]
 workspace = true

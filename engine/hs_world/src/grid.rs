@@ -166,7 +166,10 @@ impl Grid {
     }
 
     /// Loads a chunk, or replaces it as a whole. Returns its revision.
+    ///
+    /// The chunk has to respect the limit for refined voxels, because clients refuse others.
     pub fn insert(&mut self, at: InSpace<ChunkPos>, chunk: Chunk) -> Revision {
+        debug_assert!(chunk.refined().count() <= self.max_refined, "too many");
         self.last_revision = self.last_revision.next();
         let loaded = Loaded {
             chunk,

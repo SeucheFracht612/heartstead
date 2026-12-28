@@ -80,7 +80,7 @@ pub fn pair(clock: &Clock, link: Link) -> (MemoryConnection, MemoryConnection) {
 struct Pipe {
     link: Link,
     rng: Rng,
-    /// With the time at which each message arrives.
+    /// With the time at which each message arrives. A late one holds up those behind it.
     reliable: VecDeque<(Duration, Vec<u8>)>,
     /// By the time at which they arrive. The number keeps those with the same time apart.
     quick: BTreeMap<(Duration, u64), Vec<u8>>,
@@ -129,9 +129,7 @@ impl Pipe {
                     }
                     again = lost.max(again);
                 }
-                // A late message holds up the ones behind it.
-                let last = self.reliable.back().map_or(Duration::ZERO, |(at, _)| *at);
-                let arrival = (on_time + round_trip * again).max(last);
+                let arrival = on_time + round_trip * again;
                 self.bytes += size(&message);
                 self.reliable.push_back((arrival, message));
             }

@@ -454,6 +454,18 @@ fn moving_brings_new_chunks_and_drops_others() {
 }
 
 #[test]
+fn chunks_leave_in_a_fixed_order() {
+    let mut server = server(-12..13, Settings::default());
+    let mut client = Client::new(&mut server, ALICE);
+    client.look(0, 12);
+    server.tick();
+    assert_eq!(client.update().entered.len(), 25);
+    client.look(100, 12);
+    server.tick();
+    assert_eq!(left(&client.update()), (-12..13).collect::<Vec<_>>());
+}
+
+#[test]
 fn nobody_sees_further_than_allowed() {
     let settings = Settings {
         max_radius: 2,

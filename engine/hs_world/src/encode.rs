@@ -533,6 +533,44 @@ mod tests {
     }
 
     #[test]
+    fn patches_are_checked_too() {
+        let mut grid = Grid::default();
+        grid.insert(at(), Chunk::uniform(MaterialId(1)));
+        batch(&mut grid, |edit| {
+            for index in 0..5 {
+                let space = SpaceId::DEFAULT;
+                let pos = at().pos.voxel(local(index));
+                let micro = MicroPos::from_index(index).unwrap();
+                edit.set_micro(InSpace { space, pos }, micro, MaterialId(2))
+                    .unwrap();
+            }
+        });
+        let voxels: Vec<_> = (0..6).map(local).collect();
+        let mut plain = Vec::new();
+        write_plain_patch(grid.chunk(at()).unwrap(), &voxels, &mut plain);
+        let error = |bytes: &[u8], max| read_plain_patch(bytes, max).map(drop).map_err(|e| e.0);
+        assert_eq!(error(&plain, 5), Ok(()));
+        assert_eq!(error(&plain, 4), Err("too many refined voxels"));
+        assert_eq!(
+            error(&[&plain[..], &[0]].concat(), 5),
+            Err("something is left over")
+        );
+        assert_eq!(
+            error(&plain[..plain.len() - 1], 5),
+            Err("it ends too early")
+        );
+        // One voxel of material 1 at position 4, and then the same one again.
+        let voxel = [4, 0, 0, 1, 0];
+        assert_eq!(error(&[&[1, 0][..], &voxel].concat(), 5), Ok(()));
+        let twice = [&[2, 0][..], &voxel, &voxel].concat();
+        assert_eq!(error(&twice, 5), Err("voxels are out of order"));
+        assert_eq!(
+            error(&[1, 0, 4, 0, 4, 1, 0], 5),
+            Err("a voxel has unknown parts")
+        );
+    }
+
+    #[test]
     fn a_patch_for_an_unloaded_chunk_fails() {
         let mut codec = Codec::new(MAX_REFINED);
         let bytes = codec.write_patch(&Chunk::uniform(MaterialId(1)), &[local(0)]);

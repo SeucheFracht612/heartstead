@@ -263,7 +263,6 @@ dependencies = [
  "hs_core",
  "hs_net",
  "hs_world",
- "proptest",
  "thiserror",
  "tracing",
 ]

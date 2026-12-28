@@ -16,6 +16,9 @@ pub const MAX_COMMAND: usize = 64 * 1024;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ToServer {
     /// Has to be the first message.
+    ///
+    /// This must never change, and has to stay in first place. Otherwise a server could not tell
+    /// a client with another version what is wrong.
     Hello { version: u32, player: PlayerId },
     /// Which part of the world the client wants to see.
     Look(View),
@@ -41,7 +44,8 @@ pub enum ToClient {
         max_refined: u32,
     },
     Update(Update),
-    /// The server ends the connection, for this reason.
+    /// The server ends the connection, for this reason. For clients with another version, this
+    /// must never change, and has to stay in third place.
     Goodbye(String),
 }
 
