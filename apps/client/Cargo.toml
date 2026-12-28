@@ -1,0 +1,27 @@
+[package]
+name = "client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "heartstead"
+path = "src/main.rs"
+
+[dependencies]
+egui.workspace = true
+glam.workspace = true
+hs_core.workspace = true
+hs_render.workspace = true
+hs_render_vk.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+winit.workspace = true
+
+[dev-dependencies]
+hs_render_headless.workspace = true
+proptest.workspace = true
+
+[lints]
+workspace = true

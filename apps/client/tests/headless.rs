@@ -1,0 +1,351 @@
+//! The whole client, drawing to a renderer that only checks what it gets.
+
+use std::time::Duration;
+
+use client::{Client, Hold, Input, scene::SITES};
+use hs_core::{
+    pos::VoxelPos,
+    rng::{Rng, Seed},
+};
+use hs_render::{Drawn, Frame};
+use hs_render_headless::Headless;
+use hs_render_vk::Stats;
+
+const SIZE: [u32; 2] = [1280, 720];
+const STEP: f64 = 1.0 / 60.0;
+
+struct Game {
+    client: Client,
+    renderer: Headless,
+}
+
+impl Game {
+    fn new() -> Self {
+        Self {
+            client: Client::default(),
+            renderer: Headless::new(SIZE),
+        }
+    }
+
+    fn frame(&mut self) -> &Frame {
+        let drawn = self.client.frame(STEP, SIZE, 1.0, &mut self.renderer);
+        assert_eq!(drawn.unwrap(), Drawn::Shown);
+        self.renderer.last().unwrap()
+    }
+
+    fn position(&self) -> [f64; 3] {
+        let flyer = self.client.view.flyer;
+        let pos = flyer.voxel.pos;
+        [
+            pos.x() as f64 + flyer.offset.x,
+            pos.y() as f64 + flyer.offset.y,
+            pos.z() as f64 + flyer.offset.z,
+        ]
+    }
+}
+
+#[test]
+fn the_scene_and_the_overlay_are_there_from_the_start() {
+    let mut game = Game::new();
+    let frame = game.frame();
+    assert!(frame.boxes.len() > 100);
+    assert_eq!(frame.camera.at.voxel, VoxelPos::new(0, 0, 0).unwrap());
+    // `egui` measures new windows for one frame before it shows them.
+    let frame = game.frame();
+    assert!(!frame.overlay.parts.is_empty());
+    // Something of the overlay is inside the picture.
+    let corner = frame.overlay.vertices[0].pos;
+    assert!(corner[0] < 1280.0 && corner[1] < 720.0, "{corner:?}");
+}
+
+#[test]
+fn the_overlay_can_be_hidden_and_shown_again() {
+    let mut game = Game::new();
+    game.frame();
+    game.client.input(Input::ToggleOverlay);
+    assert!(game.frame().overlay.parts.is_empty());
+    game.client.input(Input::ToggleOverlay);
+    assert!(!game.frame().overlay.parts.is_empty());
+}
+
+#[test]
+fn text_follows_the_scale_of_the_system() {
+    let height = |scale: f32| {
+        let mut game = Game::new();
+        for _ in 0..3 {
+            let drawn = game.client.frame(STEP, SIZE, scale, &mut game.renderer);
+            assert_eq!(drawn.unwrap(), Drawn::Shown);
+        }
+        let vertices = &game.renderer.last().unwrap().overlay.vertices;
+        vertices.iter().map(|v| v.pos[0]).fold(0.0, f32::max)
+    };
+    let (small, large) = (height(1.0), height(1.5));
+    assert!((large / small - 1.5).abs() < 0.1, "{small} and {large}");
+}
+
+#[test]
+fn held_keys_move_the_camera_until_they_are_released() {
+    let mut game = Game::new();
+    game.frame();
+    let start = game.position();
+    game.client.input(Input::Hold(Hold::Forward, true));
+    (0..60).for_each(|_| _ = game.frame());
+    let moved = game.position();
+    assert!((start[2] - moved[2] - 10.0).abs() < 0.01, "{moved:?}");
+    game.client.input(Input::Hold(Hold::Forward, false));
+    game.frame();
+    assert_eq!(game.position(), moved);
+
+    for (key, axis, sign) in [
+        (Hold::Back, 2, 1.0),
+        (Hold::Right, 0, 1.0),
+        (Hold::Left, 0, -1.0),
+        (Hold::Up, 1, 1.0),
+        (Hold::Down, 1, -1.0),
+    ] {
+        let before = game.position();
+        game.client.input(Input::Hold(key, true));
+        game.frame();
+        game.client.input(Input::Hold(key, false));
+        let way = game.position()[axis] - before[axis];
+        assert!(way * sign > 0.1, "{key:?} moved by {way}");
+    }
+}
+
+#[test]
+fn one_key_makes_it_faster_but_moves_nothing_alone() {
+    let mut game = Game::new();
+    let start = game.position();
+    game.client.input(Input::Hold(Hold::Faster, true));
+    game.frame();
+    assert_eq!(game.position(), start);
+    game.client.input(Input::Hold(Hold::Right, true));
+    (0..60).for_each(|_| _ = game.frame());
+    let way = game.position()[0] - start[0];
+    assert!((way - 50.0).abs() < 0.01, "{way}");
+}
+
+#[test]
+fn losing_the_window_releases_everything() {
+    let mut game = Game::new();
+    game.client.input(Input::Hold(Hold::Forward, true));
+    game.client.input(Input::RightButton(true));
+    game.frame();
+    assert!(game.client.looking());
+    game.client.input(Input::FocusLost);
+    assert!(!game.client.looking());
+    let before = game.position();
+    game.frame();
+    assert_eq!(game.position(), before);
+}
+
+#[test]
+fn the_mouse_turns_the_camera_only_while_the_right_button_is_held() {
+    let mut game = Game::new();
+    // Away from the overlay.
+    game.client.input(Input::PointerAt([1200.0, 700.0]));
+    let moved = Input::MouseMoved {
+        right: 100.0,
+        down: 50.0,
+    };
+    game.client.input(moved);
+    let camera = game.frame().camera;
+    assert_eq!((camera.yaw, camera.pitch), (0.0, 0.0));
+    game.client.input(Input::RightButton(true));
+    game.client.input(moved);
+    let camera = game.frame().camera;
+    assert!((camera.yaw - 0.2).abs() < 1e-6, "{}", camera.yaw);
+    assert!((camera.pitch + 0.1).abs() < 1e-6, "{}", camera.pitch);
+    game.client.input(Input::RightButton(false));
+    game.client.input(moved);
+    assert_eq!(game.frame().camera, camera);
+}
+
+#[test]
+fn the_wheel_changes_the_speed_within_limits() {
+    let mut game = Game::new();
+    game.client.input(Input::PointerAt([1200.0, 700.0]));
+    game.frame();
+    let normal = game.client.view.flyer.speed;
+    game.client.input(Input::Wheel(1.0));
+    assert!(game.client.view.flyer.speed > normal);
+    for (step, low, high) in [(1.0, 1e3, 1e6), (-1.0, 0.01, 1.0)] {
+        (0..500).for_each(|_| game.client.input(Input::Wheel(step)));
+        let speed = game.client.view.flyer.speed;
+        assert!(speed >= low && speed <= high, "{speed}");
+    }
+}
+
+#[test]
+fn every_site_can_be_visited() {
+    let mut game = Game::new();
+    game.frame();
+    for (index, (name, middle)) in SITES.iter().enumerate().rev() {
+        game.client.input(Input::Jump(index));
+        let frame = game.frame();
+        let at = frame.camera.at.voxel;
+        assert_eq!([at.x(), at.y(), at.z()], *middle, "{name}");
+        // The scene has moved as well.
+        let near = frame
+            .boxes
+            .iter()
+            .all(|shape| shape.at.voxel.distance_squared(at) < 10_000);
+        assert!(near, "{name}");
+        let text = game
+            .client
+            .view
+            .facts()
+            .into_iter()
+            .find(|(name, _)| *name == "Position");
+        assert!(text.unwrap().1.contains(&middle[0].to_string()), "{name}");
+    }
+}
+
+#[test]
+fn borders_can_be_switched_on() {
+    let mut game = Game::new();
+    assert!(game.frame().lines.is_empty());
+    game.client.input(Input::NextBorders);
+    let chunks = game.frame().lines.clone();
+    game.client.input(Input::NextBorders);
+    let regions = game.frame().lines.clone();
+    assert!(!chunks.is_empty() && !regions.is_empty() && chunks != regions);
+    game.client.input(Input::NextBorders);
+    assert!(game.frame().lines.is_empty());
+}
+
+#[test]
+fn the_facts_are_exact_at_negative_positions() {
+    let mut game = Game::new();
+    let flyer = &mut game.client.view.flyer;
+    flyer.voxel.pos = VoxelPos::new(-1, 64, -536_870_912).unwrap();
+    flyer.offset = [0.999_999, 0.25, 0.0].into();
+    flyer.yaw = 1.0;
+    flyer.pitch = -0.5;
+    let (frame, work) = (Duration::from_micros(8_000), Duration::from_micros(500));
+    game.client.measured(
+        frame,
+        work,
+        Stats {
+            gpu_name: "Test Card".to_owned(),
+            gpu_time: Some(Duration::from_micros(1_250)),
+            waited: Duration::ZERO,
+            memory_used: 3 << 20,
+            memory_reserved: 64 << 20,
+        },
+    );
+    let facts = game.client.view.facts();
+    for (name, expected) in [
+        // Cut off instead of rounded, so that it never shows the wrong voxel.
+        ("Position", "-1, 64, -536870912 + 0.999, 0.250, 0.000"),
+        ("Space", "0"),
+        ("Chunk", "-1, 2, -16777216"),
+        ("Region", "-1, 0, -2097152"),
+        ("Direction", "57° right of -z, 29° down"),
+        ("Speed", "10 m/s"),
+        ("Frame", "8.00 ms, longest 8.00 ms (125 fps)"),
+        ("Processor", "0.50 ms, longest 0.50 ms"),
+        ("Graphics", "1.25 ms on Test Card"),
+        ("Memory", "3 MiB used, 64 MiB reserved"),
+    ] {
+        let found = facts
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, value)| value.as_str());
+        assert_eq!(found, Some(expected), "{name}");
+    }
+}
+
+#[test]
+fn the_overlay_reacts_to_clicks() {
+    let mut game = Game::new();
+    (0..3).for_each(|_| _ = game.frame());
+    assert!(game.client.view.vsync);
+    // Clicks its way down the left side until the switch for vsync is hit.
+    let mut y = 0.0;
+    while game.client.view.vsync {
+        y += 4.0;
+        assert!(y < 720.0, "nothing switched vsync off");
+        game.client.input(Input::PointerAt([30.0, y]));
+        game.frame();
+        game.client.input(Input::LeftButton(true));
+        game.frame();
+        game.client.input(Input::LeftButton(false));
+        game.frame();
+    }
+}
+
+#[test]
+fn starting_minimized_loses_nothing() {
+    let mut game = Game::new();
+    game.renderer.resize([0, 0]);
+    for _ in 0..10 {
+        let drawn = game.client.frame(STEP, [0, 0], 1.0, &mut game.renderer);
+        assert_eq!(drawn.unwrap(), Drawn::Skipped);
+    }
+    game.renderer.resize(SIZE);
+    game.frame();
+    assert!(!game.frame().overlay.parts.is_empty());
+}
+
+#[test]
+fn no_input_ever_leads_to_a_refused_frame() {
+    let holds = [
+        Hold::Forward,
+        Hold::Back,
+        Hold::Left,
+        Hold::Right,
+        Hold::Up,
+        Hold::Down,
+        Hold::Faster,
+    ];
+    let sizes = [
+        SIZE,
+        [0, 0],
+        [1, 1],
+        [5, 3000],
+        [3840, 2160],
+        [300, 0],
+        [200, 100],
+    ];
+    for seed in 0..8 {
+        let mut rng = Rng::new(Seed(seed));
+        let mut game = Game::new();
+        let (mut size, mut scale) = (SIZE, 1.0);
+        for step in 0..1_500 {
+            for _ in 0..rng.below(4) {
+                let on = rng.below(2) == 0;
+                let far = f64::from(rng.unit_f32()) * 3_000.0 - 500.0;
+                let other = f64::from(rng.unit_f32()) * 2_000.0 - 500.0;
+                let input = match rng.below(14) {
+                    0..4 => Input::Hold(holds[rng.below(7) as usize], on),
+                    4 => Input::ToggleOverlay,
+                    5 => Input::NextBorders,
+                    6 => Input::Jump(rng.below(20) as usize),
+                    7 => Input::MouseMoved {
+                        right: far,
+                        down: other,
+                    },
+                    8 => Input::PointerAt([far, other]),
+                    9 => Input::PointerGone,
+                    10 => Input::LeftButton(on),
+                    11 => Input::RightButton(on),
+                    12 => Input::Wheel(if on { 3.0 } else { -2.0 }),
+                    _ => Input::FocusLost,
+                };
+                game.client.input(input);
+            }
+            if rng.below(20) == 0 {
+                size = sizes[rng.below(sizes.len() as u32) as usize];
+                scale = [1.0, 1.25, 2.0, 3.0][rng.below(4) as usize];
+                game.renderer.resize(size);
+            }
+            let seconds = f64::from(rng.unit_f32()) * 0.1;
+            let drawn = game.client.frame(seconds, size, scale, &mut game.renderer);
+            match drawn {
+                Ok(drawn) => assert_eq!(drawn == Drawn::Skipped, size.contains(&0)),
+                Err(error) => panic!("seed {seed}, step {step}: {error}"),
+            }
+        }
+    }
+}
