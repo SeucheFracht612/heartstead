@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc bd1dc82a1e7caef29041acac6397b7e6c7651c617981f4106ce9f6df1a5051e8 # shrinks to frame = Frame { camera: Camera { space: SpaceId(0), at: Point { voxel: VoxelPos { x: 0, y: 0, z: 0 }, offset: Vec3(0.0, 0.0, 0.0) }, yaw: 0.0, pitch: 0.0, fov: 0.5 }, background: Color([0, 0, 0]), boxes: [], lines: [Line { from: Point { voxel: VoxelPos { x: 0, y: 0, z: 0 }, offset: Vec3(0.0, 0.0, 0.0) }, to: Point { voxel: VoxelPos { x: 0, y: 0, z: 0 }, offset: Vec3(0.0, 0.0, 0.0) }, color: Color([200, 10, 10]) }], overlay: Overlay { vertices: [], indices: [], parts: [] } }, edges = [false, false, false], inward = 200

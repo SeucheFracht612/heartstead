@@ -10,10 +10,13 @@ publish = false
 
 [workspace.dependencies]
 blake3 = "1.8"
+bytemuck = { version = "1", features = ["derive"] }
 # The version that rapier uses, so that both share their vector types.
 glam = "0.33"
 hs_core = { path = "engine/hs_core" }
 hs_net = { path = "engine/hs_net" }
+hs_render = { path = "engine/hs_render" }
+hs_render_headless = { path = "engine/hs_render_headless" }
 hs_server = { path = "engine/hs_server" }
 hs_world = { path = "engine/hs_world" }
 postcard = { version = "1", default-features = false, features = ["use-std"] }
