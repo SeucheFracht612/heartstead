@@ -12,6 +12,8 @@
 //! A position is checked against the world limit once, when it is created. Afterwards adding,
 //! converting, and squaring distances cannot overflow.
 
+use std::fmt;
+
 /// Voxels along one edge of a chunk.
 pub const CHUNK_SIZE: i64 = 32;
 /// Chunks along one edge of a region.
@@ -82,6 +84,12 @@ macro_rules! world_position {
                 dx * dx + dy * dy + dz * dz
             }
         }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, "({}, {}, {})", self.x, self.y, self.z)
+            }
+        }
     };
 }
 
@@ -145,8 +153,8 @@ macro_rules! cell_position {
             }
         }
 
-        impl std::fmt::Debug for $name {
-            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        impl fmt::Debug for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 write!(f, "{}({}, {}, {})", stringify!($name), self.x(), self.y(), self.z())
             }
         }
@@ -223,6 +231,40 @@ impl RegionPos {
     }
 }
 
+/// One of the six sides of a voxel, named after the direction it faces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Face {
+    XNeg,
+    XPos,
+    YNeg,
+    YPos,
+    ZNeg,
+    ZPos,
+}
+
+impl Face {
+    pub const ALL: [Self; 6] = [
+        Self::XNeg,
+        Self::XPos,
+        Self::YNeg,
+        Self::YPos,
+        Self::ZNeg,
+        Self::ZPos,
+    ];
+
+    /// The step to the voxel on the other side of this face.
+    pub fn normal(self) -> [i64; 3] {
+        match self {
+            Self::XNeg => [-1, 0, 0],
+            Self::XPos => [1, 0, 0],
+            Self::YNeg => [0, -1, 0],
+            Self::YPos => [0, 1, 0],
+            Self::ZNeg => [0, 0, -1],
+            Self::ZPos => [0, 0, 1],
+        }
+    }
+}
+
 /// Identifies a space. Unusual places can be separate spaces joined by portals.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct SpaceId(pub u32);
@@ -238,6 +280,12 @@ impl SpaceId {
 pub struct InSpace<T> {
     pub space: SpaceId,
     pub pos: T,
+}
+
+impl<T: fmt::Display> fmt::Display for InSpace<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} in space {}", self.pos, self.space.0)
+    }
 }
 
 #[cfg(test)]
@@ -399,6 +447,26 @@ mod tests {
         assert_eq!(LocalPos::from_index(LocalPos::COUNT), None);
         assert_eq!(LocalPos::from_index(usize::MAX), None);
         assert_eq!(MicroPos::from_index(MicroPos::COUNT), None);
+    }
+
+    #[test]
+    fn positions_are_readable_in_messages() {
+        let pos = ChunkPos::new(-1, 0, 22).unwrap();
+        assert_eq!(pos.to_string(), "(-1, 0, 22)");
+        let space = SpaceId(3);
+        assert_eq!(InSpace { space, pos }.to_string(), "(-1, 0, 22) in space 3");
+    }
+
+    #[test]
+    fn faces_point_in_six_different_directions() {
+        assert_eq!(Face::YPos.normal(), [0, 1, 0]);
+        assert_eq!(Face::XNeg.normal(), [-1, 0, 0]);
+        let normals = Face::ALL.map(Face::normal);
+        for normal in normals {
+            assert_eq!(normal.iter().map(|n| n.abs()).sum::<i64>(), 1);
+            assert!(normals.contains(&normal.map(|n| -n)));
+        }
+        assert_eq!(std::collections::HashSet::from(normals).len(), 6);
     }
 
     #[test]

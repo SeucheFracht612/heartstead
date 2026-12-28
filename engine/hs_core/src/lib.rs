@@ -5,6 +5,7 @@
 //! crate.
 
 pub mod budget;
+pub mod hash;
 pub mod id;
 pub mod jobs;
 pub mod pos;

@@ -10,6 +10,9 @@ publish = false
 
 [workspace.dependencies]
 blake3 = "1.8"
+# The version that rapier uses, so that both share their vector types.
+glam = "0.33"
+hs_core = { path = "engine/hs_core" }
 proptest = "1.12"
 serde_json = "1"
 thiserror = "2"
