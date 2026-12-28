@@ -494,13 +494,15 @@ mod tests {
     fn revisions_are_not_reused_after_loading_a_chunk_again() {
         let mut grid = Grid::default();
         let at = chunk(0, 0, 0);
-        let mut seen = vec![grid.insert(at, Chunk::uniform(AIR))];
-        grid.edit(|edit| edit.set(voxel(0, 0, 0), OAK).unwrap());
-        seen.push(grid.revision(at).unwrap());
-        let removed = grid.remove(at).unwrap();
-        assert_eq!(removed.revision(), seen[1]);
-        seen.push(grid.insert(at, removed.chunk().clone()));
-        seen.push(grid.insert(at, Chunk::uniform(AIR)));
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            let returned = grid.insert(at, Chunk::uniform(AIR));
+            assert_eq!(grid.revision(at), Some(returned));
+            seen.push(returned);
+            grid.edit(|edit| edit.set(voxel(0, 0, 0), OAK).unwrap());
+            let edited = grid.remove(at).unwrap();
+            seen.push(edited.revision());
+        }
         assert!(seen.is_sorted_by(|a, b| a < b), "{seen:?}");
     }
 

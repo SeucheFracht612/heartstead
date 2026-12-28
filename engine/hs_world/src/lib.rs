@@ -7,3 +7,4 @@ pub mod chunk;
 pub mod grid;
 pub mod material;
 mod packed;
+pub mod raycast;
