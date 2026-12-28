@@ -1,5 +1,7 @@
 //! Finding the microvoxels of a refined voxel.
 
+use std::mem;
+
 use hs_core::pos::LocalPos;
 
 use crate::{chunk::Brick, material::MaterialId};
@@ -32,12 +34,12 @@ impl BrickMap {
         Some(&mut self.bricks[usize::from(self.order[index].1)])
     }
 
-    /// Adds a brick, or replaces the one that is there.
-    pub fn insert(&mut self, pos: LocalPos, brick: Brick) {
+    /// Adds a brick. Returns the one that was there before.
+    pub fn insert(&mut self, pos: LocalPos, brick: Brick) -> Option<Brick> {
         let index = match self.find(pos) {
             Ok(index) => {
-                self.bricks[usize::from(self.order[index].1)] = brick;
-                return;
+                let place = usize::from(self.order[index].1);
+                return Some(mem::replace(&mut self.bricks[place], brick));
             }
             Err(index) => index,
         };
@@ -52,17 +54,15 @@ impl BrickMap {
             }
         };
         self.order.insert(index, (pos, place));
+        None
     }
 
-    /// Returns whether there was a brick.
-    pub fn remove(&mut self, pos: LocalPos) -> bool {
-        let Ok(index) = self.find(pos) else {
-            return false;
-        };
+    pub fn remove(&mut self, pos: LocalPos) -> Option<Brick> {
+        let index = self.find(pos).ok()?;
         let (_, place) = self.order.remove(index);
-        self.bricks[usize::from(place)] = Brick::filled(MaterialId::AIR);
         self.unused.push(place);
-        true
+        let empty = Brick::filled(MaterialId::AIR);
+        Some(mem::replace(&mut self.bricks[usize::from(place)], empty))
     }
 
     /// All bricks in index order.
@@ -126,8 +126,8 @@ mod tests {
         for round in 0..1000 {
             map.insert(at(round), Brick::filled(MaterialId(1)));
             map.insert(at(round + 1000), Brick::filled(MaterialId(2)));
-            assert!(map.remove(at(round)));
-            assert!(map.remove(at(round + 1000)));
+            assert!(map.remove(at(round)).is_some());
+            assert!(map.remove(at(round + 1000)).is_some());
         }
         assert_eq!(map.bricks.len(), 2);
     }
@@ -161,10 +161,10 @@ mod tests {
                 match material {
                     Some(material) => {
                         let brick = Brick::filled(MaterialId(material));
-                        map.insert(at(index), brick.clone());
-                        model.insert(at(index), brick);
+                        let old = map.insert(at(index), brick.clone());
+                        prop_assert_eq!(old, model.insert(at(index), brick));
                     }
-                    None => prop_assert_eq!(map.remove(at(index)), model.remove(&at(index)).is_some()),
+                    None => prop_assert_eq!(map.remove(at(index)), model.remove(&at(index))),
                 }
                 prop_assert_eq!(map.len(), model.len());
             }

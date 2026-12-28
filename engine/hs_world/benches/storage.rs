@@ -11,7 +11,7 @@ use hs_core::{
 };
 use hs_world::{
     chunk::{Brick, Chunk, Fluid},
-    grid::Grid,
+    grid::{Edit, Grid},
     material::MaterialId,
     raycast::Ray,
 };
@@ -46,6 +46,26 @@ fn grid_of(chunk: Chunk) -> Grid {
     let mut grid = Grid::default();
     grid.insert(origin(), chunk);
     grid
+}
+
+/// Makes some edits and keeps them.
+fn batch<R>(grid: &mut Grid, edits: impl FnOnce(&mut Edit<'_>) -> R) {
+    let mut edit = grid.edit();
+    edits(&mut edit);
+    edit.commit();
+}
+
+/// Goes through some steps, and keeps the edits after every thousandth.
+fn batches(grid: &mut Grid, steps: usize, mut make: impl FnMut(&mut Edit<'_>, usize)) {
+    let mut edit = grid.edit();
+    for step in 0..steps {
+        if step % 1000 == 999 {
+            edit.commit();
+            edit = grid.edit();
+        }
+        make(&mut edit, step);
+    }
+    edit.commit();
 }
 
 /// Nanoseconds per operation: the median of nine runs, each on a fresh setup.
@@ -92,7 +112,7 @@ fn mixed(materials: usize) -> Chunk {
 /// This many refined voxels of two materials each, all different.
 fn carved(refined: usize) -> Grid {
     let mut grid = grid_of(Chunk::uniform(material(1)));
-    grid.edit(|edit| {
+    batch(&mut grid, |edit| {
         for index in 0..refined {
             for cell in [index % 4096, (index * 7 + 1) % 4096] {
                 edit.set_micro(voxel(index * 8), micro(cell), material(2))
@@ -104,7 +124,7 @@ fn carved(refined: usize) -> Grid {
 }
 
 fn edits(report: &mut Report) {
-    println!("Average edit, in batches:");
+    println!("Average edit, in batches of 1,000:");
     for materials in [2, 16, 17, 256, 257, 4096, VOXELS] {
         let mut rng = Rng::new(Seed(2));
         let edits: Vec<_> = (0..100_000)
@@ -117,10 +137,9 @@ fn edits(report: &mut Report) {
             edits.len(),
             || grid_of(mixed(materials)),
             |grid| {
-                grid.edit(|edit| {
-                    for (at, material) in &edits {
-                        edit.set(*at, *material).unwrap();
-                    }
+                batches(grid, edits.len(), |edit, step| {
+                    let (at, material) = &edits[step];
+                    edit.set(*at, *material).unwrap();
                 });
             },
         );
@@ -135,11 +154,9 @@ fn edits(report: &mut Report) {
             20_000,
             || grid_of(Chunk::from_solids(&solids)),
             |grid| {
-                grid.edit(|edit| {
-                    for step in 0..20_000 {
-                        let at = voxel(1 + step % (full - 1));
-                        edit.set(at, material(1000 + step)).unwrap();
-                    }
+                batches(grid, 20_000, |edit, step| {
+                    let at = voxel(1 + step % (full - 1));
+                    edit.set(at, material(1000 + step)).unwrap();
                 });
             },
         );
@@ -153,10 +170,8 @@ fn edits(report: &mut Report) {
         VOXELS,
         || grid_of(Chunk::uniform(material(0))),
         |grid| {
-            grid.edit(|edit| {
-                for index in 0..VOXELS {
-                    edit.set(voxel(index), material(index)).unwrap();
-                }
+            batches(grid, VOXELS, |edit, index| {
+                edit.set(voxel(index), material(index)).unwrap();
             });
         },
     );
@@ -167,11 +182,36 @@ fn edits(report: &mut Report) {
         || grid_of(Chunk::uniform(material(0))),
         |grid| {
             for step in 0..10_000 {
-                grid.edit(|edit| edit.set(voxel(5), material(step % 2 + 1)).unwrap());
+                batch(grid, |edit| {
+                    edit.set(voxel(5), material(step % 2 + 1)).unwrap()
+                });
             }
         },
     );
     report.edit("one voxel per batch", ns);
+
+    let mut rng = Rng::new(Seed(6));
+    let places: Vec<_> = (0..100_000)
+        .map(|_| {
+            (
+                voxel(rng.below(VOXELS as u32) as usize),
+                material(rng.below(16) as usize),
+            )
+        })
+        .collect();
+    let ns = time(
+        places.len(),
+        || grid_of(mixed(16)),
+        |grid| {
+            for thousand in places.chunks(1000) {
+                let mut edit = grid.edit();
+                for (at, material) in thousand {
+                    edit.set(*at, *material).unwrap();
+                }
+            }
+        },
+    );
+    report.edit("random voxels, 16 materials, and taking them back", ns);
 
     let mut rng = Rng::new(Seed(3));
     let targets: Vec<_> = (0..100_000)
@@ -187,11 +227,10 @@ fn edits(report: &mut Report) {
         targets.len(),
         || carved(4096),
         |grid| {
-            grid.edit(|edit| {
-                for (index, cell, kind) in &targets {
-                    edit.set_micro(voxel(index * 8), micro(*cell), material(1 + kind))
-                        .unwrap();
-                }
+            batches(grid, targets.len(), |edit, step| {
+                let (index, cell, kind) = &targets[step];
+                edit.set_micro(voxel(index * 8), micro(*cell), material(1 + kind))
+                    .unwrap();
             });
         },
     );
@@ -201,14 +240,12 @@ fn edits(report: &mut Report) {
         20_000,
         || carved(4095),
         |grid| {
-            grid.edit(|edit| {
-                for step in 0..10_000 {
-                    // In front of all others, where the most has to move.
-                    edit.set_micro(voxel(1), micro(step % 4096), material(2))
-                        .unwrap();
-                    edit.set_micro(voxel(1), micro(step % 4096), material(1))
-                        .unwrap();
-                }
+            batches(grid, 10_000, |edit, step| {
+                // In front of all others, where the most has to move.
+                edit.set_micro(voxel(1), micro(step % 4096), material(2))
+                    .unwrap();
+                edit.set_micro(voxel(1), micro(step % 4096), material(1))
+                    .unwrap();
             });
         },
     );
@@ -220,18 +257,18 @@ fn edits(report: &mut Report) {
         || {
             let mut grid = grid_of(Chunk::uniform(material(1)));
             let brick = Brick::from_cells(&many);
-            grid.edit(|edit| edit.set_brick(voxel(9), material(1), brick).unwrap());
+            batch(&mut grid, |edit| {
+                edit.set_brick(voxel(9), material(1), brick).unwrap()
+            });
             grid
         },
         |grid| {
-            grid.edit(|edit| {
-                for step in 0..50_000 {
-                    // Towards a single material, so that checking for it takes longest.
-                    edit.set_micro(voxel(9), micro(step % 4095), material(0))
-                        .unwrap();
-                    if step % 4095 == 4094 {
-                        edit.set_micro(voxel(9), micro(0), material(5)).unwrap();
-                    }
+            batches(grid, 50_000, |edit, step| {
+                // Towards a single material, so that checking for it takes longest.
+                edit.set_micro(voxel(9), micro(step % 4095), material(0))
+                    .unwrap();
+                if step % 4095 == 4094 {
+                    edit.set_micro(voxel(9), micro(0), material(5)).unwrap();
                 }
             });
         },
@@ -243,15 +280,13 @@ fn edits(report: &mut Report) {
         || grid_of(Chunk::uniform(material(0))),
         |grid| {
             let mut rng = Rng::new(Seed(4));
-            grid.edit(|edit| {
-                for _ in 0..100_000 {
-                    let fluid = Fluid {
-                        material: material(1),
-                        state: rng.below(200) as u8,
-                    };
-                    let at = voxel(rng.below(VOXELS as u32) as usize);
-                    edit.set_fluid(at, Some(fluid)).unwrap();
-                }
+            batches(grid, 100_000, |edit, _| {
+                let fluid = Fluid {
+                    material: material(1),
+                    state: rng.below(200) as u8,
+                };
+                let at = voxel(rng.below(VOXELS as u32) as usize);
+                edit.set_fluid(at, Some(fluid)).unwrap();
             });
         },
     );
@@ -316,7 +351,9 @@ fn everything_else() {
                 (grid, snapshot)
             },
             |(grid, _)| {
-                grid.edit(|edit| assert!(edit.set(voxel(0), material(1)).unwrap()));
+                batch(grid, |edit| {
+                    assert!(edit.set(voxel(0), material(1)).unwrap())
+                });
             },
         );
         println!("  {name:<58} {:>8.1} us", ns / 1000.0);
@@ -330,7 +367,9 @@ fn everything_else() {
             (grid, snapshot)
         },
         |(grid, _)| {
-            grid.edit(|edit| edit.set_micro(voxel(8), micro(99), material(2)).unwrap());
+            batch(grid, |edit| {
+                edit.set_micro(voxel(8), micro(99), material(2)).unwrap()
+            });
         },
     );
     println!(
@@ -368,7 +407,7 @@ fn everything_else() {
         "us",
     );
     let mut grid = grid_of(mixed(16));
-    grid.edit(|edit| {
+    batch(&mut grid, |edit| {
         for index in 0..300 {
             edit.set(voxel(index), material(index)).unwrap();
         }
@@ -405,7 +444,7 @@ fn everything_else() {
     print("ray through 100 m of air", cast(&air) / 1000.0, "us");
     let mut brick = Brick::filled(material(0));
     brick.set(micro(0), material(1));
-    air.edit(|edit| {
+    batch(&mut air, |edit| {
         for step in 0..1000 {
             let point = ray.point(f64::from(step) / 10.0).floor().as_i64vec3();
             let at = here(VoxelPos::new(point.x, point.y, point.z).unwrap());

@@ -272,6 +272,7 @@ mod tests {
 
     use super::*;
     use crate::chunk::{Brick, Chunk};
+    use crate::testing::batch;
 
     const AIR: MaterialId = MaterialId::AIR;
     const STONE: MaterialId = MaterialId(1);
@@ -293,7 +294,7 @@ mod tests {
             let pos = ChunkPos::new(index % 4 - 2, index / 16 - 2, index / 4 % 4 - 2).unwrap();
             grid.insert(here(pos), Chunk::uniform(AIR));
         }
-        grid.edit(|edit| {
+        batch(&mut grid, |edit| {
             for &(x, y, z) in stones {
                 edit.set(here(voxel(x, y, z)), STONE).unwrap();
             }
@@ -306,7 +307,7 @@ mod tests {
 
     /// Fills single microvoxels of voxels that are otherwise air.
     fn add_micro(grid: &mut Grid, cells: &[MicroCell]) {
-        grid.edit(|edit| {
+        batch(grid, |edit| {
             for &((x, y, z), (mx, my, mz)) in cells {
                 let micro = MicroPos::new(mx, my, mz).unwrap();
                 edit.set_micro(here(voxel(x, y, z)), micro, STONE).unwrap();
@@ -391,7 +392,9 @@ mod tests {
     #[test]
     fn the_caller_decides_what_stops_a_ray_but_air_never_does() {
         let mut grid = world(&[(8, 0, 0)]);
-        grid.edit(|edit| edit.set(here(voxel(4, 0, 0)), GLASS).unwrap());
+        batch(&mut grid, |edit| {
+            edit.set(here(voxel(4, 0, 0)), GLASS).unwrap()
+        });
         let ray = Ray::new([0.5; 3].into(), [1.0, 0.0, 0.0].into(), 20.0).unwrap();
         let first = |stops: fn(MaterialId) -> bool| hit(grid.raycast(HERE, &ray, stops)).voxel;
         assert_eq!(first(|material| material != GLASS), voxel(8, 0, 0));
@@ -414,7 +417,9 @@ mod tests {
         let mut grid = world(&floor);
         let along = |grid: &Grid| cast(grid, [0.5, 1.0, 0.5], [1.0, 0.0, 0.0], 15.0);
         assert_eq!(along(&grid), RayEnd::Nothing);
-        grid.edit(|edit| edit.set(here(voxel(10, 1, 0)), STONE).unwrap());
+        batch(&mut grid, |edit| {
+            edit.set(here(voxel(10, 1, 0)), STONE).unwrap()
+        });
         assert_eq!(hit(along(&grid)).voxel, voxel(10, 1, 0));
     }
 
@@ -444,7 +449,7 @@ mod tests {
     #[test]
     fn a_ray_passes_through_a_carved_tunnel() {
         let mut grid = world(&[(1, 0, 0), (2, 0, 0)]);
-        grid.edit(|edit| {
+        batch(&mut grid, |edit| {
             for x in 0..16 {
                 let micro = MicroPos::new(x, 3, 12).unwrap();
                 edit.set_micro(here(voxel(1, 0, 0)), micro, AIR).unwrap();
@@ -505,7 +510,7 @@ mod tests {
         let mut grid = Grid::default();
         grid.insert(here(ChunkPos::MAX), Chunk::uniform(AIR));
         grid.insert(here(ChunkPos::MIN), Chunk::uniform(AIR));
-        grid.edit(|edit| {
+        batch(&mut grid, |edit| {
             edit.set(here(voxel(edge, edge, edge)), STONE).unwrap();
             let micro = MicroPos::new(3, 3, 3).unwrap();
             edit.set_micro(here(VoxelPos::MIN), micro, STONE).unwrap();
@@ -556,7 +561,9 @@ mod tests {
                 }
             }
         }
-        grid.edit(|edit| edit.set(here(voxel(end.x, end.y, end.z)), STONE).unwrap());
+        batch(&mut grid, |edit| {
+            edit.set(here(voxel(end.x, end.y, end.z)), STONE).unwrap()
+        });
         let hit = hit(grid.raycast(HERE, &ray, |_| true));
         let point = ray.point(hit.distance);
         let face = hit.face.unwrap();
@@ -655,7 +662,7 @@ mod tests {
         ) {
             const TINY: f64 = 1e-9;
             let mut grid = world(&stones);
-            grid.edit(|edit| {
+            batch(&mut grid, |edit| {
                 for ((x, y, z), cells) in &carved {
                     let mut brick = Brick::filled(AIR);
                     for &(mx, my, mz) in cells {

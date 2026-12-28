@@ -76,6 +76,21 @@ pub struct TooManyRefined {
     pub limit: usize,
 }
 
+/// What an edit replaced. Handing it to [`Chunk::restore`] undoes the edit.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Replaced {
+    Voxel {
+        parent: MaterialId,
+        brick: Option<Brick>,
+    },
+    /// One cell of a voxel that was refined before and after the edit.
+    Micro {
+        micro: MicroPos,
+        material: MaterialId,
+    },
+    Fluid(Fluid),
+}
+
 impl Brick {
     pub fn filled(material: MaterialId) -> Self {
         Self {
@@ -220,17 +235,18 @@ impl Chunk {
             + bricks
     }
 
-    /// Replaces a voxel. Returns whether that changed anything.
-    pub(crate) fn set(&mut self, pos: LocalPos, material: MaterialId) -> bool {
-        let was_refined = self.brick(pos).is_some();
-        if was_refined {
+    /// Replaces a voxel. Returns `None` if that changed nothing.
+    pub(crate) fn set(&mut self, pos: LocalPos, material: MaterialId) -> Option<Replaced> {
+        let mut brick = None;
+        if self.brick(pos).is_some() {
             let bricks = self.bricks_mut();
-            bricks.remove(pos);
+            brick = bricks.remove(pos);
             if bricks.len() == 0 {
                 self.bricks = None;
             }
         }
-        self.solids.set(pos.index(), material) != material || was_refined
+        let parent = self.solids.set(pos.index(), material);
+        (parent != material || brick.is_some()).then_some(Replaced::Voxel { parent, brick })
     }
 
     /// Changes one microvoxel, and refines or unrefines its voxel as needed.
@@ -240,7 +256,7 @@ impl Chunk {
         micro: MicroPos,
         material: MaterialId,
         limit: usize,
-    ) -> Result<bool, TooManyRefined> {
+    ) -> Result<Option<Replaced>, TooManyRefined> {
         let Some(brick) = self.brick(pos) else {
             let parent = self.solids.get(pos.index());
             let mut brick = Brick::filled(parent);
@@ -248,14 +264,24 @@ impl Chunk {
             return self.set_brick(pos, parent, brick, limit);
         };
         if brick.get(micro) == material {
-            return Ok(false);
+            return Ok(None);
         }
         let brick = self.bricks_mut().get_mut(pos).expect("it was just there");
-        brick.set(micro, material);
-        if let Some(whole) = brick.cells.uniform_value() {
-            self.set(pos, whole);
+        let old = brick.set(micro, material);
+        let Some(whole) = brick.cells.uniform_value() else {
+            return Ok(Some(Replaced::Micro {
+                micro,
+                material: old,
+            }));
+        };
+        let mut replaced = self.set(pos, whole);
+        if let Some(Replaced::Voxel {
+            brick: Some(brick), ..
+        }) = &mut replaced
+        {
+            brick.set(micro, old);
         }
-        Ok(true)
+        Ok(replaced)
     }
 
     /// Replaces a voxel by a refined one. A brick of only one material becomes a whole voxel.
@@ -265,27 +291,56 @@ impl Chunk {
         parent: MaterialId,
         brick: Brick,
         limit: usize,
-    ) -> Result<bool, TooManyRefined> {
+    ) -> Result<Option<Replaced>, TooManyRefined> {
         if let Some(whole) = brick.cells.uniform_value() {
             return Ok(self.set(pos, whole));
         }
-        match self.brick(pos) {
-            Some(old) if *old == brick => {
-                return Ok(self.solids.set(pos.index(), parent) != parent);
-            }
-            None if self.refined_count() >= limit => return Err(TooManyRefined { limit }),
-            _ => self.bricks_mut().insert(pos, brick),
+        let old = self.brick(pos);
+        if old.is_none() && self.refined_count() >= limit {
+            return Err(TooManyRefined { limit });
         }
-        self.solids.set(pos.index(), parent);
-        Ok(true)
+        let same = old == Some(&brick);
+        let brick = if same {
+            old.cloned()
+        } else {
+            self.bricks_mut().insert(pos, brick)
+        };
+        let old_parent = self.solids.set(pos.index(), parent);
+        Ok((old_parent != parent || !same).then_some(Replaced::Voxel {
+            parent: old_parent,
+            brick,
+        }))
     }
 
-    /// Changes the fluid at a voxel. Returns whether that changed anything.
-    pub(crate) fn set_fluid(&mut self, pos: LocalPos, fluid: Option<Fluid>) -> bool {
+    /// Changes the fluid at a voxel. Returns `None` if that changed nothing.
+    pub(crate) fn set_fluid(&mut self, pos: LocalPos, fluid: Option<Fluid>) -> Option<Replaced> {
         let fluid = fluid
             .filter(|fluid| fluid.material != MaterialId::AIR)
             .unwrap_or_default();
-        self.fluids.set(pos.index(), fluid) != fluid
+        let old = self.fluids.set(pos.index(), fluid);
+        (old != fluid).then_some(Replaced::Fluid(old))
+    }
+
+    /// Undoes the last edit of a voxel. To undo several, go backwards.
+    pub(crate) fn restore(&mut self, pos: LocalPos, replaced: Replaced) {
+        // Before the edit, the chunk was within its limit.
+        const NO_LIMIT: usize = LocalPos::COUNT;
+        let result = match replaced {
+            Replaced::Voxel {
+                parent,
+                brick: None,
+            } => Ok(self.set(pos, parent)),
+            Replaced::Voxel {
+                parent,
+                brick: Some(brick),
+            } => self.set_brick(pos, parent, brick, NO_LIMIT),
+            Replaced::Micro { micro, material } => self.set_micro(pos, micro, material, NO_LIMIT),
+            Replaced::Fluid(fluid) => Ok(self.set_fluid(pos, Some(fluid))),
+        };
+        debug_assert!(
+            matches!(result, Ok(Some(_))),
+            "there was nothing to restore"
+        );
     }
 
     fn brick(&self, pos: LocalPos) -> Option<&Brick> {
@@ -358,7 +413,12 @@ mod tests {
     #[test]
     fn carving_refines_a_voxel_and_keeps_its_material_as_parent() {
         let mut chunk = Chunk::uniform(GRANITE);
-        assert_eq!(chunk.set_micro(at(5), micro(7), AIR, NO_LIMIT), Ok(true));
+        assert_eq!(
+            chunk
+                .set_micro(at(5), micro(7), AIR, NO_LIMIT)
+                .map(|old| old.is_some()),
+            Ok(true)
+        );
         let Solid::Refined { parent, brick } = chunk.cell(at(5)).solid else {
             panic!("not refined");
         };
@@ -415,9 +475,19 @@ mod tests {
     fn a_brick_of_one_material_is_stored_as_a_normal_voxel() {
         let mut chunk = Chunk::uniform(GRANITE);
         let brick = Brick::filled(OAK);
-        assert_eq!(chunk.set_brick(at(5), GRANITE, brick.clone(), 0), Ok(true));
+        assert_eq!(
+            chunk
+                .set_brick(at(5), GRANITE, brick.clone(), 0)
+                .map(|old| old.is_some()),
+            Ok(true)
+        );
         assert!(matches!(chunk.cell(at(5)).solid, Solid::Whole(OAK)));
-        assert_eq!(chunk.set_brick(at(5), GRANITE, brick, 0), Ok(false));
+        assert_eq!(
+            chunk
+                .set_brick(at(5), GRANITE, brick, 0)
+                .map(|old| old.is_some()),
+            Ok(false)
+        );
     }
 
     #[test]
@@ -425,7 +495,7 @@ mod tests {
         let mut chunk = Chunk::uniform(GRANITE);
         chunk.set_micro(at(5), micro(7), AIR, NO_LIMIT).unwrap();
         // The parent already is granite, but the voxel is not whole.
-        assert!(chunk.set(at(5), GRANITE));
+        assert!(chunk.set(at(5), GRANITE).is_some());
         assert!(matches!(chunk.cell(at(5)).solid, Solid::Whole(GRANITE)));
         assert_eq!(chunk.uniform_solid(), Some(GRANITE));
     }
@@ -444,26 +514,47 @@ mod tests {
             }),
         );
         let copy = chunk.clone();
-        assert!(!chunk.set(at(6), GRANITE));
-        assert_eq!(chunk.set_micro(at(5), micro(9), OAK, NO_LIMIT), Ok(false));
-        assert_eq!(chunk.set_micro(at(6), micro(9), GRANITE, 1), Ok(false));
+        assert!(chunk.set(at(6), GRANITE).is_none());
+        assert_eq!(
+            chunk
+                .set_micro(at(5), micro(9), OAK, NO_LIMIT)
+                .map(|old| old.is_some()),
+            Ok(false)
+        );
+        assert_eq!(
+            chunk
+                .set_micro(at(6), micro(9), GRANITE, 1)
+                .map(|old| old.is_some()),
+            Ok(false)
+        );
         let again = almost_granite();
-        assert_eq!(chunk.set_brick(at(5), GRANITE, again, NO_LIMIT), Ok(false));
-        assert!(!chunk.set_fluid(
-            at(1),
-            Some(Fluid {
-                material: WATER,
-                state: 7
-            })
-        ));
-        assert!(!chunk.set_fluid(at(2), None));
+        assert_eq!(
+            chunk
+                .set_brick(at(5), GRANITE, again, NO_LIMIT)
+                .map(|old| old.is_some()),
+            Ok(false)
+        );
+        assert!(
+            chunk
+                .set_fluid(
+                    at(1),
+                    Some(Fluid {
+                        material: WATER,
+                        state: 7
+                    })
+                )
+                .is_none()
+        );
+        assert!(chunk.set_fluid(at(2), None).is_none());
         assert!(Arc::ptr_eq(
             chunk.bricks.as_ref().unwrap(),
             copy.bricks.as_ref().unwrap()
         ));
         // A different parent alone is a change, because state belongs to the parent.
         assert_eq!(
-            chunk.set_brick(at(5), OAK, almost_granite(), NO_LIMIT),
+            chunk
+                .set_brick(at(5), OAK, almost_granite(), NO_LIMIT)
+                .map(|old| old.is_some()),
             Ok(true)
         );
         assert_eq!(chunk.cell(at(5)).solid.material(), OAK);
@@ -484,10 +575,25 @@ mod tests {
         assert_eq!(chunk, before);
 
         // Voxels that are refined already can still change, and undoing one makes room.
-        assert_eq!(chunk.set_micro(at(1), micro(1), AIR, 2), Ok(true));
-        assert_eq!(chunk.set_brick(at(1), OAK, almost_granite(), 2), Ok(true));
+        assert_eq!(
+            chunk
+                .set_micro(at(1), micro(1), AIR, 2)
+                .map(|old| old.is_some()),
+            Ok(true)
+        );
+        assert_eq!(
+            chunk
+                .set_brick(at(1), OAK, almost_granite(), 2)
+                .map(|old| old.is_some()),
+            Ok(true)
+        );
         chunk.set(at(0), GRANITE);
-        assert_eq!(chunk.set_micro(at(2), micro(0), AIR, 2), Ok(true));
+        assert_eq!(
+            chunk
+                .set_micro(at(2), micro(0), AIR, 2)
+                .map(|old| old.is_some()),
+            Ok(true)
+        );
     }
 
     #[test]
@@ -498,12 +604,12 @@ mod tests {
         };
         let mut chunk = Chunk::uniform(GRANITE);
         chunk.set_micro(at(5), micro(7), AIR, NO_LIMIT).unwrap();
-        assert!(chunk.set_fluid(at(5), Some(water)));
+        assert!(chunk.set_fluid(at(5), Some(water)).is_some());
         let cell = chunk.cell(at(5));
         assert_eq!(cell.fluid, Some(water));
         assert!(matches!(cell.solid, Solid::Refined { .. }));
         assert_eq!(chunk.cell(at(6)).fluid, None);
-        assert!(chunk.set_fluid(at(5), None));
+        assert!(chunk.set_fluid(at(5), None).is_some());
         assert_eq!(chunk.cell(at(5)).fluid, None);
     }
 
@@ -514,7 +620,7 @@ mod tests {
             material: AIR,
             state: 3,
         };
-        assert!(!chunk.set_fluid(at(5), Some(nothing)));
+        assert!(chunk.set_fluid(at(5), Some(nothing)).is_none());
         assert_eq!(chunk.cell(at(5)).fluid, None);
         assert_eq!(chunk, Chunk::uniform(AIR));
     }
@@ -679,7 +785,7 @@ mod tests {
                         let before = state(&model, voxel);
                         model.set(voxel, material);
                         let changed = chunk.set(at(voxel), material);
-                        prop_assert_eq!(changed, state(&model, voxel) != before);
+                        prop_assert_eq!(changed.is_some(), state(&model, voxel) != before);
                     }
                     Op::SetMicro(voxel, cell, material) => {
                         let before = state(&model, voxel);
@@ -688,7 +794,7 @@ mod tests {
                         let accepted = model.set_cells(voxel, before.0, cells);
                         let changed = chunk.set_micro(at(voxel), micro(cell), material, LIMIT);
                         prop_assert_eq!(changed.is_ok(), accepted);
-                        prop_assert_eq!(changed == Ok(true), state(&model, voxel) != before);
+                        prop_assert_eq!(matches!(changed, Ok(Some(_))), state(&model, voxel) != before);
                     }
                     Op::Stamp(voxel, parent, base, cell, material) => {
                         let before = state(&model, voxel);
@@ -698,11 +804,11 @@ mod tests {
                         let accepted = model.set_cells(voxel, parent, cells);
                         let changed = chunk.set_brick(at(voxel), parent, brick, LIMIT);
                         prop_assert_eq!(changed.is_ok(), accepted);
-                        prop_assert_eq!(changed == Ok(true), state(&model, voxel) != before);
+                        prop_assert_eq!(matches!(changed, Ok(Some(_))), state(&model, voxel) != before);
                     }
                     Op::SetFluid(voxel, fluid) => {
                         let old = std::mem::replace(&mut model.fluids[voxel], fluid);
-                        prop_assert_eq!(chunk.set_fluid(at(voxel), fluid), old != fluid);
+                        prop_assert_eq!(chunk.set_fluid(at(voxel), fluid).is_some(), old != fluid);
                     }
                     Op::Snapshot => saved = (chunk.clone(), model.clone()),
                     Op::Restore => (chunk, model) = saved.clone(),
