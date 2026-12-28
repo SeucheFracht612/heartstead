@@ -9,11 +9,43 @@ What is implemented, verified, and measured. The plan is in the [Roadmap](roadma
 | 0. Engine spec v0.4 | Done, 2026-12-28 |
 | 1. Risk tests | Done, 2026-12-28, except Windows against Linux (see below) |
 | 2. Workspace and core | Done, 2026-12-28: [design](designs/02_workspace_and_core.md), [plan](plans/02_workspace_and_core.md) |
-| 3. Voxel storage | In progress: [design](designs/03_voxel_storage.md) |
+| 3. Voxel storage | Done, 2026-12-28: [design](designs/03_voxel_storage.md), [plan](plans/03_voxel_storage.md) |
 
-The engine code so far is `hs_core`: positions, IDs, time, randomness, the job pool, and budgets. There is nothing to run or look at before chunk 5.
+The engine code so far is `hs_core` (positions, IDs, time, randomness, the job pool, and budgets) and `hs_world` (chunks, microvoxels, fluid storage, batched edits, and raycasts). There is nothing to run or look at before chunk 5.
 
 Run `cargo xtask check` before pushing. GitHub runs the same command on Windows and Linux.
+
+## Chunk 3: voxel storage
+
+- **Storage:** random edits, copies, and `compact()` match plain arrays exactly, and copies taken along the way never change.
+- **Edit reports:** every voxel that a batch changed lies inside the reported box, for solids and fluid.
+- **Raycasts:** about 6 million random rays agreed with a check of every solid box. Separate tests cover axes, edges, starts inside a solid, negative positions, the world limit, and unloaded chunks.
+- **Deliberate bugs:** the tests caught 25 of 28. Two of the others showed gaps in the tests, now closed. The third showed code that was not needed, now removed.
+
+Measured with `cargo bench -p hs_world` on the machine described under chunk 1. It fails if any kind of edit averages more than 500 ns.
+
+| Average edit in a batch | Time |
+|---|---:|
+| Random voxels, 2 to 32,768 materials per chunk | 31 to 70 ns |
+| Palette exactly full, each edit a new material | 37 to 91 ns |
+| One voxel per batch | 70 ns |
+| Random fluid | 80 ns |
+| Random microvoxels, 4,096 refined voxels in the chunk | 121 ns |
+| Refining and unrefining a voxel next to 4,095 others | 314 ns |
+
+| Other | Result |
+|---|---:|
+| First edit after a snapshot | up to 1.1 us |
+| The same for a microvoxel among 4,096 refined voxels | 12 us |
+| Read one voxel / a whole chunk | 18 ns / 10 us |
+| Ray through 100 m of air / of refined voxels | 3.3 / 51 us |
+| `compact()` on a mixed chunk / on 4,096 bricks | 0.2 / 18 ms |
+| Memory of test terrain | 10.7 KiB per chunk, 112 MiB for 10,625 chunks |
+| Memory of 4,096 different bricks with two materials each | 2.1 MiB |
+
+The benchmark caught one mistake: refining a voxel in a heavily carved chunk took 1.3 us, because it moved every brick behind it. Bricks now stay in place, and only a list of positions moves.
+
+**For later:** compacting a chunk full of bricks takes 18 ms, so it must stay in the background, as the design says.
 
 ## Chunk 2: workspace and core
 
