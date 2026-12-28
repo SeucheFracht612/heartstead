@@ -14,6 +14,7 @@ blake3 = "1.8"
 glam = "0.33"
 hs_core = { path = "engine/hs_core" }
 hs_net = { path = "engine/hs_net" }
+hs_server = { path = "engine/hs_server" }
 hs_world = { path = "engine/hs_world" }
 postcard = { version = "1", default-features = false, features = ["use-std"] }
 proptest = "1.12"
@@ -31,6 +32,9 @@ unsafe_code = "forbid"
 dbg_macro = "warn"
 todo = "warn"
 
-# Dependencies are optimised even in debug builds, so tests stay quick.
+# Voxel code without any optimisation is so slow that tests take ten times as long.
+[profile.dev]
+opt-level = 1
+
 [profile.dev.package."*"]
 opt-level = 2
