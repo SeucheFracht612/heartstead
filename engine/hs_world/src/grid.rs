@@ -272,7 +272,7 @@ impl Edit<'_> {
 
     /// Replaces a voxel, and discards its refinement if it had one.
     pub fn set(&mut self, at: InSpace<VoxelPos>, material: MaterialId) -> Result<bool, EditError> {
-        self.apply(at, Part::Solids, |chunk, pos, _| {
+        self.change(at, Part::Solids, |chunk, pos, _| {
             Ok(chunk.set(pos, material))
         })
     }
@@ -285,7 +285,7 @@ impl Edit<'_> {
         micro: MicroPos,
         material: MaterialId,
     ) -> Result<bool, EditError> {
-        self.apply(at, Part::Solids, |chunk, pos, limit| {
+        self.change(at, Part::Solids, |chunk, pos, limit| {
             chunk.set_micro(pos, micro, material, limit)
         })
     }
@@ -298,7 +298,7 @@ impl Edit<'_> {
         parent: MaterialId,
         brick: Brick,
     ) -> Result<bool, EditError> {
-        self.apply(at, Part::Solids, |chunk, pos, limit| {
+        self.change(at, Part::Solids, |chunk, pos, limit| {
             chunk.set_brick(pos, parent, brick, limit)
         })
     }
@@ -309,12 +309,12 @@ impl Edit<'_> {
         at: InSpace<VoxelPos>,
         fluid: Option<Fluid>,
     ) -> Result<bool, EditError> {
-        self.apply(at, Part::Fluids, |chunk, pos, _| {
+        self.change(at, Part::Fluids, |chunk, pos, _| {
             Ok(chunk.set_fluid(pos, fluid))
         })
     }
 
-    fn apply(
+    fn change(
         &mut self,
         at: InSpace<VoxelPos>,
         part: Part,

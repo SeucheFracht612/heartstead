@@ -2,6 +2,8 @@
 
 use std::{fmt, str::FromStr, sync::Arc};
 
+use serde::{Deserialize, Serialize};
+
 use crate::{
     pos::{ChunkPos, InSpace},
     rng::Seed,
@@ -77,6 +79,16 @@ impl IdAllocator {
     }
 }
 
+/// Identifies a player across all sessions and worlds.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct PlayerId(pub u128);
+
+impl fmt::Debug for PlayerId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "PlayerId({:032x})", self.0)
+    }
+}
+
 /// Counts changes to something, so that work based on an older state can be recognised.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct Revision(pub u64);
@@ -91,7 +103,8 @@ impl Revision {
 /// The permanent name of a material, object, or other definition, such as `heartstead:oak_log`.
 ///
 /// The part before the colon is the mod that owns it. Cheap to clone.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub struct Name(Arc<str>);
 
 /// Longest allowed name in bytes, including the colon.
@@ -155,6 +168,20 @@ impl FromStr for Name {
     }
 }
 
+impl TryFrom<String> for Name {
+    type Error = NameError;
+
+    fn try_from(text: String) -> Result<Self, NameError> {
+        text.parse()
+    }
+}
+
+impl From<Name> for String {
+    fn from(name: Name) -> Self {
+        name.as_str().to_owned()
+    }
+}
+
 impl fmt::Display for Name {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
@@ -179,6 +206,15 @@ mod tests {
             space: SpaceId(space),
             pos: ChunkPos::new(x, y, z).unwrap(),
         }
+    }
+
+    #[test]
+    fn an_invalid_name_cannot_be_received() {
+        let name: Name = "sandbox:place_voxel".parse().unwrap();
+        let text = serde_json::to_string(&name).unwrap();
+        assert_eq!(text, "\"sandbox:place_voxel\"");
+        assert_eq!(serde_json::from_str::<Name>(&text).unwrap(), name);
+        assert!(serde_json::from_str::<Name>("\"Sandbox:place\"").is_err());
     }
 
     #[test]

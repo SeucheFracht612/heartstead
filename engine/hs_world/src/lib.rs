@@ -5,6 +5,7 @@
 
 mod bricks;
 pub mod chunk;
+pub mod encode;
 pub mod grid;
 pub mod material;
 mod packed;

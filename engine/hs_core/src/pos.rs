@@ -14,6 +14,8 @@
 
 use std::fmt;
 
+use serde::{Deserialize, Serialize};
+
 /// Voxels along one edge of a chunk.
 pub const CHUNK_SIZE: i64 = 32;
 /// Chunks along one edge of a region.
@@ -37,6 +39,8 @@ macro_rules! world_position {
     ($(#[$doc:meta])* $name:ident, $limit:expr) => {
         $(#[$doc])*
         #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        #[derive(Serialize, Deserialize)]
+        #[serde(try_from = "(i64, i64, i64)", into = "(i64, i64, i64)")]
         pub struct $name {
             x: i64,
             y: i64,
@@ -82,6 +86,20 @@ macro_rules! world_position {
             pub fn distance_squared(self, other: Self) -> i64 {
                 let (dx, dy, dz) = (self.x - other.x, self.y - other.y, self.z - other.z);
                 dx * dx + dy * dy + dz * dz
+            }
+        }
+
+        impl TryFrom<(i64, i64, i64)> for $name {
+            type Error = OutOfWorld;
+
+            fn try_from((x, y, z): (i64, i64, i64)) -> Result<Self, OutOfWorld> {
+                Self::new(x, y, z)
+            }
+        }
+
+        impl From<$name> for (i64, i64, i64) {
+            fn from(pos: $name) -> Self {
+                (pos.x, pos.y, pos.z)
             }
         }
 
@@ -266,7 +284,9 @@ impl Face {
 }
 
 /// Identifies a space. Unusual places can be separate spaces joined by portals.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
+)]
 pub struct SpaceId(pub u32);
 
 impl SpaceId {
@@ -276,7 +296,7 @@ impl SpaceId {
 
 /// A position together with the space it is in. Anything stored or looked up across the whole
 /// world uses this as its key.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct InSpace<T> {
     pub space: SpaceId,
     pub pos: T,
@@ -455,6 +475,24 @@ mod tests {
         assert_eq!(pos.to_string(), "(-1, 0, 22)");
         let space = SpaceId(3);
         assert_eq!(InSpace { space, pos }.to_string(), "(-1, 0, 22) in space 3");
+    }
+
+    #[test]
+    fn a_position_outside_the_world_cannot_be_received() {
+        let at = InSpace {
+            space: SpaceId(2),
+            pos: ChunkPos::new(-5, 0, 7).unwrap(),
+        };
+        let text = serde_json::to_string(&at).unwrap();
+        assert_eq!(
+            serde_json::from_str::<InSpace<ChunkPos>>(&text).unwrap(),
+            at
+        );
+        let end = ChunkPos::MAX.x() + 1;
+        let error = serde_json::from_str::<ChunkPos>(&format!("[0,{end},0]")).unwrap_err();
+        assert!(error.to_string().contains("outside the world"), "{error}");
+        let error = serde_json::from_str::<VoxelPos>(&format!("[{},0,0]", i64::MIN)).unwrap_err();
+        assert!(error.to_string().contains("outside the world"), "{error}");
     }
 
     #[test]

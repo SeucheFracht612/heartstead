@@ -2,6 +2,8 @@
 
 use std::ops::Add;
 
+use serde::{Deserialize, Serialize};
+
 /// Fixed for the life of the save format, because saved times are stored in ticks.
 pub const TICKS_PER_SECOND: u64 = 30;
 
@@ -16,7 +18,9 @@ impl Ticks {
 }
 
 /// A moment in a world: the number of ticks since it was created.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
+)]
 pub struct WorldTime(pub u64);
 
 impl WorldTime {

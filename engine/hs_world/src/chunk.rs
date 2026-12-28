@@ -19,11 +19,11 @@ use crate::{bricks::BrickMap, material::MaterialId, packed::PackedGrid};
 #[derive(Debug, Clone, PartialEq)]
 pub struct Chunk {
     /// The material of whole voxels, and the parent of refined ones.
-    solids: PackedGrid<MaterialId, { LocalPos::COUNT }>,
+    pub(crate) solids: PackedGrid<MaterialId, { LocalPos::COUNT }>,
     /// `None` if no voxel is refined.
-    bricks: Option<Arc<BrickMap>>,
+    pub(crate) bricks: Option<Arc<BrickMap>>,
     /// The default where there is no fluid.
-    fluids: PackedGrid<Fluid, { LocalPos::COUNT }>,
+    pub(crate) fluids: PackedGrid<Fluid, { LocalPos::COUNT }>,
 }
 
 /// Everything at one voxel position.
@@ -55,7 +55,7 @@ impl Solid<'_> {
 }
 
 /// A substance that can share a voxel with solids, such as a liquid or a gas.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct Fluid {
     /// Air means that there is no fluid.
     pub material: MaterialId,
@@ -66,7 +66,7 @@ pub struct Fluid {
 /// The 16 x 16 x 16 microvoxels of a refined voxel. Copies share memory until one is changed.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Brick {
-    cells: PackedGrid<MaterialId, { MicroPos::COUNT }>,
+    pub(crate) cells: PackedGrid<MaterialId, { MicroPos::COUNT }>,
 }
 
 /// Refining another voxel would exceed the limit for one chunk.
@@ -347,7 +347,7 @@ impl Chunk {
         self.bricks.as_ref()?.get(pos)
     }
 
-    fn bricks_mut(&mut self) -> &mut BrickMap {
+    pub(crate) fn bricks_mut(&mut self) -> &mut BrickMap {
         Arc::make_mut(self.bricks.get_or_insert_default())
     }
 

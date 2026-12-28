@@ -2,6 +2,8 @@
 
 use std::sync::Arc;
 
+use crate::encode::{BadData, Reader, Value};
+
 /// `CELLS` values, stored as compactly as their variety allows.
 ///
 /// - One value: only that value, without any allocation.
@@ -317,6 +319,96 @@ impl<V: Copy + Eq, const CELLS: usize> PackedGrid<V, CELLS> {
             }
             Cells::Plain(cells) => size_of_val(&cells[..]),
         }
+    }
+}
+
+/// The kinds of storage in bytes. A palette is marked by the bits per index.
+const UNIFORM: u8 = 0;
+const ARRAY: u8 = 16;
+
+impl<V: Value, const CELLS: usize> PackedGrid<V, CELLS> {
+    /// Writes the content the way it is stored.
+    pub fn to_bytes(&self, out: &mut Vec<u8>) {
+        match &self.cells {
+            Cells::Uniform(value) => {
+                out.push(UNIFORM);
+                value.write(out);
+            }
+            Cells::Packed(packed) => {
+                out.push(packed.width as u8);
+                out.extend((packed.values.len() as u16).to_le_bytes());
+                packed.values.iter().for_each(|value| value.write(out));
+                let words = packed.words.iter();
+                words.for_each(|word| out.extend(word.to_le_bytes()));
+            }
+            Cells::Plain(cells) => {
+                out.push(ARRAY);
+                cells.iter().for_each(|value| value.write(out));
+            }
+        }
+    }
+
+    pub fn from_bytes(reader: &mut Reader) -> Result<Self, BadData> {
+        let () = Self::FITS;
+        let cells = match reader.byte()? {
+            UNIFORM => Cells::Uniform(V::read(reader)?),
+            width @ (1 | 2 | 4 | 8) => Cells::Packed(Arc::new(Packed::from_bytes(
+                u32::from(width),
+                CELLS,
+                reader,
+            )?)),
+            ARRAY => {
+                // Looking at the length first avoids reserving memory for nothing.
+                let mut reader = Reader::new(reader.take(CELLS * V::BYTES)?);
+                let cells = (0..CELLS).map(|_| V::read(&mut reader));
+                Self::plain(&cells.collect::<Result<Vec<_>, _>>()?)
+            }
+            _ => return Err(BadData("unknown kind of storage")),
+        };
+        Ok(Self { cells })
+    }
+}
+
+impl<V: Value> Packed<V> {
+    fn from_bytes(width: u32, cells: usize, reader: &mut Reader) -> Result<Self, BadData> {
+        let count = usize::from(reader.number()?);
+        if count == 0 {
+            return Err(BadData("too few palette entries"));
+        }
+        if count > 1 << width {
+            return Err(BadData("too many palette entries"));
+        }
+        let values = (0..count).map(|_| V::read(reader));
+        let values: Vec<_> = values.collect::<Result<_, _>>()?;
+        let mut sorted = values.clone();
+        sorted.sort_unstable();
+        if sorted.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Err(BadData("a palette entry is repeated"));
+        }
+
+        let words = reader.take(cells * width as usize / 8)?;
+        let (words, _) = words.as_chunks::<8>();
+        let words: Box<[u64]> = words.iter().map(|word| u64::from_le_bytes(*word)).collect();
+        let mut uses = [0u16; MAX_PALETTE];
+        let mask = (1 << width) - 1;
+        for word in &words {
+            let mut word = *word;
+            for _ in 0..64 / width {
+                uses[(word & mask) as usize] += 1;
+                word >>= width;
+            }
+        }
+        let (uses, outside) = uses.split_at(count);
+        if outside.iter().any(|uses| *uses > 0) {
+            return Err(BadData("an index points outside the palette"));
+        }
+        Ok(Self {
+            width,
+            values,
+            uses: uses.to_vec(),
+            unused: uses.iter().filter(|uses| **uses == 0).count(),
+            words,
+        })
     }
 }
 
