@@ -75,9 +75,9 @@ player input / Wasm mod event
 
 Wasm mods cannot mutate engine memory directly. Each handler call is one transaction that passes through the same validation boundary as player intents. Its writes go straight into the stores, which log the old values, so the handler sees its own writes in every voxel query. A trap takes them all back.
 
-### Immutable snapshots & stale-result rejection
+### Immutable snapshots & overtaken results
 
-Expensive work—chunk generation, voxel/microvoxel meshing, light, collision baking, save serialization, and asset cooking—runs on background worker threads using **immutable, bounded snapshots**. Chunks are copy-on-write, so taking a snapshot copies only a few pointers. Workers never hold locks on live world stores or Vulkan handles. Results carry source revision/generation stamps and are silently discarded on the owner thread if newer edits have superseded them.
+Expensive work—chunk generation, voxel/microvoxel meshing, light, collision baking, save serialization, and asset cooking—runs on background worker threads using **immutable, bounded snapshots**. Chunks are copy-on-write, so taking a snapshot copies only a few pointers. Workers never hold locks on live world stores or Vulkan handles. Results are checked against the current revisions on the owner thread. One that newer edits have overtaken never counts as current. A mesh may still be shown until the next one is ready.
 
 ---
 

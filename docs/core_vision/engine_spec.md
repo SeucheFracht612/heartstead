@@ -79,6 +79,7 @@ Every world position, chunk key, save key, and interest set carries a `SpaceId`.
 - Subsystems requiring neighbour data receive **read-only halo snapshots** sized to the requesting subsystem's needs (a universal 1-voxel halo must not be assumed).
 - An unloaded or unresolved neighbour must **never** be treated as empty space; APIs must distinguish `Air/Empty` from `Unknown`. `Unknown` is solid for movement, postpones meshing and light, and is reported as unknown to mods.
 - Mutations at or near boundaries must invalidate affected derived meshes, collision shapes, light, and spatial caches across all overlapping chunks via revision counters.
+- **Overtaken results:** a finished result that is no longer the newest may still be shown, if it is newer than what is on screen. Otherwise, a chunk that changes on every tick would never update. It never counts as current, so the next one is already on its way.
 - **Revisions are never reused.** They come from one counter for the whole grid, so a result computed for a chunk before it was unloaded cannot pass as current after it is loaded again.
 - **Regions are a logical unit** for streaming, generation plans, and activity. They are not a file format (section 12).
 
@@ -325,6 +326,7 @@ client intent or mod event
 - Replication uses a server-owned stream sequence independent of client command sequences.
 - After applying the update for a tick, every chunk a client has is identical to the server's at the end of that tick. A transaction never shows up in part.
 - Updates carry the latest state of whatever changed, not its history, so a slow client never builds up a backlog.
+- The server loads the chunks that players can see, nearest first, and unloads those that nobody has been near for a while. A changed chunk is never dropped: it is stored first and comes back from there.
 - Interest management operates in **3D, per space, across multiple independent players** simultaneously; fields a client may not see (4.1) are stripped before serialization.
 - Clients may predict movement and immediate local presentation feedback, converging smoothly on server corrections.
 
@@ -408,7 +410,9 @@ If a mod is removed or fails to load, unknown materials, items, objects, entitie
 - `hs_render` describes **what** to draw, plus backend-neutral work such as meshing. Backends decide **how**:
   - **Vulkan 1.3** (primary GPU backend via `ash`, owning all GPU handles, memory allocation, pipelines, and command submission privately). There is no general GPU abstraction layer around it.
   - **Headless backend** for client tests in CI. The dedicated server contains no renderer at all.
-- Supports greedy/culled normal-voxel and `16^3` microvoxel meshing, out-of-cell `PlacementWorld` meshes, foliage, emissives, camera-relative transforms, and async background mesh building with revision-based stale-result rejection.
+- Supports greedy/culled normal-voxel and `16^3` microvoxel meshing, out-of-cell `PlacementWorld` meshes, foliage, emissives, camera-relative transforms, and async background mesh building.
+- **Closed surfaces:** the surface of the world never shows a gap, in any frame. Meshes that a change affects together swap together, and merged faces are drawn very slightly larger, so that rounding leaves no cracks between them.
+- **Distant microvoxels** are drawn coarser, about where they get smaller than a pixel. A coarser cell is solid if anything in it is. So less detail only ever covers more, and chunks of different detail fit together.
 
 ### 13.2 Shaders, resource packs, and shader packs
 
@@ -462,7 +466,7 @@ Every queue, allocation, payload, per-frame budget, and Wasm call has an explici
 2. Chunks (`32^3`) and regions (`8^3` chunks) are strictly cubic.
 3. Microvoxel refinement is `16^3` and overrides material identity only; mutable state lives on normal voxels, objects, entities, items, players, and the world.
 4. Terrain, spatial objects, entities, items, assemblies, and derived data remain separate stores.
-5. Worker threads consume immutable bounded snapshots; owner threads reject stale results by revision/generation.
+5. Worker threads consume immutable bounded snapshots; owner threads check their revision, and never treat an overtaken result as current (2.3).
 6. All queues, allocations, payloads, per-frame budgets, and Wasm executions enforce explicit upper bounds.
 7. `mods/base` uses the exact same data + sandboxed Wasm component pipeline as third-party mods.
 8. Mods keep no lasting state in Wasm memory. Each handler call is one transaction.
