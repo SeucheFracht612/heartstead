@@ -77,7 +77,7 @@ Wasm mods cannot mutate engine memory directly. Each handler call writes into a 
 
 ### Immutable snapshots & stale-result rejection
 
-Expensive work—chunk generation, voxel/microvoxel meshing, light, collision baking, save serialization, and asset cooking—runs on background worker threads using **immutable, bounded snapshots**. Chunks are copy-on-write, so taking a snapshot is a pointer copy. Workers never hold locks on live world stores or Vulkan handles. Results carry source revision/generation stamps and are silently discarded on the owner thread if newer edits have superseded them.
+Expensive work—chunk generation, voxel/microvoxel meshing, light, collision baking, save serialization, and asset cooking—runs on background worker threads using **immutable, bounded snapshots**. Chunks are copy-on-write, so taking a snapshot copies only a few pointers. Workers never hold locks on live world stores or Vulkan handles. Results carry source revision/generation stamps and are silently discarded on the owner thread if newer edits have superseded them.
 
 ---
 

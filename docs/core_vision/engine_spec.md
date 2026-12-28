@@ -79,11 +79,12 @@ Every world position, chunk key, save key, and interest set carries a `SpaceId`.
 - Subsystems requiring neighbour data receive **read-only halo snapshots** sized to the requesting subsystem's needs (a universal 1-voxel halo must not be assumed).
 - An unloaded or unresolved neighbour must **never** be treated as empty space; APIs must distinguish `Air/Empty` from `Unknown`. `Unknown` is solid for movement, postpones meshing and light, and is reported as unknown to mods.
 - Mutations at or near boundaries must invalidate affected derived meshes, collision shapes, light, and spatial caches across all overlapping chunks via revision counters.
+- **Revisions are never reused.** They come from one counter for the whole grid, so a result computed for a chunk before it was unloaded cannot pass as current after it is loaded again.
 - **Regions are a logical unit** for streaming, generation plans, and activity. They are not a file format (section 12).
 
 ### 2.4 Snapshots
 
-Chunk contents are shared copy-on-write. Taking a snapshot copies a pointer. Memory is duplicated only if the owner edits a chunk while a snapshot of it is still held.
+Chunk contents are shared copy-on-write, separately for solid voxels, microvoxel bricks, and fluid. Taking a snapshot copies three pointers. Memory is duplicated only if the owner edits a chunk while a snapshot of it is still held, and then only the part that changes.
 
 ---
 
@@ -101,12 +102,13 @@ Chunk contents are shared copy-on-write. Taking a snapshot copies a pointer. Mem
 - **Normal voxels:** a uniform chunk stores one value. Other chunks store a palette with bit-packed indices. A chunk whose palette grows past the break-even point switches to a dense array, so edit cost never depends on palette size.
 - **Refined voxels:** logically a parent material plus per-cell material overrides, including `empty`. Physically a small-palette, bit-packed `16^3` brick; identical bricks are shared. A two-material brick takes 512 bytes.
 - Unrefined normal voxels pay zero microvoxel storage cost.
+- **Refining and unrefining:** changing one microvoxel refines its voxel, which keeps its material as the parent even if none of it is left. When all 4,096 cells hold the same material, the voxel becomes a normal voxel of that material, or air. Replacing the whole voxel discards its refinement.
 - **Refinement cap:** at most 4,096 refined voxels per chunk by default, configurable per world. An edit beyond it is rejected with a clear error.
 - **State ceiling:** mod-defined mutable state is stored sparsely at the **normal-voxel**, **object**, or **entity** level. Microvoxels inherit their parent voxel's state and override **material identity** only.
 
 ### 3.3 Fluids and other non-solid substances
 
-- Each chunk has a separate, normally empty **fluid layer**: one non-solid material (liquid, gas, custom substance) plus compact state bits (level, flow) per normal voxel.
+- Each chunk has a separate, normally empty **fluid layer**: one non-solid material (liquid, gas, custom substance) plus 8 bits of mod-defined state (such as level and flow) per normal voxel.
 - Fluid may share a cell with a refined voxel. It passes through a face when enough of that face is open.
 - The engine does not hardcode a continuous CFD solver. Discrete cell-based fluid rules (Minecraft-like baseline) and alternative gas/substance behaviours are implemented by mods through engine scheduling, neighbour queries, and batch mutation APIs.
 
@@ -114,7 +116,7 @@ Chunk contents are shared copy-on-write. Taking a snapshot copies a pointer. Mem
 
 ## 4. Materials & Mod-Defined State
 
-- **Mod-defined definitions:** All materials are registered by `mods/base` or third-party mods using stable namespaced identifiers (e.g., `heartstead:granite`, `example:ward_stone`). Runtime numeric palette IDs are strictly session/chunk-local.
+- **Mod-defined definitions:** All materials are registered by `mods/base` or third-party mods using stable namespaced identifiers (e.g., `heartstead:granite`, `example:ward_stone`). Runtime numeric palette IDs are strictly session/chunk-local. A world can have 65,535 materials besides air.
 - **Minimal engine schema:** The engine understands only a small core set of generic properties required by native subsystems: render/visual binding, opacity and light emission, collision class, generic physical scalars (e.g., density/friction), and non-solid flags.
 - **Extensible mod properties:** Gameplay attributes (hardness, melting point, thermal/magical conductivity, tool tier, transformation rules) live in mod-owned schemas attached to material definitions and queried by mods.
 - **Material transformations:** Reactions, phase changes, decay, and environmental transformations are mod-defined behaviours driven via engine mutation commands and scheduling hooks.
@@ -482,6 +484,8 @@ Recorded so they are not reopened by accident. "Old engine" means measurements f
 - **Bit-packed bricks over sparse lists (3.2).** A sparse list at two bytes per entry is larger than a full two-material brick once 6.25% of cells differ, which burrows and chiselled blocks pass at once.
 - **Refinement cap (3.2).** One fully refined chunk would hold 134 million microvoxels.
 - **Dense fallback (3.2).** In the old engine, palette-only storage made edits in very mixed chunks over 1,700 times slower than dense storage. The fallback removed that.
+- **Palettes count uses (3.2).** Without counts, every edit in a chunk whose palette is exactly full has to search the whole chunk for a free entry. That took about 70 us per edit instead of 12 ns.
+- **One revision counter (2.3).** With a counter per chunk, a chunk that unloads and reloads starts again at 1 and could accept a mesh made for its earlier self.
 - **Separate object and entity stores (5).** Furniture rarely changes and belongs to a place; entities move every tick.
 - **Generated objects stored on change (5.1).** At 300 plants per column and a radius of 12 chunks, about 187,500 are in view.
 - **Native items (5.4).** If every mod built its own, each would need its own duplication-proof transfer, and mods could not share a chest.
