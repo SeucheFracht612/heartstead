@@ -80,8 +80,10 @@ mod tests {
         assert_eq!(renderer.draw(&frame(2.0)).unwrap(), Drawn::Shown);
         assert_eq!(renderer.last(), Some(&frame(2.0)));
 
-        renderer.resize([0, 0]);
-        assert_eq!(renderer.draw(&frame(3.0)).unwrap(), Drawn::Skipped);
+        for size in [[0, 0], [320, 0], [0, 200]] {
+            renderer.resize(size);
+            assert_eq!(renderer.draw(&frame(3.0)).unwrap(), Drawn::Skipped);
+        }
         assert_eq!(renderer.last(), Some(&frame(2.0)));
     }
 

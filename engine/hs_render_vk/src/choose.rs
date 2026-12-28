@@ -125,7 +125,9 @@ mod tests {
             gpu("Intel(R) UHD Graphics", Kind::Integrated, (1, 3)),
             gpu("Intel Ancient", Kind::Integrated, (1, 1)),
         ];
-        assert_eq!(choose(&found, Some("uhd")).unwrap(), 1);
+        for wanted in ["uhd", "INTEL"] {
+            assert_eq!(choose(&found, Some(wanted)).unwrap(), 1);
+        }
         for wanted in ["Radeon", "ancient"] {
             let error = choose(&found, Some(wanted)).unwrap_err().to_string();
             assert!(

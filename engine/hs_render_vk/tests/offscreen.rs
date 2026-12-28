@@ -4,6 +4,7 @@
 use std::{
     io::Write,
     ops::{Deref, DerefMut},
+    time::Duration,
 };
 
 use glam::Vec3;
@@ -140,7 +141,7 @@ fn an_empty_frame_shows_exactly_the_background() {
     let Some(mut renderer) = renderer(SIZE) else {
         return;
     };
-    for color in [[0, 0, 0], [20, 40, 60], [255, 128, 1]] {
+    for color in [[0, 0, 0], [10, 5, 7], [20, 40, 60], [255, 128, 1]] {
         let mut frame = empty(point(0, 0, 0));
         frame.background = Color(color);
         let pixels = renderer.picture(&frame);
@@ -200,6 +201,8 @@ fn every_side_of_a_box_can_be_seen_from_outside() {
     shades.sort_unstable();
     shades.dedup();
     assert_eq!(shades.len(), 6, "{found:?}");
+    let from_dark_to_bright = [2, 0, 1, 4, 5, 3].map(|side| found[side]);
+    assert_eq!(shades, from_dark_to_bright, "{found:?}");
     assert!(shades[0] > BACKGROUND.0[2], "{found:?}");
 }
 
@@ -586,9 +589,12 @@ fn it_says_what_it_uses() {
     };
     let mut frame = empty(point(0, 0, 0));
     frame.boxes = vec![cube(0, 0, -6, [250, 0, 0]); 1000];
+    let mut waited = Duration::ZERO;
     for _ in 0..5 {
         renderer.draw(&frame).unwrap();
+        waited = waited.max(renderer.stats().waited);
     }
+    assert!(waited > Duration::ZERO);
     let stats = renderer.stats();
     assert!(!stats.gpu_name.is_empty());
     if let Some(time) = stats.gpu_time {
@@ -601,7 +607,7 @@ fn a_picture_needs_a_sensible_size() {
     if renderer(SIZE).is_none() {
         return;
     }
-    for size in [[0, 10], [10, 0], [u32::MAX, 10]] {
+    for size in [[0, 10], [10, 0], [1 << 20, 1], [u32::MAX, 10]] {
         let Err(error) = Offscreen::new(size, &Settings::default()) else {
             panic!("{size:?} was accepted");
         };
@@ -621,4 +627,86 @@ fn an_unknown_graphics_card_is_reported_with_the_ones_that_exist() {
     let error = Offscreen::new(SIZE, &settings).err().unwrap().to_string();
     assert!(error.contains("Voodoo 2"), "{error}");
     assert!(error.contains(&renderer.stats().gpu_name), "{error}");
+}
+
+#[test]
+fn a_box_around_the_camera_is_invisible() {
+    let Some(mut renderer) = renderer(SIZE) else {
+        return;
+    };
+    let mut frame = empty(point(0, 0, 0));
+    frame.boxes = vec![cube(0, 0, 0, [250, 0, 0])];
+    assert_close(centre(&renderer.picture(&frame)), BACKGROUND.0);
+}
+
+#[test]
+fn near_lines_hide_far_ones_in_any_order() {
+    let Some(mut renderer) = renderer(SIZE) else {
+        return;
+    };
+    // Both run along the same row of the picture.
+    let line = |z, color| {
+        let end = |x| Point {
+            offset: Vec3::new(0.0, 0.51, 0.5),
+            ..point(x, 0, z)
+        };
+        Line {
+            from: end(-20),
+            to: end(20),
+            color: Color(color),
+        }
+    };
+    let mut frame = empty(point(0, 0, 0));
+    frame.lines = vec![line(-5, [250, 0, 0]), line(-9, [0, 0, 250])];
+    assert_close(at(&renderer.picture(&frame), 160, 99), [250, 0, 0]);
+    frame.lines.reverse();
+    assert_close(at(&renderer.picture(&frame), 160, 99), [250, 0, 0]);
+}
+
+#[test]
+fn enlarged_images_are_smooth_except_at_their_edges() {
+    let Some(mut renderer) = renderer(SIZE) else {
+        return;
+    };
+    let mut change = image(1, None, [2, 1], [255, 0, 0, 255]);
+    change.pixels[1] = [0, 0, 255, 255];
+    renderer.change_images(&set(vec![change])).unwrap();
+    let mut frame = empty(point(0, 0, 0));
+    add(&mut frame, EVERYWHERE, EVERYWHERE, 1, [255; 4]);
+    let pixels = renderer.picture(&frame);
+    assert_close(at(&pixels, 0, 100), [255, 0, 0]);
+    assert_close(at(&pixels, 319, 100), [0, 0, 255]);
+    let [red, _, blue] = at(&pixels, 160, 100);
+    assert!(red > 100 && blue > 100, "{red} and {blue}");
+}
+
+#[test]
+fn overlay_colours_are_exact_and_mix_with_what_is_below() {
+    let Some(mut renderer) = renderer(SIZE) else {
+        return;
+    };
+    renderer
+        .change_images(&set(vec![image(1, None, [1, 1], [255; 4])]))
+        .unwrap();
+    let mut frame = empty(point(0, 0, 0));
+    add(&mut frame, EVERYWHERE, EVERYWHERE, 1, [10, 5, 7, 255]);
+    assert_close(centre(&renderer.picture(&frame)), [10, 5, 7]);
+
+    // Light adds up in linear numbers. These are the sRGB formulas.
+    let linear = |c: u8| {
+        let c = f32::from(c) / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let srgb = |c: f32| ((1.055 * c.powf(1.0 / 2.4) - 0.055) * 255.0).round() as u8;
+    // Half transparent, and the colour is already multiplied with that.
+    let color = [100, 60, 80];
+    let mixed = [0, 1, 2].map(|i| srgb(linear(color[i]) + linear(200) * (1.0 - 128.0 / 255.0)));
+    frame.background = Color([200; 3]);
+    frame.overlay = Overlay::default();
+    add(&mut frame, EVERYWHERE, EVERYWHERE, 1, [100, 60, 80, 128]);
+    assert_close(centre(&renderer.picture(&frame)), mixed);
 }

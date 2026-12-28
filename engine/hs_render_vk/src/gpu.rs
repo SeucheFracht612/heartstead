@@ -403,3 +403,36 @@ impl<T: Copy> Drop for Owned<T> {
         (self.destroy)(&self.gpu.device, self.raw);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{frames::Frames, memory::Buffer};
+
+    /// The tests for drawing only mean something if the layers would complain. Missing
+    /// synchronization is what they do not look for unless told to.
+    #[test]
+    fn the_validation_layers_notice_missing_synchronization() {
+        let gpu = Instance::new(None, true).and_then(|instance| Gpu::new(instance, None, None));
+        let Ok(gpu) = gpu else {
+            let needed = std::env::var_os("HEARTSTEAD_NEEDS_GPU").is_some();
+            assert!(!needed, "there is no graphics card with validation layers");
+            return;
+        };
+        let buffer = Buffer::download(&gpu, "test", 64).unwrap();
+        let mut frames = Frames::new(&gpu).unwrap();
+        let work = frames.begin().unwrap();
+        // SAFETY: the commands are being prepared, and the buffer has 64 bytes.
+        unsafe {
+            (gpu.device).cmd_fill_buffer(work.commands, buffer.raw, 0, 64, 1);
+            (gpu.device).cmd_fill_buffer(work.commands, buffer.raw, 0, 64, 2);
+        }
+        frames.submit(work, None, None).unwrap();
+        frames.finish().unwrap();
+        let problems = gpu.instance.problems.list();
+        assert!(
+            problems.iter().any(|p| p.contains("WRITE_AFTER_WRITE")),
+            "{problems:?}"
+        );
+    }
+}

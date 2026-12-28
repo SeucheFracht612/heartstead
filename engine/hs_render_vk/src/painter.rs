@@ -216,17 +216,8 @@ impl Painter {
             return Ok(());
         }
         let work = self.frames.begin()?;
-        // Whatever comes before the last complete replacement of an image is never seen.
-        let mut first = BTreeMap::new();
-        for (i, change) in changes.set.iter().enumerate() {
-            if change.at.is_none() {
-                first.insert(change.image, i);
-            }
-        }
-        for (i, change) in changes.set.iter().enumerate() {
-            if first.get(&change.image).is_none_or(|&first| first <= i) {
-                self.change_image(work, change)?;
-            }
+        for change in &changes.set {
+            self.change_image(work, change)?;
         }
         for image in &changes.remove {
             if let Some(image) = self.images.remove(image) {

@@ -542,3 +542,20 @@ fn a_refused_change_changes_nothing() {
         .unwrap();
     checker.frame(&with_triangle(), SIZE, &mut out).unwrap();
 }
+
+#[test]
+fn an_image_needs_exactly_one_colour_per_pixel() {
+    for count in [0, 5, 7, 12] {
+        let change = ImageChange {
+            image: ImageId(1),
+            at: None,
+            size: [3, 2],
+            pixels: vec![[0; 4]; count],
+        };
+        let refused = Checker::default().images(&ImageChanges {
+            set: vec![change],
+            remove: vec![],
+        });
+        assert_eq!(refused, Err(Refused::PixelCount(ImageId(1))), "{count}");
+    }
+}

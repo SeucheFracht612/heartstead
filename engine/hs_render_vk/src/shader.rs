@@ -75,6 +75,15 @@ mod tests {
         let error = compile(("wrong.wgsl", wrong)).unwrap_err().to_string();
         assert!(error.contains("wrong.wgsl:"), "{error}");
         assert!(compile(("empty.wgsl", "}")).is_err());
+
+        // The text is fine, but two buffers cannot be in the same place.
+        let twice = "@group(0) @binding(0) var<storage, read> a: array<u32>;\n\
+                     @group(0) @binding(0) var<storage, read> b: array<u32>;\n\
+                     @fragment fn fragment() -> @location(0) vec4<f32> {\n\
+                         return vec4<f32>(f32(a[0] + b[0]));\n\
+                     }";
+        let error = compile(("twice.wgsl", twice)).unwrap_err().to_string();
+        assert!(error.contains("twice.wgsl"), "{error}");
     }
 
     #[test]
