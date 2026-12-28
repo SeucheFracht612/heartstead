@@ -95,7 +95,7 @@ The tick loop, commands, transactions with rollback (§10.2), the in-process tra
 ### 5. Vulkan and debug view
 Window, frame loop, memory, WGSL shaders (§13), camera-relative rendering, and the debug overlay.
 **Done when:** test shapes render steadily at the origin and at the edge of the world, and resizing and minimizing work with no validation errors.
-**Needs from you:** the Vulkan SDK, because this machine has no validation layers. It is not needed before this chunk.
+**Needs from you:** nothing. The Vulkan SDK, which the tests of the renderer need, is installed.
 
 ### 6. Meshing and streaming
 Greedy meshing for voxels and microvoxels, chunk loading around the player, uploads within a frame budget, and rejection of outdated results.

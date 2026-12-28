@@ -11,6 +11,7 @@ What is implemented, verified, and measured. The plan is in the [Roadmap](roadma
 | 2. Workspace and core | Done, 2026-12-28: [design](designs/02_workspace_and_core.md), [plan](plans/02_workspace_and_core.md) |
 | 3. Voxel storage | Done, 2026-12-28: [design](designs/03_voxel_storage.md), [plan](plans/03_voxel_storage.md) |
 | 4. Server core | Done, 2026-12-28: [design](designs/04_server_core.md), [plan](plans/04_server_core.md) |
+| 5. Vulkan and debug view | Done, 2026-12-28: [design](designs/05_vulkan_and_debug_view.md), [plan](plans/05_vulkan_and_debug_view.md) |
 
 The engine code so far:
 
@@ -19,10 +20,42 @@ The engine code so far:
 - `hs_net`: messages, and connections inside one program that can imitate a bad network
 - `hs_server`: the world, commands, and updates to clients
 - `hs_client`: a copy of the world that follows the server
+- `hs_render`: what to draw, as plain data, and the checks that every frame has to pass
+- `hs_render_vk`: draws it with Vulkan, into a window or an image
+- `hs_render_headless`: draws nothing, for tests of the client
+- `apps/client`: a window with a test scene, a flying camera, and the debug overlay
 
-There is nothing to run or look at before chunk 5.
+Start the client with `cargo run --release -p client`. The overlay lists the controls, and `-- --help` the options. It is not connected to a server yet.
 
-Run `cargo xtask check` before pushing. GitHub runs the same command on Windows and Linux.
+Run `cargo xtask check` before pushing. GitHub runs the same command on Windows and Linux. The tests of the renderer need the Vulkan SDK. Without it, they are skipped and say so.
+
+After changes to the renderer or the window, also run `pwsh tools/window_test.ps1`. It needs a screen, so GitHub cannot run it.
+
+## Chunk 5: Vulkan and debug view
+
+- **Same picture everywhere:** 25 random scenes looked identical, pixel by pixel, at the origin and at all eight corners of the world. This holds on the graphics card here and on the software renderer in the Linux CI.
+- **Window:** resizing, dragging, minimizing, and restoring from outside gave no validation messages and no growing memory. Dragging keeps the full 144 fps, and a minimized window uses no measurable CPU time.
+- **Overlays of other programs** cause no problems. The window test also passed with them switched on.
+- **Random input:** in 12,000 frames of random keys, clicks, jumps, and window sizes, no frame was refused.
+- **Missing Vulkan**, an unknown graphics card, and missing validation layers each give a readable message.
+- **Deliberate bugs:** at first, the tests missed 39 of 138. Of those, 33 showed gaps in the tests, now closed, and two showed code that was not needed, now removed. The last four cannot be caught here: one changes nothing, one only matters on Linux with Wayland, and two break a rule of Vulkan without a message or a wrong picture on this graphics card.
+- **A real bug** came up on the way: after releasing the left mouse button while holding the right one, the overlay no longer reacted.
+
+Measured with `cargo bench -p client` at 1920x1080 on an RTX 4070 SUPER. It fails if any of these takes longer than 16.7 ms. The times of the graphics card agree with a stopwatch within 3%.
+
+| Median time per picture | Processor | Graphics card |
+|---|---:|---:|
+| Test scene | 0.02 ms | 0.02 ms |
+| Test scene with overlay | 0.19 ms | 0.03 ms |
+| 65,536 boxes, 65,536 lines, and overlay, the most allowed | 0.76 ms | 0.18 ms |
+
+The client takes about 220 MiB of memory with the validation layers, and 64 MiB of graphics memory, of which it uses 20.
+
+**For later:**
+
+- Opening a window on Linux is untested. CI only draws into images there.
+- These speeds say little about the GTX 1060 in the spec, which is several times slower. That comparison belongs to chunk 25.
+- An error at the start is only printed. A player who starts the game with a double click would not see it and needs a message box before release.
 
 ## Chunk 4: server core
 
