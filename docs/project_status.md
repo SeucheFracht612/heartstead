@@ -1,0 +1,77 @@
+# Heartstead — Project Status
+
+What is implemented, verified, and measured. The plan is in the [Roadmap](roadmap.md), the rules in the [Engine Specification](core_vision/engine_spec.md).
+
+## Progress
+
+| Chunk | State |
+|---|---|
+| 0. Engine spec v0.4 | Done, 2026-12-28 |
+| 1. Risk tests | Done, 2026-12-28, except Windows against Linux (see below) |
+| 2. Workspace and core | Design proposed: [design](designs/02_workspace_and_core.md) |
+
+There is no engine code yet.
+
+## Chunk 1: risk tests
+
+Measured on 2026-12-28 with throwaway code, since deleted. Ryzen 5 7500F (6 cores, 12 threads), Windows 11, Rust 1.99.1, Wasmtime 52.0.1, SQLite through `rusqlite` 0.44. The machine is faster than the reference hardware, so ratios carry over better than absolute times.
+
+The test generator produced 3D terrain with caves, ores, and border-crossing trees in `32^3` chunks. "Per-voxel" evaluates eight octaves of 3D noise for every voxel, which is a worst case. "Lattice" samples every fourth voxel and interpolates, which is the normal technique.
+
+### 1. Wasm against native: good
+
+Median milliseconds per chunk on one thread.
+
+| | Per-voxel | Lattice |
+|---|---:|---:|
+| Native | 4.69 | 0.38 |
+| Wasm with epoch deadlines | 6.25 (1.33x) | 0.52 (1.35x) |
+| Wasm with fuel | 6.53 (1.39x) | 0.57 (1.48x) |
+| Wasm with epochs and NaN canonicalization | 11.73 (2.50x) | 1.17 (3.05x) |
+
+With 12 threads, lattice generation reached about 13,500 chunks per second. All 10,625 chunks within a radius of 12, 8 up and down, would take under a second to generate. Native noise functions for mods are not needed.
+
+**Decision revised:** NaN canonicalization is off in play. A contract test covers it instead (spec 9.3).
+
+### 2. Boundary cost: good
+
+| Operation | Median |
+|---|---:|
+| Return a 64 KiB chunk buffer from a mod | 6.5 us |
+| Pass a 64 KiB chunk buffer to a mod | 1.1 us |
+| One event per call | 56 ns |
+| 1,000 events per call, with commands back | 40 ns per event |
+| Mod reads one voxel from the engine | 31 ns |
+| Create a fresh instance | 28 us |
+
+Single calls are cheaper than expected. Batching still matters for chunk-sized data, but an occasional single read from a handler is fine. These calls did almost no work, so real handlers will cost more.
+
+### 3. Limits: good
+
+An endless loop was stopped at its deadline, and unlimited allocation at the memory limit. Wasmtime refuses to reuse the trapped instance, and a fresh one works. Overhead was 2 to 3% for epochs and 7 to 13% for fuel. Fuel use for the same chunk was identical in every run.
+
+**To settle in chunk 9:** the gap between the two is smaller than expected. A time deadline can stop a healthy mod on an overloaded machine, while fuel cannot. Deadlines must be generous, or server handlers should use fuel.
+
+### 4. Determinism: good on Windows, Linux not tested
+
+704 chunks, including 64 at the world limit, matched native output exactly in every mode: reused instances in shuffled order on 12 threads, a fresh instance per chunk, fuel, NaN canonicalization on, a SIMD build, and code generated for a generic x86-64 CPU.
+
+Picking ore by the iteration order of Rust's standard `HashMap` gave a different result in 199 of 200 chunks when the instance had done other work first. The fixed-order map gave none. The SDK's replacement map is therefore required.
+
+**Open:** there is no Linux on the development machine. The comparison runs in CI from chunk 10, where the contract test is built.
+
+### 5. SQLite: good
+
+16,384 generated chunks with 200 scattered edits each, using full sync.
+
+| Operation | Result |
+|---|---:|
+| Average size of a chunk, compressed with zstd level 1 | 1.4 KB |
+| Compress / decompress one chunk | 22 / 11 us |
+| Write all 16,384 chunks in one transaction | 0.19 s |
+| Autosave of 256 chunks and 2,000 objects | 7 ms median, 33 ms worst |
+| Read one random chunk while saving nonstop | 11 us median, 62 us at the 99th percentile |
+
+For scale, the old engine's checkpoint of the same number of chunk records took about 48 seconds, on different hardware and data.
+
+A process moving items between a chest and a player was killed 40 times across 6,639 saves. Every reopened database was intact, with no item lost or duplicated. This covers crashes, not power loss.
