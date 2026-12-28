@@ -1,6 +1,0 @@
-kind = "item"
-id = "base:items/raw_clay"
-display_name = "Raw Clay"
-stack_limit = "64"
-mass_grams = "1000"
-tags = "clay,crafting,unfired"

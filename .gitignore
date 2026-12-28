@@ -1,9 +1,0 @@
-/build/
-/cmake-build-*/
-/out/
-/.cache/
-compile_commands.json
-/saves/
-*.user
-*.suo
-*.swp

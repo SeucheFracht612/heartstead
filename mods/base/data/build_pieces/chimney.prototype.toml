@@ -1,5 +1,0 @@
-kind = "build_piece"
-id = "base:build_pieces/chimney"
-display_name = "Chimney"
-material_tags = "clay,stone"
-network_ports = "smoke_output"

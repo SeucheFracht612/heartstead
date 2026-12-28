@@ -1,6 +1,0 @@
-kind = "item"
-id = "base:items/nails"
-display_name = "Nails"
-stack_limit = "128"
-mass_grams = "8"
-tags = "metal,construction,fastener"

@@ -1,6 +1,0 @@
-kind = "item"
-id = "base:items/grass_tuft"
-display_name = "Grass Tuft"
-stack_limit = "64"
-mass_grams = "120"
-tags = "resource,plant,foundation"
