@@ -1,0 +1,27 @@
+name: check
+
+on: push
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    strategy:
+      # A failure on one system should not hide the result of the other.
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # Installs the version pinned in rust-toolchain.toml.
+      - run: rustup toolchain install
+      - run: cargo xtask check
