@@ -8,9 +8,19 @@ What is implemented, verified, and measured. The plan is in the [Roadmap](roadma
 |---|---|
 | 0. Engine spec v0.4 | Done, 2026-12-28 |
 | 1. Risk tests | Done, 2026-12-28, except Windows against Linux (see below) |
-| 2. Workspace and core | Design proposed: [design](designs/02_workspace_and_core.md) |
+| 2. Workspace and core | Done, 2026-12-28: [design](designs/02_workspace_and_core.md), [plan](plans/02_workspace_and_core.md) |
 
-There is no engine code yet.
+The engine code so far is `hs_core`: positions, IDs, time, randomness, the job pool, and budgets. There is nothing to run or look at before chunk 5.
+
+Run `cargo xtask check` before pushing. GitHub runs the same command on Windows and Linux.
+
+## Chunk 2: workspace and core
+
+- **Positions:** property tests hold for negative values, chunk and region borders, and both ends of the world.
+- **Same results on both systems:** IDs and randomness match reference values computed separately in Python, on Windows and Linux.
+- **Randomness is fair:** the averages of 200,000 separate streams spread as theory predicts.
+- **Job pool:** no failure in about 1,380 repeated runs. The tests were also run against 15 deliberate bugs, such as an ignored limit or a lost wake-up, and caught all of them.
+- **Dependency rules:** a forbidden dependency added on purpose failed the check, also when it was hidden behind another crate.
 
 ## Chunk 1: risk tests
 
