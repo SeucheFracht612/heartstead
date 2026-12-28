@@ -160,6 +160,11 @@ impl Grid {
         }
     }
 
+    /// How many refined voxels a chunk can hold.
+    pub fn max_refined(&self) -> usize {
+        self.max_refined
+    }
+
     /// Loads a chunk, or replaces it as a whole. Returns its revision.
     pub fn insert(&mut self, at: InSpace<ChunkPos>, chunk: Chunk) -> Revision {
         self.last_revision = self.last_revision.next();

@@ -245,6 +245,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "hs_server"
+version = "0.1.0"
+dependencies = [
+ "hs_core",
+ "hs_net",
+ "hs_world",
+ "proptest",
+ "thiserror",
+ "tracing",
+]
+
+[[package]]
 name = "hs_world"
 version = "0.1.0"
 dependencies = [
