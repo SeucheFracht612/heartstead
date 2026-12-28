@@ -189,4 +189,22 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn reaches_the_edge_even_if_it_would_land_exactly_on_it() {
+        let mut flyer = at(WORLD_LIMIT - 1, 0, 0);
+        flyer.speed = 0.5;
+        flyer.fly(DVec3::X, 1.0);
+        assert_eq!(flyer.voxel.pos.x(), WORLD_LIMIT - 1);
+        assert!(flyer.offset.x > 0.999, "{}", flyer.offset);
+    }
+
+    #[test]
+    fn a_step_too_small_to_measure_does_not_leave_the_voxel() {
+        let mut flyer = at(0, 0, 0);
+        flyer.offset = DVec3::ZERO;
+        flyer.fly(DVec3::NEG_X, 1e-30);
+        assert_eq!(flyer.voxel.pos.x(), -1);
+        assert!(flyer.offset.x < 1.0);
+    }
 }

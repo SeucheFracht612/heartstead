@@ -32,6 +32,7 @@ pub enum Input {
     /// Shows or hides the debug overlay.
     ToggleOverlay,
     NextBorders,
+    ToggleVsync,
     /// Jumps to one of the places in `scene::SITES`.
     Jump(usize),
     /// The mouse moved by some pixels, even if the pointer is hidden or at the edge of the screen.
@@ -99,6 +100,7 @@ impl Client {
             Input::Hold(key, false) => _ = self.held.remove(&key),
             Input::ToggleOverlay => self.view.overlay = !self.view.overlay,
             Input::NextBorders => self.view.borders = self.view.borders.next(),
+            Input::ToggleVsync => self.view.vsync = !self.view.vsync,
             Input::Jump(site) => self.view.jump = Some(site),
             Input::MouseMoved { right, down } => {
                 if self.looking {
@@ -108,13 +110,12 @@ impl Client {
             }
             Input::PointerAt(at) => {
                 self.pointer = at;
-                if !self.looking {
-                    self.ui.event(Event::PointerMoved(self.pointer_in_ui()));
-                }
+                self.ui.event(Event::PointerMoved(self.pointer_in_ui()));
             }
             Input::PointerGone => self.ui.event(Event::PointerGone),
             Input::LeftButton(pressed) => {
-                if !self.looking {
+                // Without the release, the overlay would believe that the button is still held.
+                if !(pressed && self.looking) {
                     self.ui.event(Event::PointerButton {
                         pos: self.pointer_in_ui(),
                         button: PointerButton::Primary,
@@ -191,7 +192,7 @@ impl Client {
         );
         let faster = 1.0 + 4.0 * on(Hold::Faster);
         self.view.flyer.fly(direction, seconds * faster);
-        // Laying out the overlay without drawing it would lose its changes to images.
+        // `egui` would squeeze its windows into a picture without any room.
         if size.contains(&0) {
             return Ok(Drawn::Skipped);
         }

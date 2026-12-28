@@ -7,7 +7,7 @@ use hs_core::{
     pos::VoxelPos,
     rng::{Rng, Seed},
 };
-use hs_render::{Drawn, Frame};
+use hs_render::{Drawn, Frame, Overlay};
 use hs_render_headless::Headless;
 use hs_render_vk::Stats;
 
@@ -215,6 +215,16 @@ fn borders_can_be_switched_on() {
 }
 
 #[test]
+fn vsync_can_be_switched_with_a_key() {
+    let mut game = Game::new();
+    assert!(game.client.view.vsync);
+    game.client.input(Input::ToggleVsync);
+    assert!(!game.client.view.vsync);
+    game.client.input(Input::ToggleVsync);
+    assert!(game.client.view.vsync);
+}
+
+#[test]
 fn the_facts_are_exact_at_negative_positions() {
     let mut game = Game::new();
     let flyer = &mut game.client.view.flyer;
@@ -256,23 +266,140 @@ fn the_facts_are_exact_at_negative_positions() {
     }
 }
 
+/// Clicks its way down the left side of the overlay until something has happened, and returns how
+/// far down that was.
+fn click_until(game: &mut Game, scale: f32, done: impl Fn(&Client) -> bool) -> f64 {
+    let frame = |game: &mut Game| {
+        let drawn = game.client.frame(STEP, SIZE, scale, &mut game.renderer);
+        assert_eq!(drawn.unwrap(), Drawn::Shown);
+    };
+    (0..3).for_each(|_| frame(game));
+    let mut y = 0.0;
+    while !done(&game.client) {
+        y += 4.0;
+        assert!(y < 720.0, "nothing happened");
+        let x = 30.0 * f64::from(scale);
+        game.client.input(Input::PointerAt([x, y]));
+        frame(game);
+        game.client.input(Input::LeftButton(true));
+        frame(game);
+        game.client.input(Input::LeftButton(false));
+        frame(game);
+    }
+    y
+}
+
 #[test]
-fn the_overlay_reacts_to_clicks() {
+fn the_overlay_reacts_to_clicks_at_any_scale() {
+    let mut found = vec![];
+    for scale in [1.0, 1.4] {
+        let mut game = Game::new();
+        found.push(click_until(&mut game, scale, |client| !client.view.vsync));
+        // The first button of the second row.
+        click_until(&mut game, scale, |client| {
+            client.view.flyer.voxel.pos.z() > 0
+        });
+        let at = game.client.view.flyer.voxel.pos;
+        let edge = SITES.iter().find(|(name, _)| *name == "Edge +z").unwrap().1;
+        assert_eq!([at.x(), at.y(), at.z()], edge);
+    }
+    // The larger the text, the further down.
+    assert!((found[1] / found[0] - 1.4).abs() < 0.05, "{found:?}");
+}
+
+const ON_THE_OVERLAY: Input = Input::PointerAt([100.0, 100.0]);
+const BESIDE_THE_OVERLAY: Input = Input::PointerAt([1200.0, 700.0]);
+
+#[test]
+fn the_mouse_does_one_thing_at_a_time() {
     let mut game = Game::new();
     (0..3).for_each(|_| _ = game.frame());
-    assert!(game.client.view.vsync);
-    // Clicks its way down the left side until the switch for vsync is hit.
-    let mut y = 0.0;
-    while game.client.view.vsync {
-        y += 4.0;
-        assert!(y < 720.0, "nothing switched vsync off");
-        game.client.input(Input::PointerAt([30.0, y]));
-        game.frame();
-        game.client.input(Input::LeftButton(true));
-        game.frame();
-        game.client.input(Input::LeftButton(false));
-        game.frame();
-    }
+    let speed = game.client.view.flyer.speed;
+    game.client.input(ON_THE_OVERLAY);
+    game.frame();
+    game.client.input(Input::Wheel(1.0));
+    assert_eq!(game.client.view.flyer.speed, speed);
+    game.client.input(Input::RightButton(true));
+    assert!(!game.client.looking());
+    game.client.input(Input::RightButton(false));
+
+    // While looking around, everything belongs to the camera.
+    game.client.input(BESIDE_THE_OVERLAY);
+    game.frame();
+    game.client.input(Input::RightButton(true));
+    assert!(game.client.looking());
+    game.client.input(ON_THE_OVERLAY);
+    game.frame();
+    game.client.input(Input::Wheel(1.0));
+    assert!(game.client.view.flyer.speed > speed);
+    let before = game.frame().overlay.clone();
+    game.client.input(Input::PointerAt([400.0, 300.0]));
+    game.client.input(Input::PointerAt([100.0, 20.0]));
+    game.client.input(Input::LeftButton(true));
+    game.frame();
+    game.client.input(Input::PointerAt([500.0, 220.0]));
+    (0..2).for_each(|_| _ = game.frame());
+    let left = |overlay: &Overlay| overlay.vertices.iter().map(|v| v.pos[0] as i32).min();
+    assert_eq!(
+        left(&game.frame().overlay),
+        left(&before),
+        "the overlay was dragged"
+    );
+}
+
+#[test]
+fn a_button_released_while_looking_around_is_released() {
+    let mut game = Game::new();
+    (0..3).for_each(|_| _ = game.frame());
+    game.client.input(BESIDE_THE_OVERLAY);
+    game.client.input(Input::LeftButton(true));
+    game.frame();
+    game.client.input(Input::RightButton(true));
+    game.client.input(Input::LeftButton(false));
+    game.frame();
+    game.client.input(Input::RightButton(false));
+    game.client.input(ON_THE_OVERLAY);
+    (0..2).for_each(|_| _ = game.frame());
+    // The overlay ignores the wheel while it thinks that something is being dragged.
+    let speed = game.client.view.flyer.speed;
+    game.client.input(Input::Wheel(1.0));
+    assert_eq!(game.client.view.flyer.speed, speed);
+}
+
+#[test]
+fn a_jump_keeps_the_speed_but_not_the_direction() {
+    let mut game = Game::new();
+    game.client.view.flyer.speed = 123.0;
+    game.client.view.flyer.yaw = 1.0;
+    game.client.input(Input::Jump(1));
+    game.frame();
+    let flyer = game.client.view.flyer;
+    assert_eq!((flyer.speed, flyer.yaw), (123.0, 0.0));
+}
+
+#[test]
+fn a_minimized_window_leaves_the_overlay_where_it_was() {
+    let mut game = Game::new();
+    (0..60).for_each(|_| _ = game.frame());
+    // Moves the overlay by its title.
+    game.client.input(Input::PointerAt([100.0, 20.0]));
+    game.frame();
+    game.client.input(Input::LeftButton(true));
+    game.frame();
+    game.client.input(Input::PointerAt([400.0, 120.0]));
+    game.frame();
+    game.client.input(Input::LeftButton(false));
+    game.client.input(Input::PointerGone);
+    (0..60).for_each(|_| _ = game.frame());
+    let left = |frame: &Frame| frame.overlay.vertices.iter().map(|v| v.pos[0] as i32).min();
+    let before = left(game.frame());
+    assert!(before > Some(200), "it did not move: {before:?}");
+
+    game.renderer.resize([0, 0]);
+    let drawn = game.client.frame(STEP, [0, 0], 1.0, &mut game.renderer);
+    assert_eq!(drawn.unwrap(), Drawn::Skipped);
+    game.renderer.resize(SIZE);
+    assert_eq!(left(game.frame()), before);
 }
 
 #[test]

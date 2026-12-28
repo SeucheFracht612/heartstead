@@ -19,6 +19,7 @@ pub fn input(key: KeyCode, pressed: bool) -> Option<Input> {
         KeyCode::ControlLeft => hold(Hold::Faster),
         KeyCode::F3 => once(Input::ToggleOverlay),
         KeyCode::F4 => once(Input::NextBorders),
+        KeyCode::F5 => once(Input::ToggleVsync),
         KeyCode::Digit1 => once(Input::Jump(0)),
         KeyCode::Digit2 => once(Input::Jump(1)),
         KeyCode::Digit3 => once(Input::Jump(2)),
@@ -58,6 +59,7 @@ mod tests {
         for (key, action) in [
             (KeyCode::F3, Input::ToggleOverlay),
             (KeyCode::F4, Input::NextBorders),
+            (KeyCode::F5, Input::ToggleVsync),
             (KeyCode::Digit1, Input::Jump(0)),
             (KeyCode::Digit8, Input::Jump(SITES.len() - 1)),
         ] {

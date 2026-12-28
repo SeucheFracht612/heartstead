@@ -191,9 +191,8 @@ mod tests {
                 .collect();
             found.sort_by(f64::total_cmp);
             found.dedup();
-            assert!(found.iter().all(|x| x % size == 0.0), "{found:?}");
-            assert!(found.contains(&-size) && found.contains(&0.0), "{found:?}");
-            assert!(found.len() >= 4, "{found:?}");
+            // The camera is in the middle one of three.
+            assert_eq!(found, [-2.0 * size, -size, 0.0, size]);
         }
     }
 
@@ -210,6 +209,23 @@ mod tests {
                 // The very edge of the world is a border, too.
                 assert!(ends.contains(&(limit * side)), "{kind:?}");
             }
+        }
+    }
+
+    #[test]
+    fn the_stairs_consist_of_touching_microvoxels() {
+        let micro = 1.0 / 16.0;
+        let shapes = shapes(site(0));
+        let steps: Vec<f64> = (shapes.iter())
+            .filter(|shape| shape.size == Vec3::splat(micro))
+            .map(|shape| x(&shape.at))
+            .collect();
+        assert_eq!(steps.len(), 32);
+        for pair in steps.windows(2) {
+            assert!(
+                (pair[1] - pair[0] - f64::from(micro)).abs() < 1e-6,
+                "{pair:?}"
+            );
         }
     }
 }

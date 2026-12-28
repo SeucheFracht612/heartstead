@@ -128,7 +128,8 @@ pub fn show(ui: &mut egui::Ui, view: &mut View) {
                 "Hold the right mouse button to look around.\n\
                  W A S D, Space, and Shift to fly, Ctrl to fly faster.\n\
                  The mouse wheel changes the speed.\n\
-                 F3 hides this window, F4 changes the borders, 1 to 8 jump.",
+                 F3 hides this window, F4 changes the borders, F5 switches vsync.\n\
+                 1 to 8 jump to another place.",
             );
         });
 }

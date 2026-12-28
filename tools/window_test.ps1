@@ -15,7 +15,7 @@ Add-Type -Namespace WindowTest -Name Win -MemberDefinition @'
     IntPtr window, uint message, IntPtr w, IntPtr l);
 [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr window, int how);
 '@
-$WM_CLOSE, $WM_CANCELMODE, $WM_SYSCOMMAND = 0x10, 0x1F, 0x112
+$WM_CLOSE, $WM_CANCELMODE, $WM_KEYDOWN, $WM_KEYUP, $WM_SYSCOMMAND = 0x10, 0x1F, 0x100, 0x101, 0x112
 $SC_MOVE = 0xF010
 $MINIMIZE, $RESTORE = 7, 4                  # Both without taking the keyboard away.
 $SIZE_ONLY, $NOT_WAITING = 0x16, 0x4000     # Keep position, order, and keyboard.
@@ -74,6 +74,12 @@ function Resize-Often([int]$times) {
     $null = [WindowTest.Win]::SetWindowPos($window, 0, 0, 0, 1280, 720, $SIZE_ONLY)
 }
 
+function Press-F5 {
+    # The key's number, and in the other value, where it is on the keyboard.
+    $null = [WindowTest.Win]::PostMessage($window, $WM_KEYDOWN, 0x74, 0x003F0001)
+    $null = [WindowTest.Win]::PostMessage($window, $WM_KEYUP, 0x74, 0xC03F0001)
+}
+
 try {
     while (-not (Read-Report) -and -not $client.HasExited) { Start-Sleep -Milliseconds 100 }
     if ($client.HasExited) { throw 'The client did not start.' }
@@ -84,6 +90,12 @@ try {
     $null = Watch-Client 'warming up' { Resize-Often 60; Start-Sleep 2 }
     $calm = Watch-Client 'calm' { Start-Sleep 4 }
     Assert-That ($calm.Frames -gt 30) 'It is slow even when nothing happens.'
+
+    Press-F5
+    Start-Sleep 1
+    $free = Watch-Client 'no vsync' { Start-Sleep 3 }
+    Assert-That ($free.Frames -gt $calm.Frames * 1.5) 'It is not faster without vsync.'
+    Press-F5
 
     $resized = Watch-Client 'resizing' { Resize-Often 240 }
     Assert-That ($resized.Longest -lt 500) 'It stands still while the window is resized.'

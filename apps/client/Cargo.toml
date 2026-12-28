@@ -25,3 +25,7 @@ proptest.workspace = true
 
 [lints]
 workspace = true
+
+[[bench]]
+name = "drawing"
+harness = false

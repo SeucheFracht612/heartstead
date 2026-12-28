@@ -107,3 +107,87 @@ fn overlay(parts: Vec<ClippedPrimitive>, scale: f32) -> Overlay {
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use egui::{Color32, ColorImage, Mesh, pos2};
+
+    use super::*;
+
+    const SIZE: [u32; 2] = [640, 480];
+
+    fn part(left: f32, image: u64) -> ClippedPrimitive {
+        let area = Rect::from_min_max(pos2(left, 1.0), pos2(left + 2.0, 4.0));
+        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        let mut mesh = Mesh::with_texture(TextureId::Managed(image));
+        mesh.add_rect_with_uv(area, uv, Color32::RED);
+        ClippedPrimitive {
+            clip_rect: area.expand(0.5),
+            primitive: Primitive::Mesh(mesh),
+        }
+    }
+
+    #[test]
+    fn every_part_keeps_its_own_triangles_and_turns_into_pixels() {
+        let all = overlay(vec![part(10.0, 1), part(20.0, 2)], 2.0);
+        // The same as each one alone, except for the numbers of its vertices.
+        let (first, second) = (
+            overlay(vec![part(10.0, 1)], 2.0),
+            overlay(vec![part(20.0, 2)], 2.0),
+        );
+        assert_eq!(all.vertices, [first.vertices, second.vertices].concat());
+        assert_eq!(all.indices[..6], first.indices);
+        let shifted: Vec<u32> = second.indices.iter().map(|i| i + 4).collect();
+        assert_eq!(all.indices[6..], shifted);
+        assert_eq!(
+            [&all.parts[0].indices, &all.parts[1].indices],
+            [&(0..6), &(6..12)]
+        );
+        assert_ne!(all.parts[0].image, all.parts[1].image);
+
+        let pos: Vec<_> = all.vertices.iter().map(|vertex| vertex.pos).collect();
+        for corner in [[20.0, 2.0], [24.0, 8.0], [40.0, 2.0], [44.0, 8.0]] {
+            assert!(pos.contains(&corner), "{pos:?}");
+        }
+        assert_eq!(all.parts[1].clip, [39.0, 1.0, 45.0, 9.0]);
+    }
+
+    #[test]
+    fn images_exist_before_they_are_needed_and_go_away_afterwards() {
+        let mut ui = Ui::default();
+        let mut texture = None;
+        let layout = ui.layout(SIZE, 1.0, 0.1, |ui| {
+            texture.get_or_insert_with(|| {
+                let image = ColorImage::filled([3, 2], Color32::RED);
+                ui.ctx().load_texture("test", image, Default::default())
+            });
+        });
+        let made = layout
+            .before
+            .set
+            .iter()
+            .find(|change| change.size == [3, 2]);
+        let made = made.unwrap();
+        assert_eq!((made.at, made.pixels.len()), (None, 6));
+        assert_eq!(made.pixels[0], [255, 0, 0, 255]);
+        assert_eq!(
+            (&layout.before.remove, &layout.after.remove),
+            (&vec![], &vec![])
+        );
+
+        let image = made.image;
+        drop(texture);
+        let layout = ui.layout(SIZE, 1.0, 0.1, |_| {});
+        assert_eq!(layout.after.remove, [image]);
+        assert_eq!(layout.after.set, []);
+    }
+
+    #[test]
+    fn time_passes_as_fast_as_outside() {
+        let mut ui = Ui::default();
+        for _ in 0..10 {
+            ui.layout(SIZE, 1.0, 0.25, |_| {});
+        }
+        assert_eq!(ui.context.input(|input| input.time), 2.5);
+    }
+}

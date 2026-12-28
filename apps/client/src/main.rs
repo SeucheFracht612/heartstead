@@ -45,7 +45,8 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), Error> {
-    let options = Options::read(std::env::args().skip(1))?;
+    let words = std::env::args_os().skip(1);
+    let options = Options::read(words.map(|word| word.to_string_lossy().into_owned()))?;
     if options.help {
         println!("{HELP}");
         return Ok(());
