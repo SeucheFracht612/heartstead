@@ -148,7 +148,7 @@ impl<C> Walk<C> {
         if self.steps.is_empty() {
             self.owed = 0;
         }
-        if self.allowed < WHOLE && self.owed == 0 {
+        if self.allowed < WHOLE {
             return None;
         }
         let input = match self.steps.front() {
@@ -448,6 +448,26 @@ mod tests {
         walk.make_up_for(10);
         walk.add_steps(1, 0, &steps(1, ahead)).unwrap();
         assert_eq!(tick(&mut walk).len(), 22);
+    }
+
+    #[test]
+    fn nobody_can_hoard_the_time_that_the_server_has_lost() {
+        let mut walk = Walk::default();
+        // Everything waits for a command, and the last steps for another one.
+        let mut new = steps(1, MAX_AHEAD as u64);
+        new[100].commands = 1;
+        walk.add_steps(1, 1, &new).unwrap();
+        for _ in 0..10 {
+            walk.make_up_for(1000);
+            assert_eq!(tick(&mut walk), []);
+        }
+        walk.add_command(1, 0, 1).unwrap();
+        assert_eq!(tick(&mut walk).len(), 1 + 100);
+        walk.add_command(2, 100, 2).unwrap();
+        walk.add_steps(121, 2, &steps(121, 100)).unwrap();
+        // What is left is 20 steps, and the half second that everyone can save up.
+        let next = tick(&mut walk).len() as u32;
+        assert!(next <= 1 + 20 + PATIENCE, "{next}");
     }
 
     #[test]
