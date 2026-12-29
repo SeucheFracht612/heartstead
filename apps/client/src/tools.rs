@@ -513,6 +513,24 @@ mod tests {
     }
 
     #[test]
+    fn no_two_holes_look_the_same() {
+        let mut server = server(STONE);
+        let micro = MicroPos::new(8, 8, 8).unwrap();
+        let holes = [-16, 16].map(|x| {
+            let result: Result<_, Failure> =
+                server.transact(|change| blast(change, voxel(x, 0, 0), micro));
+            result.unwrap();
+            let grid = &server.world().grid;
+            let dug = |at| micros().map(move |micro| material(grid, at, micro) == MaterialId::AIR);
+            let hole = cube(4).flat_map(|(dx, dy, dz)| dug(voxel(x + dx, dy, dz)));
+            hole.collect::<Vec<bool>>()
+        });
+        let [a, b] = &holes;
+        let different = a.iter().zip(b).filter(|(a, b)| a != b).count();
+        assert!(different > 10_000, "{different}");
+    }
+
+    #[test]
     fn it_leaves_a_round_hole_with_a_rough_wall() {
         let mut server = server(STONE);
         // One in each corner of a voxel, so that the later ones cut into the others.
