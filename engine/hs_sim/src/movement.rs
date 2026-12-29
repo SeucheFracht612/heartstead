@@ -200,8 +200,7 @@ impl Body {
 
     fn check(&self) -> Result<(), BadMover> {
         let is_place = |n: f64| n.abs() <= WORLD_LIMIT as f64;
-        // Rounding can make someone a tiny bit faster than they should be.
-        let is_speed = |n: f64| n.abs() < MAX_SPEED + 1.0;
+        let is_speed = |n: f64| n.abs() <= MAX_SPEED;
         let climb = self.climb.map_or([0.0; 2], |climb| [climb.edge, climb.top]);
         let places = self.at.to_array().into_iter().chain(climb);
         let possible =

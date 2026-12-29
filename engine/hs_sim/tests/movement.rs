@@ -485,6 +485,25 @@ fn passing_low_things_in_any_direction_does_not_leave_the_ground() {
 }
 
 #[test]
+fn nobody_is_lifted_when_they_pass_a_low_thing_and_an_edge_at_once() {
+    // A platform with a low step on it. Both end at the same place.
+    let mut grid = flat();
+    put(&mut grid, [-5.0, 0.0, -5.0], [5.0, 1.0, 2.0]);
+    put(&mut grid, [2.0, 1.0, -5.0], [3.0, 1.5, 2.0]);
+    let mut player = with(dvec3(1.6875, 1.0, 2.3125 - 1.0 / 128.0), ABILITIES);
+    player.step(&grid, STAY);
+    assert!(player.body().on_ground);
+    let input = Input {
+        toward: [90, 90],
+        ..STAY
+    };
+    while player.body().at.y > 0.0 {
+        player.step(&grid, input);
+        assert!(player.body().at.y <= 1.0, "{:?}", player.body());
+    }
+}
+
+#[test]
 fn walking_along_a_wall_is_not_stopped_by_it() {
     let mut grid = flat();
     put(&mut grid, [-20.0, 0.0, 1.0], [40.0, 3.0, 2.0]);
@@ -1006,7 +1025,7 @@ fn impossible_players_are_refused() {
             Err(BadMover::Body)
         );
     }
-    for velocity in [dvec3(f64::NAN, 0.0, 0.0), dvec3(0.0, -101.0, 0.0)] {
+    for velocity in [dvec3(f64::NAN, 0.0, 0.0), dvec3(0.0, -100.5, 0.0)] {
         let mut body = body;
         body.velocity = velocity;
         assert_eq!(
