@@ -336,6 +336,28 @@ fn terrain() -> Vec<Chunk> {
     chunks
 }
 
+/// Checks whether two chunks are equal that were made separately, so they share nothing.
+fn compare() {
+    println!("Comparing equal chunks:");
+    let pairs = [
+        (
+            "air",
+            Chunk::uniform(material(0)),
+            Chunk::uniform(material(0)),
+        ),
+        ("16 materials", mixed(16), mixed(16)),
+        (
+            "4,096 bricks",
+            carved(4096).chunk(origin()).unwrap().clone(),
+            carved(4096).chunk(origin()).unwrap().clone(),
+        ),
+    ];
+    for (name, one, other) in pairs {
+        let ns = time(1, || (), |()| assert!(black_box(&one) == black_box(&other)));
+        println!("  {name:<58} {:>8.1} us", ns / 1000.0);
+    }
+}
+
 fn everything_else() {
     println!("First edit after a snapshot, which copies:");
     for (name, chunk) in [
@@ -478,6 +500,7 @@ fn main() -> ExitCode {
     let mut report = Report { too_slow: 0 };
     edits(&mut report);
     everything_else();
+    compare();
     if report.too_slow > 0 {
         println!(
             "{} kinds of edits average more than {EDIT_LIMIT_NS} ns",

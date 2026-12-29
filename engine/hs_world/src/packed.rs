@@ -454,8 +454,18 @@ impl<V: Value> Packed<V> {
 impl<V: Copy + Eq, const CELLS: usize> PartialEq for PackedGrid<V, CELLS> {
     /// Compares the content, not how it is stored.
     fn eq(&self, other: &Self) -> bool {
-        let shared = self.address().is_some() && self.address() == other.address();
-        shared || (0..CELLS).all(|index| self.get(index) == other.get(index))
+        match (&self.cells, &other.cells) {
+            (Cells::Uniform(value), _) => other.uniform_value() == Some(*value),
+            (_, Cells::Uniform(value)) => self.uniform_value() == Some(*value),
+            (Cells::Packed(one), Cells::Packed(two))
+                if one.width == two.width && one.values == two.values =>
+            {
+                // No value is in a palette twice, so equal cells have equal indices.
+                Arc::ptr_eq(one, two) || one.words == two.words
+            }
+            (Cells::Plain(one), Cells::Plain(two)) => Arc::ptr_eq(one, two) || one == two,
+            _ => (0..CELLS).all(|index| self.get(index) == other.get(index)),
+        }
     }
 }
 
@@ -683,7 +693,7 @@ mod tests {
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(100))]
         #[test]
-        fn behaves_like_a_plain_array(ops in ops()) {
+        fn behaves_like_a_plain_array(ops in ops(), other in (0..CELLS, 0..2000u16)) {
             let mut grid = Grid::uniform(0);
             let mut model = vec![0u16; CELLS];
             let mut saved = (grid.clone(), model.clone());
@@ -719,8 +729,22 @@ mod tests {
                 let all_same = model.iter().all(|v| *v == model[0]).then_some(model[0]);
                 prop_assert_eq!(grid.uniform_value(), all_same);
             }
-            prop_assert_eq!(contents(&grid), model);
-            prop_assert_eq!(contents(&saved.0), saved.1);
+            prop_assert_eq!(contents(&grid), &model[..]);
+            prop_assert_eq!(contents(&saved.0), &saved.1[..]);
+
+            // Two are equal if their content is, however each of them is stored.
+            let tight = Grid::from_cells(&model);
+            prop_assert!(grid == tight && tight == grid);
+            prop_assert_eq!(grid == saved.0, model == saved.1);
+            let mut almost = [grid.clone(), tight.clone()];
+            let (index, value) = other;
+            for almost in &mut almost {
+                almost.set(index, value);
+                for grid in [&grid, &tight] {
+                    prop_assert_eq!(almost == grid, value == model[index]);
+                    prop_assert_eq!(grid == almost, value == model[index]);
+                }
+            }
         }
     }
 }
