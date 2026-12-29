@@ -237,6 +237,15 @@ impl Ability {
 }
 
 impl Abilities {
+    /// The space that somebody takes up whose feet are there.
+    pub fn bounds(&self, at: DVec3, height: f64) -> Aabb {
+        let half = self.width / 2.0;
+        Aabb {
+            min: at - DVec3::new(half, 0.0, half),
+            max: at + DVec3::new(half, height, half),
+        }
+    }
+
     /// Puts them together without checking them. Nobody flies.
     pub fn from_fn(mut number: impl FnMut(&Ability) -> f64) -> Self {
         let mut abilities = Self {
@@ -377,21 +386,13 @@ impl Mover {
 
     /// The space that the player takes up.
     pub fn bounds(&self) -> Aabb {
-        self.bounds_at(self.body.at, self.height())
+        self.abilities.bounds(self.body.at, self.height())
     }
 
     fn height(&self) -> f64 {
         match self.body.crouched {
             true => self.abilities.crouched_height,
             false => self.abilities.height,
-        }
-    }
-
-    pub(crate) fn bounds_at(&self, at: DVec3, height: f64) -> Aabb {
-        let half = self.abilities.width / 2.0;
-        Aabb {
-            min: at - DVec3::new(half, 0.0, half),
-            max: at + DVec3::new(half, height, half),
         }
     }
 
@@ -456,7 +457,7 @@ impl Mover {
             false => flight.speed,
         };
         let limit = DVec3::splat(WORLD_LIMIT as f64);
-        let bounds = self.bounds_at(DVec3::ZERO, self.abilities.height);
+        let bounds = self.abilities.bounds(DVec3::ZERO, self.abilities.height);
         let target = self.body.at + direction * speed * STEP;
         self.body = Body {
             button: self.body.button,
@@ -644,7 +645,7 @@ impl Mover {
         }
         let up = target > at;
         let bounds = self.bounds();
-        let around = self.bounds_at(DVec3::ZERO, self.height());
+        let around = self.abilities.bounds(DVec3::ZERO, self.height());
         let offset = match up {
             true => around.max[axis],
             false => around.min[axis],

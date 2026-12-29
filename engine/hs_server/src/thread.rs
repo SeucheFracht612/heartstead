@@ -11,15 +11,15 @@ use std::{
 };
 
 use hs_net::{clock::Clock, connection::Connection};
-use hs_sim::movement::Abilities;
 
 use crate::{
-    mods::{ModStatus, Mods},
+    loader::Unmade,
+    mods::ModStatus,
     pace::{Due, Pace},
     server::Server,
 };
 
-/// How often it can be seen from outside how mods are doing.
+/// How often it can be seen from outside how the server is doing.
 const REPORT_TIME: Duration = Duration::from_millis(500);
 
 /// A server in its own thread, so that a slow frame of the game cannot hold it up.
@@ -28,47 +28,57 @@ const REPORT_TIME: Duration = Duration::from_millis(500);
 #[derive(Debug)]
 pub struct ServerThread {
     requests: Sender<Request>,
-    mods: Arc<Mutex<Vec<ModStatus>>>,
+    report: Arc<Mutex<Report>>,
     thread: JoinHandle<Server>,
 }
 
-enum Request {
-    Connect(Box<dyn Connection>),
-    UseMods(Box<Mods>, Abilities),
-    Stop,
+type Request = Box<dyn FnOnce(&mut Server) + Send>;
+
+/// How a server was doing a moment ago.
+#[derive(Debug, Clone)]
+pub struct Report {
+    /// All mods that have code.
+    pub mods: Vec<ModStatus>,
+    pub unmade: Unmade,
+}
+
+impl Report {
+    fn new(server: &Server) -> Self {
+        Self {
+            mods: server.mods(),
+            unmade: server.unmade(),
+        }
+    }
 }
 
 impl ServerThread {
     pub fn start(server: Server) -> Self {
         let (requests, receiver) = channel();
-        let mods = Arc::new(Mutex::new(server.mods()));
-        let report = mods.clone();
+        let report = Arc::new(Mutex::new(Report::new(&server)));
+        let own = report.clone();
         let thread = thread::Builder::new().name("server".to_owned());
-        let thread = thread.spawn(move || run(server, receiver, &report));
+        let thread = thread.spawn(move || run(server, receiver, &own));
         Self {
             requests,
-            mods,
+            report,
             thread: thread.expect("the system cannot start another thread"),
         }
     }
 
     /// Adds a client. If the server has crashed, this closes the connection.
     pub fn connect(&self, connection: Box<dyn Connection>) {
-        // On failure, the connection comes back and is dropped.
-        let _ = self.requests.send(Request::Connect(connection));
+        self.between_ticks(|server| server.connect(connection));
     }
 
-    /// See [`Server::use_mods`] and [`Server::set_abilities`]. This happens between two ticks. If
-    /// it fails, that is only in the log.
-    pub fn use_mods(&self, mods: Mods, abilities: Abilities) {
-        let request = Request::UseMods(Box::new(mods), abilities);
-        // On failure, the server has crashed, and its clients know.
-        let _ = self.requests.send(request);
+    /// Does something with the server as soon as its current tick is over. Never happens if the
+    /// server has crashed.
+    pub fn between_ticks(&self, run: impl FnOnce(&mut Server) + Send + 'static) {
+        // On failure, it comes back and is dropped.
+        let _ = self.requests.send(Box::new(run));
     }
 
-    /// How all mods that have code were doing a moment ago.
-    pub fn mods(&self) -> Vec<ModStatus> {
-        self.mods.lock().expect(NEVER_POISONED).clone()
+    pub fn report(&self) -> Report {
+        self.report.lock().expect(NEVER_POISONED).clone()
     }
 
     /// Lets the server finish its tick, and returns it.
@@ -76,8 +86,7 @@ impl ServerThread {
     /// # Panics
     /// If the server has panicked.
     pub fn stop(self) -> Server {
-        // On failure, the thread has already ended.
-        let _ = self.requests.send(Request::Stop);
+        drop(self.requests);
         let result = self.thread.join();
         result.unwrap_or_else(|payload| panic::resume_unwind(payload))
     }
@@ -85,30 +94,23 @@ impl ServerThread {
 
 const NEVER_POISONED: &str = "nothing can panic while this is locked";
 
-fn run(mut server: Server, requests: Receiver<Request>, mods: &Mutex<Vec<ModStatus>>) -> Server {
+/// Goes on until nobody can ask for anything any more.
+fn run(mut server: Server, requests: Receiver<Request>, report: &Mutex<Report>) -> Server {
     let clock = Clock::real();
     let mut pace = Pace::new(clock.now());
     let mut reported = Duration::ZERO;
     let mut next_report = clock.now() + REPORT_TIME;
     loop {
         if clock.now() >= next_report {
-            let now = server.mods();
-            *mods.lock().expect(NEVER_POISONED) = now;
+            let now = Report::new(&server);
+            *report.lock().expect(NEVER_POISONED) = now;
             next_report = clock.now() + REPORT_TIME;
         }
         loop {
             match requests.try_recv() {
-                Ok(Request::Connect(connection)) => server.connect(connection),
-                Ok(Request::UseMods(mods, abilities)) => {
-                    if let Err(error) = server.use_mods(*mods) {
-                        tracing::error!("the new mods cannot be used: {error}");
-                    }
-                    if let Err(error) = server.set_abilities(abilities) {
-                        tracing::error!("nobody can have the new abilities: {error}");
-                    }
-                }
+                Ok(request) => request(&mut server),
                 Err(TryRecvError::Empty) => break,
-                Ok(Request::Stop) | Err(TryRecvError::Disconnected) => return server,
+                Err(TryRecvError::Disconnected) => return server,
             }
         }
         match pace.next(clock.now()) {

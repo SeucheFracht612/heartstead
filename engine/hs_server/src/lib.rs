@@ -3,6 +3,7 @@
 //! It does not know what any command means. Handlers are registered from outside.
 
 mod access;
+mod beginning;
 mod copy;
 mod loader;
 mod memory;
@@ -18,10 +19,12 @@ mod walk;
 mod wasm;
 
 pub use access::{Access, Person, Shape, voxel};
+pub use beginning::{Beginning, generator};
+pub use loader::Unmade;
 pub use memory::{FieldId, Memory, MemoryError};
 pub use mods::{Call, Change, Code, Fault, Handlers, ModStatus, Mods};
 pub use pace::{Due, MAX_CATCH_UP, Pace};
 pub use players::Players;
 pub use server::{BadCommands, Caller, Failure, Permission, Server, Settings};
-pub use thread::ServerThread;
+pub use thread::{Report, ServerThread};
 pub use transaction::{Limits, Transaction, World, WriteError};

@@ -9,6 +9,7 @@ use hs_core::{
     pos::{ChunkPos, InSpace},
     time::Ticks,
 };
+use hs_mod::worldgen::Missing;
 use hs_net::{
     connection::Connection,
     message::{Answer, Refusal, ToClient, ToServer},
@@ -21,7 +22,7 @@ use hs_world::{
 };
 
 use crate::{
-    loader::Loader,
+    loader::{Loader, Unmade},
     mods::{ModStatus, Mods, shorten},
     session::{Command, End, Session},
     transaction::{Transaction, World, WriteError},
@@ -111,6 +112,8 @@ pub enum BadCommands {
     TooMany,
 }
 
+const LOADS: &str = "chunks are loaded automatically";
+
 /// Their numbers have 16 bits.
 const MAX_COMMANDS: usize = 1 << 16;
 
@@ -136,8 +139,7 @@ pub struct Server {
 }
 
 impl Server {
-    /// `spawn` decides where someone new appears, who can do this. Without a place, they wait, and
-    /// it is asked again in the next tick.
+    /// See [`Self::set_spawn`] for the last one.
     ///
     /// # Panics
     /// If nobody can have these abilities.
@@ -234,6 +236,15 @@ impl Server {
         Ok(())
     }
 
+    /// From now on, `spawn` decides where someone new appears, who can do this. Without a place,
+    /// they wait, and it is asked again in the next tick.
+    pub fn set_spawn(
+        &mut self,
+        spawn: impl FnMut(PlayerId, &World, &Abilities) -> Option<InSpace<DVec3>> + Send + 'static,
+    ) {
+        self.spawn = Box::new(spawn);
+    }
+
     /// The names of all commands that do not belong to a mod.
     pub fn native_commands(&self) -> BTreeSet<Name> {
         let native = self.commands.iter().filter(|(_, native)| native.is_some());
@@ -249,14 +260,41 @@ impl Server {
     /// near for a while.
     ///
     /// `generate` makes chunks that nobody has changed yet, in the background. It has to make the
-    /// same one every time, because only changed chunks are kept. If it returns nothing, panics,
-    /// or makes more refined voxels than the world allows, the chunk stays unknown.
+    /// same one every time, because only changed chunks are kept. If it fails, panics, or makes
+    /// more refined voxels than the world allows, the chunk stays unknown.
     pub fn load_with(
         &mut self,
         pool: &JobPool,
-        generate: impl Fn(InSpace<ChunkPos>) -> Option<Chunk> + Send + Sync + 'static,
+        generate: impl Fn(InSpace<ChunkPos>) -> Result<Chunk, Missing> + Send + Sync + 'static,
     ) {
         self.loader = Some(Loader::new(pool, Arc::new(generate), &self.world));
+    }
+
+    /// From now on, uses another generator. Chunks that nobody has changed are made again, and
+    /// the old ones stay until then. What it cannot make disappears.
+    ///
+    /// # Panics
+    /// If chunks are not loaded automatically.
+    pub fn generate_anew(
+        &mut self,
+        generate: impl Fn(InSpace<ChunkPos>) -> Result<Chunk, Missing> + Send + Sync + 'static,
+    ) {
+        let loader = self.loader.as_mut().expect(LOADS);
+        loader.generate_anew(Arc::new(generate), &mut self.sessions);
+    }
+
+    /// From now on, these chunks are loaded even if nobody is there, instead of those before.
+    ///
+    /// # Panics
+    /// If chunks are not loaded automatically.
+    pub fn keep_loaded(&mut self, chunks: BTreeSet<InSpace<ChunkPos>>) {
+        self.loader.as_mut().expect(LOADS).keep(chunks);
+    }
+
+    /// How many chunks the generator cannot make.
+    pub fn unmade(&self) -> Unmade {
+        let loader = self.loader.as_ref();
+        loader.map_or_else(Unmade::default, Loader::unmade)
     }
 
     /// Adds a client, which still has to introduce itself.
@@ -293,7 +331,7 @@ impl Server {
         }
         self.world.time = self.world.time + Ticks(1);
         for session in &mut self.sessions {
-            let can_be_loaded = |at| !(self.loader.as_ref()).is_none_or(|l| l.is_hopeless(at));
+            let can_be_loaded = |at| (self.loader.as_ref()).is_some_and(|l| l.can_load(at));
             session.send_update(&self.world, &mut self.codec, &self.settings, can_be_loaded);
         }
         self.forget_gone();

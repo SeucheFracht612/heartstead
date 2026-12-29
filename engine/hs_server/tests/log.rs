@@ -3,11 +3,25 @@
 
 mod common;
 
-use std::{fmt, path::Path, sync::Arc};
+use std::{
+    fmt,
+    path::Path,
+    sync::Arc,
+    thread::sleep,
+    time::{Duration, Instant},
+};
 
-use hs_core::id::PlayerId;
-use hs_mod::{Content, sandbox::Limits};
-use hs_server::{Caller, Fault, Handlers, Mods, Settings, World};
+use hs_core::{
+    id::PlayerId,
+    jobs::JobPool,
+    pos::{ChunkPos, InSpace},
+};
+use hs_mod::{
+    Content,
+    sandbox::Limits,
+    worldgen::{Failure, Missing},
+};
+use hs_server::{Caller, Fault, Handlers, Mods, Server, Settings, World};
 use hs_world::grid::{DEFAULT_MAX_REFINED, Grid, Rules};
 use tracing::{
     Event, Metadata, Subscriber,
@@ -15,7 +29,7 @@ use tracing::{
     span::{Attributes, Id, Record},
 };
 
-use common::{Heard, STONE, Script, WOOD, listener, mods, patient, server, set};
+use common::{Heard, STONE, Script, WOOD, chunk, listener, mods, patient, server, set};
 
 /// Writes down what would be in the log.
 struct Lines(Heard<String>);
@@ -101,4 +115,44 @@ fn nobody_can_flood_the_log() {
     result.unwrap().unwrap();
     let line = format!("`trouble`: {}", "a".repeat(1024));
     assert_eq!(lines.take(), vec![line; 20]);
+
+    each_reason_for_missing_chunks_is_there_once(&lines);
+}
+
+fn each_reason_for_missing_chunks_is_there_once(lines: &Heard<String>) {
+    let bad = |reasons: i64| {
+        move |at: InSpace<ChunkPos>| {
+            let number = at.pos.x();
+            Err(Missing::Failed(Failure {
+                what: format!("reason {}", number % reasons).into(),
+                place: format!("chunk {number}").into(),
+            }))
+        }
+    };
+    // One thread, so that they come in the same order as they were asked for.
+    let pool = JobPool::new(1, 1000).unwrap();
+    let mut server = server(patient(), mods(vec![]));
+    server.load_with(&pool, bad(2));
+    server.keep_loaded((1..=200).map(chunk).collect());
+    let until_all_failed = |server: &mut Server| {
+        let end = Instant::now() + Duration::from_secs(20);
+        while server.unmade().count < 200 {
+            assert!(Instant::now() < end, "it takes too long");
+            server.tick();
+            sleep(Duration::from_micros(200));
+        }
+    };
+    let line = |number: i64, reasons: i64| {
+        let reason = number % reasons;
+        format!("a chunk is missing: reason {reason} (chunk {number})")
+    };
+    lines.take();
+    until_all_failed(&mut server);
+    assert_eq!(lines.take(), [line(1, 2), line(2, 2)]);
+    // Now, they are new. But a mod can invent as many as it wants.
+    server.generate_anew(bad(150));
+    until_all_failed(&mut server);
+    let mut expected: Vec<_> = (1..=100).map(|number| line(number, 150)).collect();
+    expected.push("there may be more reasons for missing chunks".to_owned());
+    assert_eq!(lines.take(), expected);
 }

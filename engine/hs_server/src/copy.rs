@@ -70,8 +70,8 @@ impl ClientCopy {
         self.absent.iter().copied()
     }
 
-    /// Nothing can be loaded there.
-    pub fn note_hopeless(&mut self, at: InSpace<ChunkPos>) {
+    /// There is no use in asking for it now.
+    pub fn note_unavailable(&mut self, at: InSpace<ChunkPos>) {
         if let Some(distance) = self.distance(at) {
             self.absent.remove(&(distance, at));
         }
@@ -116,6 +116,7 @@ impl ClientCopy {
         }
     }
 
+    /// The chunk is not loaded, but could be.
     pub fn note_unloaded(&mut self, at: InSpace<ChunkPos>) {
         if self.known.remove(&at).is_some() {
             self.left.push(at);

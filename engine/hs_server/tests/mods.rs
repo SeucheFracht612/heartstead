@@ -682,7 +682,7 @@ fn new_mods_can_bring_new_materials() {
     // Everything far away consists of it.
     server.load_with(&pool, |at| {
         let material = if at.pos.x() < 9 { STONE } else { NEW };
-        Some(Chunk::uniform(material))
+        Ok(Chunk::uniform(material))
     });
     let mut client = Client::new(&mut server);
     client.say(&ToServer::Look {
@@ -732,7 +732,7 @@ fn a_running_server_can_get_new_mods() {
     let thread = ServerThread::start(server);
     let start = Instant::now();
     let wait_for = |expected: &str| {
-        while thread.mods()[0].last.as_deref() != Some(expected) {
+        while thread.report().mods[0].last.as_deref() != Some(expected) {
             assert!(
                 start.elapsed() < Duration::from_secs(20),
                 "never: {expected}"
@@ -745,7 +745,11 @@ fn a_running_server_can_get_new_mods() {
         speed: 20.0,
         ..ABILITIES
     };
-    thread.use_mods(mods(vec![code("new")]), fast);
+    let new = mods(vec![code("new")]);
+    thread.between_ticks(move |server| {
+        server.use_mods(new).unwrap();
+        server.set_abilities(fast).unwrap();
+    });
     let mut server = thread.stop();
     let _client = Client::new(&mut server);
     server.tick();

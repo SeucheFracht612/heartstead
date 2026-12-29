@@ -2,6 +2,8 @@
 
 #![allow(dead_code, reason = "not every test needs everything")]
 
+pub mod land;
+
 use std::{
     sync::{Arc, Mutex},
     time::Duration,

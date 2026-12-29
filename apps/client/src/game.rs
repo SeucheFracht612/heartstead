@@ -18,7 +18,10 @@ use hs_core::{
     jobs::JobPool,
     pos::{InSpace, VoxelPos},
 };
-use hs_mod::Content;
+use hs_mod::{
+    Content,
+    worldgen::{Failure, Missing},
+};
 use hs_net::{
     clock::Clock,
     memory::{Link, pair},
@@ -119,7 +122,15 @@ impl Game {
         sandbox::register(&mut server);
         let watcher = Watcher::new(&loaded, server.native_commands());
         server.use_mods(loaded.mods)?;
-        server.load_with(&pool, move |at| terrain.generate(at));
+        server.load_with(&pool, move |at| {
+            let chunk = terrain.generate(at);
+            chunk.ok_or_else(|| {
+                Missing::Failed(Failure {
+                    what: "there is nothing".into(),
+                    place: "another space".into(),
+                })
+            })
+        });
         let server = ServerThread::start(server);
         let (ours, theirs) = pair(&Clock::real(), settings.link);
         server.connect(Box::new(theirs));
@@ -168,7 +179,17 @@ impl Game {
     fn reload(&mut self, loaded: Loaded) {
         // First, because the server can send new materials as soon as it knows them.
         (self.client).set_materials(Arc::new(loaded.content.materials()));
-        self.server.use_mods(loaded.mods, loaded.abilities);
+        let Loaded {
+            mods, abilities, ..
+        } = loaded;
+        self.server.between_ticks(move |server| {
+            if let Err(error) = server.use_mods(mods) {
+                tracing::error!("the new mods cannot be used: {error}");
+            }
+            if let Err(error) = server.set_abilities(abilities) {
+                tracing::error!("nobody can have the new abilities: {error}");
+            }
+        });
         self.content = loaded.content;
         self.mistake = None;
         tracing::info!("the mods have been loaded again");
@@ -253,7 +274,7 @@ impl Game {
 
     /// How all mods that have code were doing a moment ago.
     pub fn mods(&self) -> Vec<ModStatus> {
-        self.server.mods()
+        self.server.report().mods
     }
 
     /// What is wrong with the files of the mods, so that the game still uses older ones.

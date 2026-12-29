@@ -43,16 +43,24 @@ impl Mover {
         let mut above = self.body.at;
         above[axis] = edge;
         above.y = feet;
-        let mut was_free = grid.is_free(self.space(), &self.bounds_at(above, height), solid(grid));
+        let mut was_free = grid.is_free(
+            self.space(),
+            &self.abilities.bounds(above, height),
+            solid(grid),
+        );
         let first = (feet * size).floor() as i64 + 1;
         let last = ((feet + self.abilities.mantle) * size).floor() as i64;
         for level in first..=last {
             above.y = level as f64 / size;
-            let is_free = grid.is_free(self.space(), &self.bounds_at(above, height), solid(grid));
+            let is_free = grid.is_free(
+                self.space(),
+                &self.abilities.bounds(above, height),
+                solid(grid),
+            );
             // What was in the way is below the player now, so they can stand on it.
             if is_free && !was_free {
                 let (top, head) = (above.y, above.y + height);
-                let below = self.bounds_at(self.body.at, height);
+                let below = self.abilities.bounds(self.body.at, height);
                 let ceiling = grid.sweep(self.space(), &below, face(1, true), head, solid(grid));
                 let is_climbed = ceiling.is_none() && !self.can_jump_onto(grid, above);
                 // Every higher edge would be behind the same ceiling, or is above this one.
@@ -71,10 +79,10 @@ impl Mover {
             height,
             ..
         } = self.abilities;
-        let mut way = self.bounds_at(self.body.at, height);
+        let mut way = self.abilities.bounds(self.body.at, height);
         way.max.y = place.y + height;
         let is_free = |bounds| grid.is_free(self.space(), bounds, solid(grid));
-        if !is_free(&way) || !is_free(&self.bounds_at(place, height)) {
+        if !is_free(&way) || !is_free(&self.abilities.bounds(place, height)) {
             return false;
         }
         // Nobody can climb higher than this, so it is never above the feet.
