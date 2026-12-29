@@ -16,25 +16,29 @@ What is implemented, verified, and measured. The plan is in the [Roadmap](roadma
 | 7. Movement and editing | Done, 2026-12-29, except for how it feels: [design](designs/07_movement_and_editing.md), [plan](plans/07_movement_and_editing.md) |
 | 8. Content pipeline | Done, 2026-12-29: [design](designs/08_content_pipeline.md), [plan](plans/08_content_pipeline.md) |
 | 9. Wasm host and mod SDK | Done, 2026-12-29: [design](designs/09_wasm_host_and_sdk.md), [plan](plans/09_wasm_host_and_sdk.md) |
+| 10. World generation framework | Done, 2026-12-30: [design](designs/10_world_generation.md), [plan](plans/10_world_generation.md) |
 
 The engine code so far:
 
 - `hs_core`: positions, IDs, time, randomness, the job pool, and budgets
 - `hs_world`: chunks, microvoxels, fluid storage, batched edits, raycasts, sweeping boxes, and chunks as bytes
-- `hs_mod`: reads mods, sorts them, works out what they define together, with a record of who set what, and runs their code in a sandbox with limits
+- `hs_mod`: reads mods, sorts them, works out what they define together, with a record of who set what, runs their code in a sandbox with limits, and makes the world with their generators
 - `hs_sim`: how players move, the same for client and server
 - `hs_net`: messages, and connections inside one program that can imitate a bad network
-- `hs_server`: the world, players, commands, updates to clients, loading chunks around players, and what the code of mods can see and change
+- `hs_server`: the world, players, commands, updates to clients, loading chunks around players, where new players appear, and what the code of mods can see and change
 - `hs_client`: a copy of the world that follows the server, the player's own steps and edits ahead of it, and which surfaces to redo
 - `hs_render`: what to draw, as plain data, the checks that every frame has to pass, and turning chunks into surfaces
 - `hs_render_vk`: draws it with Vulkan, into a window or an image
 - `hs_render_headless`: draws nothing, for tests of the client
-- `apps/client`: a window in which you walk, dig, and build in a small test world, with a server of its own and the debug overlay
+- `apps/client`: a window in which you walk, dig, and build in the world that the mods make, with a server of its own and the debug overlay
 - `wit`: the interface between the engine and mods
-- `sdk`: the crate `heartstead`, with which mods are written and tested in Rust
-- `mods/sandbox`: the materials of that test world, and code that lets gravel fall and blasts holes
+- `sdk`: the crate `heartstead`, with which mods and their worlds are written and tested in Rust
+- `tools/world`: draws maps and sections of a world, and checks its generators
+- `mods/sandbox`: a small test world with its materials, what players can do, and code that lets gravel fall and blasts holes
 
-Play with `cargo xtask play`. It builds the mods, starts the client, and builds the mods again whenever their code is saved. The overlay lists the controls, and `cargo xtask play --help` the options. `cargo xtask play --delay 100` shows how it plays on a slow connection. The client loads the mods in `mods` in the current folder, or in the folders given with `--mods`. It does not start if their code has never been built, which `cargo xtask mods` does without playing. Nothing is saved yet, so every start begins with the same terrain.
+Play with `cargo xtask play`. It builds the mods, starts the client, and builds the mods again whenever their code is saved. The overlay lists the controls, and `cargo xtask play --help` the options. `cargo xtask play --delay 100` shows how it plays on a slow connection. The client loads the mods in `mods` in the current folder, or in the folders given with `--mods`. It does not start if their code has never been built, which `cargo xtask mods` does without playing. Nothing is saved yet, so every start begins with a new copy of the same world. `cargo xtask play --seed 5` begins with another one.
+
+`cargo xtask world map` and `cargo xtask world section` draw a world without starting the game, and `cargo xtask world check` looks for mistakes in its generators.
 
 Run `cargo xtask check` before pushing. GitHub runs the same command on Windows and Linux. The tests of the renderer need the Vulkan SDK. Without it, they are skipped and say so.
 
@@ -42,28 +46,73 @@ After changes to the renderer or the window, also run `pwsh tools/window_test.ps
 
 ## The reference laptop
 
-Measured on 2026-12-29, after chunk 9: Core Ultra 7 258V, Arc 140V, 32 GB, Debian 13 with KDE on Wayland, kernel 7.3, Mesa 25.0, plugged in, with the "balanced" power profile. `pwsh tools/laptop.ps1` copies the working tree there and runs any command in it.
+Measured on 2026-12-30, after chunk 10: Core Ultra 7 258V, Arc 140V, 32 GB, Debian 13 with KDE on Wayland, kernel 7.3, Mesa 25.0, plugged in, with the "balanced" power profile. `pwsh tools/laptop.ps1` copies the working tree there and runs any command in it.
 
 - **Tests:** all of them pass there, as do the dependency rules, formatting, and lints.
-- **Window:** it opens on Wayland and draws 1920x1080 at the full 120 fps of the screen, or about 470 without vsync. The validation layers found nothing. This was only standing still: nobody has tried resizing, minimizing, or the controls there yet, and `tools/window_test.ps1` only works on Windows.
+- **Window** (last looked at after chunk 9): it opens on Wayland and draws 1920x1080 at the full 120 fps of the screen, or about 470 without vsync. The validation layers found nothing. This was only standing still: nobody has tried resizing, minimizing, or the controls there yet, and `tools/window_test.ps1` only works on Windows.
 
 | Per picture at 1920x1080, of 16.7 ms | Processor, median (99%) | Graphics, median (99%) |
 |---|---:|---:|
-| Full view, looking around | 0.33 ms (0.65) | 2.27 ms (5.85) |
-| Flying at 50 m/s | 0.39 ms (2.40) | 2.08 ms (2.73) |
-| Flying at 200 m/s | 0.59 ms (4.28) | 2.01 ms (7.48) |
-| While holes appear | 0.40 ms (2.19) | 2.89 ms (5.30) |
-| Most boxes and lines allowed, and overlay | 0.57 ms | 0.57 ms |
+| Full view, looking around | 0.27 ms (0.80) | 1.74 ms (3.50) |
+| Flying at 50 m/s | 0.38 ms (2.37) | 3.86 ms (5.34) |
+| Flying at 200 m/s | 0.49 ms (4.33) | 3.76 ms (5.23) |
+| While holes appear | 0.29 ms (2.15) | 1.59 ms (2.83) |
+| Most boxes and lines allowed, and overlay | 0.56 ms | 0.57 ms |
 
 | Other | Result |
 |---|---:|
-| Full view appears, first chunk / all | 0.38 / 5.8 s |
-| Catching up after flying at 200 m/s | 1.8 s |
-| A dug voxel is on the screen | 43 ms |
-| A rough hole of 3 m is on the screen | 63 ms (longest 92) |
+| Full view appears, first chunk / all | 0.42 / 5.9 s |
+| Catching up after flying at 200 m/s | 3.5 s |
+| A dug voxel is on the screen | 14 ms |
+| A rough hole of 3 m is on the screen | 49 ms (longest 63) |
 | Tick with 8 clients that walk and dig | 1.1 ms |
 | The same, and all in a new chunk on every tick | 22 ms |
-| Merging 1,000 / 65,530 materials | 3.2 / 239 ms |
+| Merging 1,000 / 65,530 materials | 3.3 / 243 ms |
+
+Since chunk 10, this is another world, with trees. So these times cannot be compared with older ones exactly.
+
+## Chunk 10: World generation framework
+
+- **The world is a mod now.** Hills, caves, ores, bushes, rough ground, trees, and a ravine per square kilometre come from `mods/sandbox/world`, and so does the place where players start. What players can do comes from the data of mods. The generator in the client is gone, and any mods will do if one of them makes a world and one says what players can do.
+- **Always the same world:** 702 chunks of the sandbox, 162 of them at the edges of the world, are the same on fresh and used copies of the generator, on one thread and many, with both ways to treat NaN, in one piece, and in native code. Windows and Linux get the hash that is stored in the repository.
+- **Nothing is cut off:** trees, caves, and the ravine are the same in one piece and in chunks. A test mod makes a different land for every seed, with everything that the SDK offers, and holds up in the same way. Each planted mistake of a generator was found and called what it is.
+- **Bad generators** leave a missing chunk, and the game goes on. A test mod does about 50 things wrong, such as running forever, crashing, or writing nonsense. The messages name the mod, the function, and, after a crash, the line.
+- **Editing while playing:** after an edit of the generator, new land is next to the player 0.9 to 1.4 s after saving on the laptop, the sum of the parts below. All of the view follows in 7 s, the nearest first. Random digging, moving, and replacing of the generator lost no change. An edited speed counts at once.
+- **Maps:** I looked at maps and sections of the sandbox, close and from far away. 1 km takes 2 s, and 16 km with a pixel for every 16 m takes 20 s.
+- **Window:** 143 to 144 fps while walking, flying, and digging. The longest gap between two pictures was 58 ms, while resizing. Client and server take 1.27 GiB of memory, with the validation layers.
+- **Deliberate bugs:** 173 were planted, and 41 went unnoticed at first. Three of those showed code that was not needed, which is gone. One makes a call too cheap for mods, which only the new benchmark notices. For the other 37 there are tests now, and each one was planted again and caught.
+
+Three mistakes only came up while measuring and checking on the laptop:
+
+- After an edit of the generator, the new land took more than 23 s to appear. The server compared old and new chunks cell by cell, so that nobody gets what they already have. Comparing two chunks full of microvoxels now takes 0.1 ms instead of 28.
+- Some things that a generator can ask of the engine counted as too few instructions, so a chunk could take up to six times as long as intended. A new benchmark spends everything that a function has on one such thing at a time.
+- When several threads built the same mod for the first time, one of them could fail. That would have hit GitHub now and then.
+
+**Slower than before:** a chunk of rough ground takes 12 ms instead of 9 on the development machine, because microvoxels now go through the sandbox. The full view still appears as fast as before, but after a flight at 200 m/s, it takes 3.5 s instead of 1.8 to catch up.
+
+| Measured on the laptop | Time |
+|---|---:|
+| Full view of 10,625 chunks, making them only, with 6 threads | 2.6 s |
+| Noticing a saved edit of the generator | up to 0.3 s |
+| Building it | 0.5 s |
+| From then to new land next to the player / everywhere | 0.4 to 0.6 / 7 s |
+| Everything that a function may use up for one chunk, 2 billion instructions | 4 to 91 ms |
+| Loading all mods, including their code | 0.16 s |
+| Comparing two chunks with 16 materials / with 4,096 bricks | 0.1 / 120 us |
+| `cargo xtask world check` with 702 chunks | 9 s |
+
+**Different from the design and the plan:**
+
+- If a new generator cannot make a chunk that is there already, it disappears. The design did not say so, but old land would hide that something is wrong.
+- `check` makes chunks with used copies only in a random order, not in their normal order, too. No mistake was found by only one of the two.
+
+**For later:**
+
+- Every world needs a copy of its generator, and of what the generator has asked for at its start (chunk 11).
+- Game code cannot read plans yet, for example to find out which biome a place is in (chunk 12).
+- The seed can only be chosen on the command line (chunk 17).
+- A cell of a plan reaches from the bottom to the top of the world. If something deep below needs plans of its own, they would have to be cubes.
+- Generators cannot write to the log. Whatever is wrong has to be an error.
 
 ## Chunk 9: Wasm host and mod SDK
 
