@@ -785,15 +785,23 @@ fn travel(seed: u64, corner: [i64; 3]) {
     assert_eq!(stage.surfaces.stats().chunks, 0);
 }
 
-/// The size of a mesh of [`rough`].
+/// The size of the mesh of a rough chunk.
 const ROUGH: usize = 6 * 32 * 32 * 32 / 2 * 8;
 
-/// A voxel in every second place, so that nothing can be merged.
 fn rough() -> Chunk {
+    rough_up_to(32)
+}
+
+/// Every second voxel is solid, up to this height. The size of the mesh grows with it.
+fn rough_up_to(height: u32) -> Chunk {
     let solids: Vec<_> = (0..LocalPos::COUNT)
         .map(|index| {
-            let odd = (index + index / 32 + index / 1024) % 2;
-            MaterialId(odd as u16)
+            let pos = LocalPos::from_index(index).unwrap();
+            let solid = (pos.x() + pos.y() + pos.z()).is_multiple_of(2);
+            match solid && u32::from(pos.y()) < height {
+                true => STONE,
+                false => AIR,
+            }
         })
         .collect();
     Chunk::from_solids(&solids)
@@ -871,6 +879,7 @@ fn without_room_the_farthest_chunks_are_left_out() {
         let mut stage = Stage::with(&pool, settings);
         stage.renderer.capacity = capacity;
         row(&mut stage, 40);
+        let before = pool.stats().accepted;
         let shown = |stage: &Stage| {
             let shown = stage.surfaces.shown().iter().map(|at| at.chunk.x());
             let mut shown: Vec<_> = shown.collect();
@@ -882,6 +891,8 @@ fn without_room_the_farthest_chunks_are_left_out() {
         assert!(first == 0 && last + 1 == count as i64, "{first} to {last}");
         assert_eq!(count, 10);
         assert_eq!(stage.surfaces.stats().left_out, 40 - count);
+        let jobs = pool.stats().accepted - before;
+        assert_eq!(jobs, 40, "none should be made twice");
 
         // It follows the camera.
         for x in 0..20 {
@@ -917,6 +928,82 @@ fn without_room_the_farthest_chunks_are_left_out() {
         assert_eq!(stage.surfaces.stats().left_out, 0);
         stage.check_complete();
     }
+}
+
+#[test]
+fn a_small_chunk_in_the_place_of_a_large_one_starts_nothing_else() {
+    let pool = JobPool::new(3, 1000).unwrap();
+    let settings = Settings {
+        memory: 5 * ROUGH + ROUGH / 10,
+        ..Settings::default()
+    };
+    let mut stage = Stage::with(&pool, settings);
+    row(&mut stage, 20);
+    stage.settle();
+    assert_eq!(stage.renderer.used, 5 * ROUGH);
+    let before = pool.stats().accepted;
+    // Closer than the last one that is visible. That one makes room, and leaves some over.
+    let small = chunk(0, 0, 3);
+    neighbours(small).for_each(|at| stage.insert(at, Chunk::uniform(AIR)));
+    stage.insert(small, rough_up_to(8));
+    stage.settle();
+    assert_eq!(stage.renderer.used, 4 * ROUGH + ROUGH / 4);
+    assert_eq!(pool.stats().accepted - before, 1);
+}
+
+#[test]
+fn little_room_is_used_well_and_without_wasting_work() {
+    const LENGTH: i64 = 40;
+    let play = |seed| {
+        let mut rng = Rng::new(Seed(seed));
+        let pool = JobPool::new(3, 1000).unwrap();
+        let room = (3 + rng.below(10) as usize) * ROUGH / 2 + rng.below(ROUGH as u32) as usize;
+        let (memory, capacity) = match seed % 2 {
+            0 => (room, usize::MAX),
+            _ => (usize::MAX, room),
+        };
+        let settings = Settings {
+            memory,
+            ..Settings::default()
+        };
+        let mut stage = Stage::with(&pool, settings);
+        stage.renderer.capacity = capacity;
+        stage.camera = voxel([i64::from(rng.below(LENGTH as u32)) * 32, 0, 0]);
+        row(&mut stage, LENGTH);
+        let mut left_out = 0;
+        for step in 0..12 {
+            let before = pool.stats().accepted;
+            // Many chunks change at once, and sometimes most of them need no room any more.
+            let rarely_empty = step % 4 != 3;
+            for x in 0..LENGTH {
+                if step > 0 && rng.below(3) > 0 {
+                    let new = match rarely_empty && rng.below(5) > 0 {
+                        true => rough_up_to(rng.below(33)),
+                        false => Chunk::uniform(AIR),
+                    };
+                    stage.insert(chunk(x, 0, 0), new);
+                }
+            }
+            stage.settle();
+            let jobs = pool.stats().accepted - before;
+            // On its own, in the round, and once more with the room that the round gave back.
+            assert!(jobs <= 3 * LENGTH as u64, "{jobs} jobs in step {step}");
+            let used = stage.renderer.used;
+            let is_full = stage.surfaces.stats().left_out > 0;
+            // Nothing is tried again before an eighth of what was in use is free.
+            assert!(
+                !is_full || used >= (room - ROUGH) / 8 * 7,
+                "only {used} of {room} in step {step}"
+            );
+            left_out += usize::from(is_full);
+        }
+        assert!(left_out >= 3, "there was nearly always enough room");
+    };
+    std::thread::scope(|scope| {
+        for thread in 0..4 {
+            scope.spawn(move || (0..4).for_each(|round| play(thread * 4 + round)));
+        }
+    });
 }
 
 /// A few chunks along x with some refined voxels each, or none.

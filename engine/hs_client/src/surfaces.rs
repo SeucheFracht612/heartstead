@@ -107,10 +107,13 @@ pub struct Surfaces {
 }
 
 /// There was no room for a mesh.
+///
+/// Until the camera moves or the world gives back a lot of memory, `distance` only ever gets
+/// smaller. So no chunk is tried twice, and this comes to an end.
 struct Full {
     /// Chunks that are at least this far away are left out.
     distance: i64,
-    /// How much memory was in use.
+    /// The most memory that was in use since the last chunk had to make room.
     used: usize,
 }
 
@@ -233,7 +236,7 @@ impl Surfaces {
         self.upload(renderer)?;
         self.finish_round();
         self.clean_up(renderer)?;
-        // Once a lot of memory is free again, the next update can use it.
+        // Once the world needs a lot less memory, the next update can use what is free.
         if (self.full.as_ref()).is_some_and(|full| self.used < full.used / 8 * 7) {
             self.full = None;
         }
@@ -749,6 +752,9 @@ impl Surfaces {
         for (at, id, mesh) in add {
             let bytes = mesh.bytes();
             self.used += bytes;
+            if let Some(full) = &mut self.full {
+                full.used = full.used.max(self.used);
+            }
             self.place(at, Progress::Ready(Some(Uploaded { id, bytes })));
         }
         Ok(())
@@ -792,21 +798,21 @@ impl Surfaces {
 
     /// Takes the farthest chunk off the screen, if it is further away than this.
     fn make_room(&mut self, distance: i64) -> bool {
-        let used = self.used;
         let farthest = self.farthest().filter(|(farthest, _)| *farthest > distance);
         let limit = farthest.map_or(distance, |(farthest, _)| farthest);
+        if let Some((_, at)) = farthest {
+            // Its next surface may already be among those that are about to be sent. It goes on, and
+            // is left out later if there is no room for it, either.
+            self.hide(at);
+            self.reconsider(at);
+        }
+        // Chunks that were started before may fail later, although they are farther away.
+        let old = self.full.as_ref().map_or(i64::MAX, |full| full.distance);
         self.full = Some(Full {
-            distance: limit,
-            used,
+            distance: limit.min(old),
+            used: self.used,
         });
-        let Some((_, at)) = farthest else {
-            return false;
-        };
-        // Its next surface may already be among those that are about to be sent. It goes on, and is
-        // left out later if there is no room for it, either.
-        self.hide(at);
-        self.reconsider(at);
-        true
+        farthest.is_some()
     }
 
     /// Shows all surfaces of the round at once, if they are ready.
