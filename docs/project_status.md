@@ -12,24 +12,74 @@ What is implemented, verified, and measured. The plan is in the [Roadmap](roadma
 | 3. Voxel storage | Done, 2026-12-28: [design](designs/03_voxel_storage.md), [plan](plans/03_voxel_storage.md) |
 | 4. Server core | Done, 2026-12-28: [design](designs/04_server_core.md), [plan](plans/04_server_core.md) |
 | 5. Vulkan and debug view | Done, 2026-12-28: [design](designs/05_vulkan_and_debug_view.md), [plan](plans/05_vulkan_and_debug_view.md) |
+| 6. Meshing and streaming | Done, 2026-12-29: [design](designs/06_meshing_and_streaming.md), [plan](plans/06_meshing_and_streaming.md) |
 
 The engine code so far:
 
 - `hs_core`: positions, IDs, time, randomness, the job pool, and budgets
 - `hs_world`: chunks, microvoxels, fluid storage, batched edits, raycasts, and chunks as bytes
 - `hs_net`: messages, and connections inside one program that can imitate a bad network
-- `hs_server`: the world, commands, and updates to clients
-- `hs_client`: a copy of the world that follows the server
-- `hs_render`: what to draw, as plain data, and the checks that every frame has to pass
+- `hs_server`: the world, commands, updates to clients, and loading chunks around players
+- `hs_client`: a copy of the world that follows the server, and which surfaces to redo when it changes
+- `hs_render`: what to draw, as plain data, the checks that every frame has to pass, and turning chunks into surfaces
 - `hs_render_vk`: draws it with Vulkan, into a window or an image
 - `hs_render_headless`: draws nothing, for tests of the client
-- `apps/client`: a window with a test scene, a flying camera, and the debug overlay
+- `apps/client`: a window with a flying camera and the debug overlay, in a small test world with a server of its own
 
-Start the client with `cargo run --release -p client`. The overlay lists the controls, and `-- --help` the options. It is not connected to a server yet.
+Start the client with `cargo run --release -p client`. The overlay lists the controls, and `-- --help` the options. Nothing is saved yet, so every start begins with the same terrain.
 
 Run `cargo xtask check` before pushing. GitHub runs the same command on Windows and Linux. The tests of the renderer need the Vulkan SDK. Without it, they are skipped and say so.
 
 After changes to the renderer or the window, also run `pwsh tools/window_test.ps1`. It needs a screen, so GitHub cannot run it.
+
+## Chunk 6: meshing and streaming
+
+- **Exact surfaces:** for random chunks with refined voxels, at every level of detail and at the edges of the world, the surface is the one that a second, much simpler program finds cell by cell.
+- **No gaps in pictures:** from 450 places inside closed caves, with different detail per chunk, not a single background pixel shows through.
+- **No gaps while the world changes:** random edits, replaced chunks, and chunks that leave and return never open a gap, checked in every frame that shows the whole test world. Afterwards, every surface is the same as one made from scratch.
+- **Changes survive:** the server never drops a changed chunk. After flying away and back, every hole is still there.
+- **Memory** settles at 850 to 985 MiB for client and server together in the test world, plus 110 or 174 MiB on the graphics card. That depends on whether a flight ever needs a second block of 64 MiB for surfaces, which is then kept. In three runs with six long flights each, the last three flights added at most 8 MiB.
+- **Edge of the world:** the view there matches the voxels like anywhere else, and the same terrain looks identical there and at the origin.
+- **Window:** 144 fps while flying and blasting holes. The longest gap between two pictures was 28 ms.
+- **Deliberate bugs:** at first, the tests missed 28 of 133. Of those, 20 showed gaps in the tests, now closed, and four showed code that was not needed, now removed. Two led to the real bugs below. One only shows in a window, so the window test catches it and CI cannot. The last one makes the edge of a hole in the test world slightly smoother, and stays.
+
+The validation layers now also check what shaders read. Until now, they missed any mistake there.
+
+Two real bugs came up on the way, both when the memory for surfaces is full:
+
+- A chunk close by could push out one far away in the same frame in which the far one was finished. The client crashed.
+- After a large change, most chunks close to the camera disappeared for a moment.
+
+Measured with `cargo bench -p client` at 1920x1080 on an RTX 4070 SUPER and a Ryzen 5 7500F. It fails if a picture takes longer than 16.7 ms in the median, or if Vulkan reports a mistake.
+
+| Making a surface, on one thread | Average | Rectangles |
+|---|---:|---:|
+| Hills with many microvoxels | 1.5 ms | 38,168 |
+| The same with half the detail | 0.7 ms | 4,526 |
+| Caves | 0.09 ms | 1,130 |
+| Every second voxel solid, the worst case without microvoxels | 1.2 ms | 98,304 |
+
+| Per picture | Processor, median (99%) | Graphics card, median (99%) |
+|---|---:|---:|
+| Full view, looking around | 0.20 ms (0.49) | 0.61 ms (5.60) |
+| Flying at 50 m/s | 0.35 ms (1.40) | 0.71 ms (4.16) |
+| Flying at 200 m/s | 0.48 ms (4.86) | 0.35 ms (2.63) |
+| While holes appear | 0.35 ms (1.62) | 2.13 ms (3.97) |
+
+- A full view has 10,625 chunks. The first ones are visible after 0.2 seconds, all of them after 3.6. Of those, 2,758 have a surface, which takes 59 MiB.
+- A hole is visible 57 ms after the key press on average, and after 85 ms at most. Up to 50 ms of that is waiting for the next tick of the server.
+- At 50 m/s, nothing is left to catch up on when the flight stops. At 200 m/s, it takes 0.4 seconds.
+
+**Different from the design:** a chunk whose neighbour is unloaded stays visible and can still change. It uses what the neighbour looked like last. The design would have left it as it was, and an edit there would have opened a gap.
+
+**For later:**
+
+- Where the detail of microvoxels changes, about 64 m away, the step is visible if you look for it.
+- A chunk with more than a million rectangles gets coarser, even right next to the camera.
+- Changed chunks stay in memory without a limit until there are saves (chunk 11).
+- The limit for refined voxels per chunk has to be saved with the world, or a changed chunk might not fit any more (chunk 11).
+- Light needs more than the 8 bytes per rectangle (chunk 16).
+- The edges of voxels are not smoothed yet (chunk 20).
 
 ## Chunk 5: Vulkan and debug view
 
@@ -84,7 +134,7 @@ A full view for one client on a connection without delay takes 23 ticks, or 0.8 
 **For later:**
 
 - The 2 ms for new chunks are per client, so 8 clients that all load at once take most of a tick, as the last row shows. This is fine while a tick does little else. Once physics and creatures share the tick, there has to be a limit for all clients together. Encoding a chunk once for several clients would also help (chunk 22).
-- Applying 256 KiB of new chunks takes the client about 11 ms, too long for a single frame. Chunk 6 should spread it out or move it to a background thread.
+- Applying 256 KiB of new chunks took the client about 11 ms, too long for a single frame. Since chunk 6, that happens in the background.
 - Two clients can use the same player ID until there are logins (chunk 22).
 
 Debug builds are now lightly optimised. This made the slowest test seven times faster.
