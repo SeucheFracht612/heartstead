@@ -21,6 +21,7 @@ glam = "0.33"
 gpu-allocator = { version = "0.28", default-features = false, features = ["std", "vulkan"] }
 hs_client = { path = "engine/hs_client" }
 hs_core = { path = "engine/hs_core" }
+hs_mod = { path = "engine/hs_mod" }
 hs_net = { path = "engine/hs_net" }
 hs_render = { path = "engine/hs_render" }
 hs_render_headless = { path = "engine/hs_render_headless" }
@@ -32,10 +33,13 @@ naga = { version = "31", features = ["wgsl-in", "spv-out"] }
 postcard = { version = "1", default-features = false, features = ["use-std"] }
 proptest = "1.12"
 raw-window-handle = "0.6"
+semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_bytes = "0.11"
 serde_json = "1"
 thiserror = "2"
+# Reads tables that know on which line each value is.
+toml = { version = "1.2", default-features = false, features = ["parse", "std"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
 winit = "0.30"

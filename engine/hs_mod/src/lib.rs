@@ -1,0 +1,21 @@
+//! Mods: finding them, bringing them into an order, and working out what they define.
+//!
+//! Everything except [`read`] works on texts in memory. Whatever is wrong with a mod becomes a
+//! [`Problem`] that names the file, the line, and the field. The engine knows no mod by name.
+
+mod content;
+mod fields;
+mod manifest;
+mod order;
+mod problem;
+mod resolve;
+mod source;
+mod state;
+mod value;
+
+pub use content::{Content, Field, Mod, Origin, Setting};
+pub use order::Reason;
+pub use problem::{Problem, Problems};
+pub use source::{Source, read};
+pub use state::{Owner, State, StateField, Visible};
+pub use value::{Kind, Value};
