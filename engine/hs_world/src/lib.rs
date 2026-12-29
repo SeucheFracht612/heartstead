@@ -10,5 +10,6 @@ pub mod grid;
 pub mod material;
 mod packed;
 pub mod raycast;
+pub mod sweep;
 #[cfg(test)]
 mod testing;
