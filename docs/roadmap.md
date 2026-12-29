@@ -118,11 +118,11 @@ Versioned interfaces, sandbox limits, event handlers as transactions, instances 
 **Done when:** a sandbox mod reacts to a placed voxel. A mod that loops forever or crashes is stopped without harming the world. Editing a mod updates the running game.
 
 ### 10. World generation framework
-Staged generation, sampling steps, and instance pools (§9), plus a windowless tool for validation, maps and cross-sections.
+Staged generation, sampling steps, and instance pools (§9), plus a windowless tool for validation, maps and cross-sections. What players can do and where they start becomes data of mods.
 **Done when:** the determinism contract test (§9.3) passes, including border-crossing trees and caves, on Windows and Linux with the same hashes.
 
 ### 11. Saves
-SQLite storage, whole modified chunks and the stored generator (§12), autosave, format versions, and missing-mod placeholders.
+SQLite storage, whole modified chunks and the stored generator (§12), autosave, format versions, and missing-mod placeholders. Each world has its own list of mods. State of voxels (§4.1) is stored, too.
 **Done when:** a world reloads bit-exact, survives the process being killed mid-save, and keeps unknown content intact after a mod is removed and added back.
 
 ---
@@ -154,7 +154,7 @@ Sun and block light, sky exposure, and the enclosure service (§6).
 ## E. A client worth playing on
 
 ### 17. Client mods, input and UI
-Client-side mod components, rebindable named actions, widgets, layout and text (§11.2, §13.4).
+Client-side mod components, rebindable named actions, widgets, layout and text (§11.2, §13.4), and a screen to choose the mods of a world.
 **Done when:** the sandbox chest has a working screen written entirely as a mod.
 
 ### 18. Models, animation and plants

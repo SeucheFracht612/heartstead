@@ -85,7 +85,7 @@ Expensive work—chunk generation, voxel/microvoxel meshing, light, collision ba
 
 Running `mods/base` inside sandboxed WebAssembly components gives Heartstead true mod parity, deterministic isolation, and crash containment from day one. To prevent FFI/boundary overhead from bottlenecking the engine:
 
-1. **Coarse-grained WIT calls:** World generation passes an entire `32^3` chunk buffer across the boundary in one call; simulation passes batches of due events or dirty voxel slices rather than per-voxel callbacks.
+1. **Coarse-grained WIT calls:** World generation passes an entire `32^3` chunk buffer across the boundary in one call; simulation passes batches of due events and queries. Changes of single voxels are the exception: each is its own call and transaction, because a mistake then costs only one reaction.
 2. **Native inner loops:** Meshing, light, enclosure, frustum/occlusion culling, broadphase spatial indexing, pathfinding, collision shape generation, compression, and network serialization stay native Rust in `engine/`.
 3. **Data-first prototypes:** Static material/object/port definitions resolve into native engine lookup tables at load time so hot native queries never need to call into Wasm.
 4. **Disposable instances:** No lasting state lives in Wasm memory, so world generation can run on a pool of instances in parallel.
@@ -138,7 +138,7 @@ heartstead/
 
 Crates are created when the roadmap reaches them, not all at once.
 
-Dependencies point strictly inward toward `hs_core` and `wit/`. Neither `engine/*` nor `apps/server` may depend on anything in `mods/`. `apps/server` may not depend on `hs_client`, `hs_ui`, `hs_audio`, or any `hs_render*` crate. Mods depend only on `sdk/`. `hs_render_vk` is the only crate that may contain `unsafe` code.
+Dependencies point strictly inward toward `hs_core` and `wit/`. Neither `engine/*` nor `apps/server` may depend on anything in `mods/`. `apps/server` may not depend on `hs_client`, `hs_ui`, `hs_audio`, or any `hs_render*` crate. Mods depend only on `sdk/`. Only `hs_render_vk` and `sdk/` may contain `unsafe` code, the latter in the generated code that connects mods to the engine. Mods need none.
 
 ---
 

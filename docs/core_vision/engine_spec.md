@@ -351,8 +351,8 @@ Server-side player profiles, persistent discovery state, structured UTC + `world
   - The **server component** owns gameplay rules and world generation.
   - The **client component** reads replicated state, responds to named input actions, builds UI from engine widgets, triggers sound and particles, and sends requests to the server. It can never change the world.
 - Mods receive **zero raw access** to the filesystem, network sockets, OS processes, raw Vulkan handles, or arbitrary engine memory.
-- Every invocation runs under a **time limit and a memory limit**; runaway or faulting mods fail visibly without crashing the server. Normal play uses epoch deadlines. Tests also use instruction counting (fuel) to catch mods getting slower.
-- **Performance rule:** Engine-to-mod interfaces are **data-oriented and batched** (chunk buffers, event batches, query batches). Hot inner loops (meshing, light, culling, broadphase collision, spatial indexing, pathfinding, compression, network framing) remain native Rust inside `engine/`.
+- Every invocation runs under a **limit of instructions and a memory limit**; runaway or faulting mods fail visibly without crashing the server. Server handlers count instructions (fuel), and calls to the engine count by how much work they are, so the same call stops at the same place on every computer. World generation decides in roadmap chunk 10 whether it does the same or uses epoch deadlines.
+- **Performance rule:** Engine-to-mod interfaces are **data-oriented and batched** (chunk buffers, query batches). Changes of voxels are told one by one, so that each reaction is its own transaction and one mistake costs only one of them. Hot inner loops (meshing, light, culling, broadphase collision, spatial indexing, pathfinding, compression, network framing) remain native Rust inside `engine/`.
 
 ### 11.3 No lasting state in Wasm memory
 
@@ -368,7 +368,8 @@ All lasting mod state lives in engine stores (4.1). Wasm memory is only a cache,
 ### 11.5 Content pipeline & compatibility
 
 - Content loads in deterministic stages: `discovery -> dependency/order resolution -> schema & semantic validation -> data patches & provenance trace -> asset/shader cooking -> Wasm component instantiation -> save migration hooks`.
-- The resolved prototype database is immutable for a world session and records per-field provenance for debugging and conflict inspection. During development, hot reload replaces the whole database at a tick boundary.
+- The resolved prototype database is immutable for a world session and records per-field provenance for debugging and conflict inspection. During development, hot reload replaces the whole database and all mod code at a tick boundary. Materials keep their runtime numbers, new ones are added at the end, and one that disappeared needs a restart.
+- **Merging:** any mod that lists both can declare that one material is another one. Its name then means the remaining material everywhere, in data and in code. Values of the remaining one win, and gaps are filled from the merged one. The engine reports materials that probably exist twice.
 - Multiplayer handshakes verify compatible mod sets, versions, and content fingerprints before session join. Players install mods themselves; downloading them from a server is out of scope for now, because it is a security project of its own.
 
 ### 11.6 Mod SDK
@@ -509,7 +510,9 @@ Recorded so they are not reopened by accident. "Old engine" means measurements f
 - **Sizes in 1/1024 m (7.1).** Within the legal range, adding and subtracting them at a surface is exact. In 630,000 random steps, no box ever ended up inside anything. With 0.3 m, up to 2.6% did, and hiding that takes a tolerance everywhere.
 - **Steps wait for commands (10.2).** In a simulation with 100 to 120 ms of delay each way and 3% loss, digging a tunnel gave 58 visible corrections per minute without guessed edits, 30 when commands could arrive late, and none this way.
 - **Double-precision physics (7.2).** Local islands must be created, merged when players meet, and split again. `f64` covers the whole legal range without any of that.
-- **Epochs over fuel (11.2).** Measured overhead on world generation is 2 to 3% for epochs and 7 to 13% for fuel. Stopping at an identical instruction every time matters little when a stopped call is rolled back anyway.
+- **Fuel over epochs for server handlers (11.2).** A deadline also stops healthy mods when the computer is busy, and nobody can reproduce it. In handlers, the cost of counting instructions was too small to measure. World generation is different: there it was 7 to 13%, against 2 to 3% for epochs.
+- **One call per change (11.2).** In batches, one mistake would take back the reactions to hundreds of changes. A call costs about 0.2 us, and separate transactions inside a batch would save only half of that.
+- **Merging instead of groups of materials (11.5).** With "any copper", recipes work, but the ground still has ten kinds of copper ore. Merging leaves one.
 - **Transactions with read-your-own-writes (11.4).** If handlers only returned a list of commands, a mod could not place a block and check it in the same handler.
 - **Undo log over a write buffer (11.4).** v0.4 first had handlers write into a buffer, so raycasts could not see what the handler had just built. The log was also faster for small transactions, and it knows exactly which voxels to send to clients.
 - **Latest state over a change history (10.2).** Sending every change makes a backlog grow without limit when a connection is slower than the world changes.
