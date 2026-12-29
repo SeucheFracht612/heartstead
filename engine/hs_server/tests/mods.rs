@@ -25,7 +25,7 @@ use hs_server::{
     BadCommands, Call, Caller, Code, Failure, Fault, Mods, Server, ServerThread, Settings,
     Transaction, World, WriteError,
 };
-use hs_sim::movement::{Input, Mover};
+use hs_sim::movement::Input;
 use hs_world::{
     chunk::Chunk,
     grid::{EditError, Grid},
@@ -284,8 +284,9 @@ fn a_handler_that_fails_changes_nothing_and_is_switched_off_in_the_end() {
         transaction.remember("a", count, None, Value::Integer(6))?;
         transaction.remember("a", score, Some(ALICE), Value::Integer(7))?;
         transaction.set(voxel(20), SAND)?;
-        transaction.move_player(ALICE, middle(chunk(0)))?;
+        // Neither is where the player was before.
         transaction.move_player(ALICE, middle(chunk(1)))?;
+        transaction.move_player(ALICE, middle(chunk(2)))?;
         match material_of(transaction.grid(), change.at.pos.x()) {
             WOOD => Err(Fault::Broken("it hates wood".into())),
             _ => Ok(()),
@@ -302,11 +303,12 @@ fn a_handler_that_fails_changes_nothing_and_is_switched_off_in_the_end() {
         let memory = &world.memory;
         let count = memory.find(Owner::World, "a:all", "count").unwrap();
         let score = memory.find(Owner::Player, "a:each", "score").unwrap();
-        let mover: Mover = *world.players.get(ALICE).unwrap();
+        let at = world.players.get(ALICE).unwrap().body().at;
         let values = [memory.get(count, None), memory.get(score, Some(ALICE))];
         (
             material(world, 20),
-            mover,
+            // They fall meanwhile, which is not what this is about.
+            [at.x, at.z],
             values.map(|value| value.unwrap().clone()),
         )
     };
@@ -324,9 +326,7 @@ fn a_handler_that_fails_changes_nothing_and_is_switched_off_in_the_end() {
         set(&mut server, x, WOOD);
     }
     server.tick();
-    // Alice falls meanwhile, which is not what this is about.
-    let after = state(&server);
-    assert_eq!((before.0, &before.2), (after.0, &after.2));
+    assert_eq!(state(&server), before);
     assert_eq!(calls.take(), [0, 1, 0, 1]);
     let why = Some("bad: it hates wood".to_owned());
     assert_eq!(status(&server), (2, why.clone(), vec![]));

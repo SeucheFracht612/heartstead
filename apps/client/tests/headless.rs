@@ -6,6 +6,7 @@ use std::{
     path::{Path, PathBuf},
     process, slice,
     sync::{Arc, LazyLock},
+    thread,
     time::{Duration, Instant},
 };
 
@@ -13,7 +14,7 @@ use client::{
     Button, Client, Hold, Input,
     game::{Game, Settings},
     inspector::{self, Line},
-    reload::Loaded,
+    reload::{Loaded, Watcher},
     sandbox::{ABILITIES, FLYING},
     scene::SITES,
     terrain::{STONE, Terrain},
@@ -110,7 +111,7 @@ impl Tester {
 
     /// Draws one frame in real time.
     fn live(&mut self) {
-        std::thread::sleep(Duration::from_millis(3));
+        thread::sleep(Duration::from_millis(3));
         let now = Instant::now();
         let seconds = (now - self.last).as_secs_f64();
         self.last = now;
@@ -390,8 +391,8 @@ fn a_player_walks_through_the_real_terrain() {
 struct Edited(PathBuf);
 
 impl Edited {
-    fn new() -> Self {
-        let name = format!("edited-{}", process::id());
+    fn new(name: &str) -> Self {
+        let name = format!("{name}-{}", process::id());
         let new = Self(Path::new(env!("CARGO_TARGET_TMPDIR")).join(name));
         fs::create_dir_all(new.0.join("sandbox/data")).unwrap();
         for file in ["mod.toml", MATERIALS] {
@@ -404,8 +405,11 @@ impl Edited {
         fs::read(SANDBOX.join("sandbox").join(file)).unwrap()
     }
 
+    /// As a whole, so that nobody can read half of it.
     fn write(&self, file: &str, content: impl AsRef<[u8]>) {
-        fs::write(self.0.join("sandbox").join(file), content).unwrap();
+        let new = self.0.with_extension("new");
+        fs::write(&new, content).unwrap();
+        fs::rename(new, self.0.join("sandbox").join(file)).unwrap();
     }
 }
 
@@ -421,7 +425,7 @@ const MATERIALS: &str = "data/materials.toml";
 #[test]
 fn mods_can_be_edited_while_the_game_runs() {
     const NEW: &str = "data/new.toml";
-    let mods = Edited::new();
+    let mods = Edited::new("edited");
     let loaded = Loaded::from(slice::from_ref(&mods.0)).unwrap();
     let settings = Settings {
         threads: 2,
@@ -517,6 +521,36 @@ fn mods_can_be_edited_while_the_game_runs() {
     }
     assert_eq!(game.fact("Refused"), None);
     assert_eq!(game.fact("Game over"), None);
+}
+
+#[test]
+fn every_mistake_is_reported_once() {
+    let mods = Edited::new("mistakes");
+    let loaded = Loaded::from(slice::from_ref(&mods.0)).unwrap();
+    let watcher = Watcher::new(&loaded, ["sandbox:blast".parse().unwrap()].into());
+    let next = || {
+        let start = Instant::now();
+        loop {
+            if let Some(new) = watcher.poll() {
+                return new.map(drop).unwrap_err();
+            }
+            assert!(start.elapsed() < Duration::from_secs(60), "nothing happens");
+            thread::sleep(Duration::from_millis(10));
+        }
+    };
+    mods.write(MATERIALS, "nonsense");
+    let mistake = next();
+    assert!(mistake.contains("materials.toml:1"), "{mistake}");
+    // Long enough to look at the files several times.
+    thread::sleep(Duration::from_secs(2));
+    assert!(watcher.poll().is_none());
+
+    // The code has a command that the game has as well.
+    mods.write("server.wasm", mods.original("server.wasm"));
+    next();
+    mods.write(MATERIALS, mods.original(MATERIALS));
+    let mistake = next();
+    assert!(mistake.contains("sandbox:blast"), "{mistake}");
 }
 
 #[test]
@@ -1576,7 +1610,7 @@ fn the_world_goes_on_while_the_window_is_minimized() {
         assert!(start.elapsed() < Duration::from_secs(30));
         let drawn = game.client.frame(STEP, [0, 0], 1.0, &mut game.renderer);
         assert_eq!(drawn.unwrap(), Drawn::Skipped);
-        std::thread::sleep(Duration::from_millis(1));
+        thread::sleep(Duration::from_millis(1));
     }
     game.renderer.resize(SIZE);
     assert!(!game.frame().meshes.is_empty());
