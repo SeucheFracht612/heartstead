@@ -24,7 +24,7 @@ pub const STEP: f64 = 1.0 / (TICKS_PER_SECOND * STEPS_PER_TICK as u64) as f64;
 /// All sizes are multiples of this, in metres.
 const UNIT: f64 = 1.0 / 1024.0;
 /// The largest size of a player, in metres.
-const MAX_SIZE: f64 = 4.0;
+pub(crate) const MAX_SIZE: f64 = 4.0;
 /// The highest speed at which something can still be in the way, in m/s.
 const MAX_SPEED: f64 = 100.0;
 /// How long a direction is that means full speed.

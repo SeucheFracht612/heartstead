@@ -612,6 +612,99 @@ fn pressing_jump_again_in_the_air_climbs_two_voxels_and_never_three() {
 }
 
 #[test]
+fn whatever_a_jump_reaches_is_not_climbed() {
+    let mut grid = flat();
+    for step in 0..6 {
+        let from = 2.0 + 2.0 * f64::from(step);
+        put(
+            &mut grid,
+            [from, f64::from(step), -3.0],
+            [16.0, f64::from(step + 1), 4.0],
+        );
+    }
+    // Someone who hops up, and presses the button in any rhythm.
+    for period in 8..60 {
+        for held in [1, period / 2, period - 1] {
+            let mut player = standing(0.0);
+            let mut step = 0;
+            while player.body().at.y != 6.0 || !player.body().on_ground {
+                let jump = step % period < held;
+                player.step(&grid, if jump { JUMP } else { WALK });
+                assert!(!player.body().crouched, "{period} {held}");
+                step += 1;
+                assert!(step < 900, "{period} {held}: {:?}", player.body());
+            }
+        }
+    }
+    // Everything that is too high to be walked over is still within reach.
+    for height in (10..=32).map(|n| f64::from(n) / 16.0) {
+        for pause in [2, 9, 17, 25, 33] {
+            let mut grid = flat();
+            put(&mut grid, [2.0, 0.0, -5.0], [30.0, height, 5.0]);
+            let found = jump_twice(&grid, pause, 12);
+            assert_eq!(found, height, "after {pause} steps");
+        }
+    }
+}
+
+#[test]
+fn an_edge_is_climbed_where_no_jump_leads_to_it() {
+    let climbs = |grid: &Grid| {
+        let mut player = with(dvec3(1.6875, 0.25, 0.5), ABILITIES);
+        player.step(grid, JUMP);
+        player.body().crouched
+    };
+    // Someone who has jumped too short, above a hole. It has to be deeper than a jump is high.
+    for (depth, expected) in [(0.25, false), (0.3125, true), (10.0, true)] {
+        let mut grid = wall(1.0);
+        fill(&mut grid, [-5.0, -depth, -5.0], [2.0, 0.0, 5.0], AIR);
+        assert_eq!(climbs(&grid), expected, "{depth}");
+    }
+    // With a roof above the player or above the edge, only someone who crouches gets there.
+    for (from, to) in [(-5.0, 1.6875), (-5.0, 2.0), (2.0, 9.0)] {
+        for (roof, expected) in [(2.75, false), (2.6875, true)] {
+            let mut grid = wall(1.0);
+            put(&mut grid, [from, roof, -5.0], [to, 6.0, 5.0]);
+            assert_eq!(climbs(&grid), expected, "{from} {roof}");
+        }
+    }
+}
+
+#[test]
+fn whoever_climbs_far_or_barely_jumps_too_low_gets_up() {
+    let gets_up = |abilities: Abilities, height: f64| {
+        let mut grid = flat();
+        put(&mut grid, [2.0, 0.0, -5.0], [30.0, height, 5.0]);
+        let mut player = with(dvec3(1.6875, 0.0, 0.5), abilities);
+        player.step(&grid, WALK);
+        steps(&mut player, &grid, JUMP, 1);
+        steps(&mut player, &grid, WALK, 5);
+        steps(&mut player, &grid, JUMP, 12);
+        steps(&mut player, &grid, WALK, 200);
+        assert_eq!(player.body().at.y, height, "{abilities:?}");
+    };
+    let far = Abilities {
+        mantle: 4.0,
+        ..ABILITIES
+    };
+    gets_up(far, 5.0);
+    let mut player = with(dvec3(1.6875, 1.0, 0.5), far);
+    player.step(&wall(5.0), JUMP);
+    assert!(player.body().crouched, "an edge that is just in reach");
+    // The highest point of these jumps is above the wall, but only between two steps.
+    for steps in 12..24 {
+        let time = (f64::from(steps) + 0.5) * STEP;
+        let gravity = 2.0 * 1.2505 / (time * time);
+        let abilities = Abilities {
+            gravity,
+            jump_speed: gravity * time,
+            ..ABILITIES
+        };
+        gets_up(abilities, 1.25);
+    }
+}
+
+#[test]
 fn holding_jump_does_not_climb() {
     let grid = wall(2.0);
     let mut player = standing(0.0);
@@ -1320,5 +1413,5 @@ fn every_machine_calculates_the_same() {
     }
     // This number changes whenever players move differently. All that matters is that it is the
     // same on every machine.
-    assert_eq!(sum, 16_110_018_525_858_339_093);
+    assert_eq!(sum, 10_697_255_931_247_969_155);
 }

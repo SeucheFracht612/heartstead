@@ -5,7 +5,7 @@ use hs_core::pos::MICRO_SIZE;
 use hs_world::grid::Grid;
 use serde::{Deserialize, Serialize};
 
-use crate::movement::{Button, Mover, STEP, face, solid};
+use crate::movement::{Abilities, Button, MAX_SIZE, Mover, STEP, face, solid};
 
 /// How far away a wall can be to be climbed, in metres.
 const GRASP: f64 = 0.25;
@@ -22,7 +22,8 @@ pub(crate) struct Climb {
 }
 
 impl Mover {
-    /// The lowest edge that the player can climb, in the direction in which they walk.
+    /// The lowest edge in the direction in which the player walks, if they can climb it and no jump
+    /// leads there.
     pub(crate) fn find_edge(&self, grid: &Grid, toward: [i8; 2]) -> Option<Climb> {
         let [x, z] = toward.map(|n| i32::from(n).abs());
         // Someone who walks along a wall does not want to climb it.
@@ -53,12 +54,37 @@ impl Mover {
                 let (top, head) = (above.y, above.y + height);
                 let below = self.bounds_at(self.body.at, height);
                 let ceiling = grid.sweep(self.space(), &below, face(1, true), head, solid(grid));
-                // Every higher edge would be behind the same ceiling.
-                return ceiling.is_none().then_some(Climb { along_x, edge, top });
+                let is_climbed = ceiling.is_none() && !self.can_jump_onto(grid, above);
+                // Every higher edge would be behind the same ceiling, or is above this one.
+                return is_climbed.then_some(Climb { along_x, edge, top });
             }
             was_free = is_free;
         }
         None
+    }
+
+    /// Whether a jump from the ground below the player leads to this place, without crouching.
+    fn can_jump_onto(&self, grid: &Grid, place: DVec3) -> bool {
+        let Abilities {
+            jump_speed: speed,
+            gravity,
+            height,
+            ..
+        } = self.abilities;
+        let mut way = self.bounds_at(self.body.at, height);
+        way.max.y = place.y + height;
+        let is_free = |bounds| grid.is_free(self.space(), bounds, solid(grid));
+        if !is_free(&way) || !is_free(&self.bounds_at(place, height)) {
+            return false;
+        }
+        // Nobody can climb higher than this, so it is never above the feet.
+        let ground = place.y - MAX_SIZE;
+        let ground = grid.sweep(self.space(), &way, face(1, false), ground, solid(grid));
+        // The highest point of a jump can lie between two steps.
+        let missed = gravity * STEP / 2.0;
+        ground.is_some_and(|ground| {
+            2.0 * gravity * (place.y - ground) < speed * speed - missed * missed
+        })
     }
 
     /// One step on the way.

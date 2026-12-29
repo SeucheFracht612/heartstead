@@ -69,7 +69,7 @@ One new crate, `hs_sim`, with the movement that client and server share. Sweepin
 ### Moving
 - 60 steps per second. The same code runs on both sides, and uses only arithmetic that gives the same result on every machine. So client and server agree to the last bit, and any difference between them has a reason.
 - Sprinting is faster, crouching slower. A crouching player is lower and fits through lower gaps. They stand up again once there is room above them.
-- Mantling: jump against a wall and press jump again in the air. The player then climbs up to an edge that is at most 1 11/16 m above their feet, and onto it. Together with the jump, that is enough for walls of 2 blocks at any time during the jump, and never for 3. There has to be room for the player on top, at least crouched, and half their width to stand on.
+- Mantling: jump against a wall and press jump again in the air. The player then climbs up to an edge that is at most 1 11/16 m above their feet, and onto it. Together with the jump, that is enough for walls of 2 blocks at any time during the jump, and never for 3. There has to be room for the player on top, at least crouched, and half their width to stand on. What a jump from the ground below would reach is never climbed, so that hopping up blocks stays hopping.
 - None of this uses up stamina.
 - The server sets sizes, eye height, all speeds, acceleration on the ground and in the air, gravity, step height, mantling height, and reach for each player, and can change them at any time. The engine has no values of its own. The sandbox gets some to test with, such as 0.625 x 1.75 m (1.25 m crouched), 5 m/s (8 sprinting, 2 crouched), and jumps of 1.25 m.
 - A second way of moving flies through everything, for testing. It replaces the free camera.
