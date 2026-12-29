@@ -6,25 +6,34 @@ use std::{
 };
 
 use client::{
-    Client, Hold, Input,
+    Button, Client, Hold, Input,
     game::{Game, Settings},
+    sandbox::FLYING,
     scene::SITES,
-    terrain,
+    terrain::{self, MATERIALS},
+    tools::Size,
 };
+use glam::{DVec3, dvec3};
 use hs_core::{
-    pos::{ChunkPos, VoxelPos},
+    pos::{ChunkPos, InSpace, SpaceId, VoxelPos},
     rng::{Rng, Seed},
 };
+use hs_net::memory::Link;
 use hs_render::{Drawn, Frame, Mesh, Overlay};
 use hs_render_headless::Headless;
 use hs_render_vk::Stats;
+use hs_sim::movement::STEP;
+use hs_world::material::MaterialId;
 
 const SIZE: [u32; 2] = [1280, 720];
-const STEP: f64 = 1.0 / 60.0;
+/// Straight down.
+const DOWN: f32 = -std::f32::consts::FRAC_PI_2;
 
 struct Tester {
     client: Client,
     renderer: Headless,
+    /// When the last picture in real time was drawn.
+    last: Instant,
 }
 
 impl Tester {
@@ -34,14 +43,19 @@ impl Tester {
     }
 
     fn with_view(radius: u8, height: u8) -> Self {
-        let game = Game::start(Settings {
+        Self::with(Settings {
             threads: 2,
             radius,
             height,
-        });
+            ..Settings::default()
+        })
+    }
+
+    fn with(settings: Settings) -> Self {
         Self {
-            client: Client::new(game.unwrap()),
+            client: Client::new(Game::start(settings).unwrap()),
             renderer: Headless::new(SIZE),
+            last: Instant::now(),
         }
     }
 
@@ -49,16 +63,74 @@ impl Tester {
     fn play_until(&mut self, what: &str, done: impl Fn(&Client) -> bool) {
         let start = Instant::now();
         while !done(&self.client) {
-            assert!(start.elapsed() < Duration::from_secs(30), "never: {what}");
-            self.frame();
-            std::thread::sleep(Duration::from_millis(1));
+            assert!(start.elapsed() < Duration::from_secs(60), "never: {what}");
+            self.live();
         }
+    }
+
+    /// Draws one frame in real time.
+    fn live(&mut self) {
+        std::thread::sleep(Duration::from_millis(3));
+        let now = Instant::now();
+        let seconds = (now - self.last).as_secs_f64();
+        self.last = now;
+        let drawn = (self.client).frame(seconds, SIZE, 1.0, &mut self.renderer);
+        assert_eq!(drawn.unwrap(), Drawn::Shown);
+    }
+
+    fn live_for(&mut self, seconds: f64) {
+        let start = Instant::now();
+        while start.elapsed().as_secs_f64() < seconds {
+            self.live();
+        }
+    }
+
+    /// Waits until the player has been standing on the ground for a moment. In the air above
+    /// unknown chunks, they do not fall either.
+    fn land(&mut self) {
+        let start = Instant::now();
+        let mut since = Instant::now();
+        while since.elapsed() < Duration::from_millis(100) {
+            assert!(start.elapsed() < Duration::from_secs(60), "they never land");
+            self.live();
+            let game = self.client.game();
+            let stands = game.player().is_some_and(|player| {
+                let below = voxel(player.body().at - DVec3::Y * 0.01);
+                player.body().on_ground && game.grid().cell(below).is_some()
+            });
+            if !stands {
+                since = Instant::now();
+            }
+        }
+    }
+
+    fn hold(&mut self, key: Hold, on: bool) {
+        self.client.input(Input::Hold(key, on));
+    }
+
+    fn click(&mut self, button: Button) {
+        self.client.input(Input::Button(button, true));
+        self.client.input(Input::Button(button, false));
+    }
+
+    /// Lets the game have the mouse.
+    fn capture(&mut self) {
+        self.client.input(BESIDE_THE_OVERLAY);
+        self.frame();
+        self.click(Button::Left);
+        assert!(self.client.captured());
+    }
+
+    fn material(&self, at: DVec3) -> MaterialId {
+        let at = voxel(at);
+        let cell = self.client.game().grid().cell(at);
+        cell.expect("it is loaded").solid.material()
     }
 
     /// Waits until the server has sent every chunk in view, and all of them are shown.
     fn arrive(&mut self) {
         let settings = |client: &Client| {
-            let center = client.view.flyer.voxel.pos.chunk();
+            let center = center(client);
             let settings = client.game().settings();
             let (radius, height) = (i64::from(settings.radius), i64::from(settings.height));
             let along = |center: i64, reach: i64| {
@@ -70,7 +142,7 @@ impl Tester {
         };
         self.play_until("everything is there", |client| {
             let grid = client.game().grid();
-            let center = client.view.flyer.voxel.pos.chunk();
+            let center = center(client);
             grid.positions().count() == settings(client)
                 && grid.positions().any(|at| at.pos == center)
                 && client.game().surfaces().is_quiet()
@@ -104,15 +176,43 @@ impl Tester {
         self.renderer.last().unwrap()
     }
 
-    fn position(&self) -> [f64; 3] {
-        let flyer = self.client.view.flyer;
-        let pos = flyer.voxel.pos;
-        [
-            pos.x() as f64 + flyer.offset.x,
-            pos.y() as f64 + flyer.offset.y,
-            pos.z() as f64 + flyer.offset.z,
-        ]
+    fn feet(&self) -> DVec3 {
+        feet(&self.client)
     }
+}
+
+fn feet(client: &Client) -> DVec3 {
+    let player = client.game().player();
+    player.expect("the server has said where").body().at
+}
+
+fn here<T>(pos: T) -> InSpace<T> {
+    InSpace {
+        space: SpaceId::DEFAULT,
+        pos,
+    }
+}
+
+fn voxel(at: DVec3) -> InSpace<VoxelPos> {
+    let [x, y, z] = at.floor().to_array().map(|n| n as i64);
+    here(VoxelPos::new(x, y, z).unwrap())
+}
+
+/// The chunk that the server puts in the middle of what it sends.
+fn center(client: &Client) -> ChunkPos {
+    let player = client.game().player();
+    player.map_or(ChunkPos::MIN, |player| player.voxel().pos.chunk())
+}
+
+/// What the generator would put there, if nobody had changed it.
+fn untouched(at: DVec3) -> MaterialId {
+    let InSpace { space, pos } = voxel(at);
+    let chunk = InSpace {
+        space,
+        pos: pos.chunk(),
+    };
+    let chunk = terrain::generate(chunk).unwrap();
+    chunk.cell(pos.local()).solid.material()
 }
 
 #[test]
@@ -121,7 +221,7 @@ fn the_overlay_is_there_from_the_start() {
     let frame = game.frame();
     let at = frame.camera.at.voxel;
     assert_eq!([at.x(), at.y(), at.z()], SITES[0].1);
-    assert_eq!(game.renderer.materials(), terrain::COLORS);
+    assert_eq!(game.renderer.materials(), MATERIALS.map(|(_, color)| color));
     // `egui` measures new windows for one frame before it shows them.
     let frame = game.frame();
     assert!(!frame.overlay.parts.is_empty());
@@ -134,10 +234,22 @@ fn the_overlay_is_there_from_the_start() {
 fn the_overlay_can_be_hidden_and_shown_again() {
     let mut game = Tester::new();
     game.frame();
+    let size = |game: &mut Tester| game.frame().overlay.vertices.len();
+    game.frame();
+    let whole = size(&mut game);
     game.client.input(Input::ToggleOverlay);
-    assert!(game.frame().overlay.parts.is_empty());
+    let frame = game.frame();
+    // Only the cross is left, exactly in the middle.
+    let places = || frame.overlay.vertices.iter().map(|vertex| vertex.pos);
+    for (axis, middle) in [(0, 640.0), (1, 360.0)] {
+        let low = places().map(|pos| pos[axis]).fold(f32::MAX, f32::min);
+        let high = places().map(|pos| pos[axis]).fold(f32::MIN, f32::max);
+        assert!((10.0..30.0).contains(&(high - low)), "{low} to {high}");
+        assert!(((low + high) / 2.0 - middle).abs() < 1.0);
+    }
+    assert!(size(&mut game) < whole / 10);
     game.client.input(Input::ToggleOverlay);
-    assert!(!game.frame().overlay.parts.is_empty());
+    assert_eq!(size(&mut game), whole);
 }
 
 #[test]
@@ -149,73 +261,190 @@ fn text_follows_the_scale_of_the_system() {
             assert_eq!(drawn.unwrap(), Drawn::Shown);
         }
         let vertices = &game.renderer.last().unwrap().overlay.vertices;
-        vertices.iter().map(|v| v.pos[0]).fold(0.0, f32::max)
+        // Without the cross.
+        let places = vertices.iter().map(|vertex| vertex.pos[0]);
+        places.filter(|x| *x < 600.0).fold(0.0, f32::max)
     };
     let (small, large) = (height(1.0), height(1.5));
     assert!((large / small - 1.5).abs() < 0.1, "{small} and {large}");
 }
 
 #[test]
-fn held_keys_move_the_camera_until_they_are_released() {
+fn a_player_walks_through_the_real_terrain() {
     let mut game = Tester::new();
-    game.frame();
-    let start = game.position();
-    game.client.input(Input::Hold(Hold::Forward, true));
-    (0..60).for_each(|_| _ = game.frame());
-    let moved = game.position();
-    assert!((start[2] - moved[2] - 10.0).abs() < 0.01, "{moved:?}");
-    game.client.input(Input::Hold(Hold::Forward, false));
-    game.frame();
-    assert_eq!(game.position(), moved);
-
-    for (key, axis, sign) in [
-        (Hold::Back, 2, 1.0),
-        (Hold::Right, 0, 1.0),
-        (Hold::Left, 0, -1.0),
-        (Hold::Up, 1, 1.0),
-        (Hold::Down, 1, -1.0),
+    game.land();
+    let start = game.feet();
+    assert!(start.y < 60.0, "they never fell");
+    assert_eq!((start.x, start.z), (0.5, 0.5));
+    for (key, way) in [
+        (Hold::Forward, dvec3(0.0, 0.0, -1.0)),
+        (Hold::Right, dvec3(1.0, 0.0, 0.0)),
+        (Hold::Back, dvec3(0.0, 0.0, 1.0)),
+        (Hold::Left, dvec3(-1.0, 0.0, 0.0)),
     ] {
-        let before = game.position();
-        game.client.input(Input::Hold(key, true));
-        game.frame();
-        game.client.input(Input::Hold(key, false));
-        let way = game.position()[axis] - before[axis];
-        assert!(way * sign > 0.1, "{key:?} moved by {way}");
+        let before = game.feet();
+        game.hold(key, true);
+        game.play_until("they walk", |client| (feet(client) - before).dot(way) > 4.0);
+        game.hold(key, false);
+        let after = game.feet() - before;
+        assert!(after.with_y(0.0).reject_from(way).length() < 0.5, "{after}");
+        game.play_until("they stop", |client| client.view.moving == 0.0);
+        // On the ground: right below their feet, there is something.
+        let feet = game.feet();
+        let below = |x: f64, z: f64| game.material(feet + dvec3(x, -0.01, z)) != MaterialId::AIR;
+        let edges = [-0.3, 0.3];
+        assert!(edges.iter().any(|x| edges.iter().any(|z| below(*x, *z))));
+        assert!(game.fact("Speed").unwrap().starts_with("0.00 m/s"));
     }
 }
 
 #[test]
-fn one_key_makes_it_faster_but_moves_nothing_alone() {
+fn a_player_digs_a_tunnel_and_builds_a_pillar_in_it() {
     let mut game = Tester::new();
-    let start = game.position();
-    game.client.input(Input::Hold(Hold::Faster, true));
-    game.frame();
-    assert_eq!(game.position(), start);
-    game.client.input(Input::Hold(Hold::Right, true));
-    (0..60).for_each(|_| _ = game.frame());
-    let way = game.position()[0] - start[0];
-    assert!((way - 50.0).abs() < 0.01, "{way}");
+    game.land();
+    game.capture();
+    let start = game.feet();
+
+    // Straight down.
+    game.client.view.look.pitch = DOWN;
+    game.client.input(Input::Button(Button::Left, true));
+    game.play_until("they dig a shaft", |client| feet(client).y < start.y - 5.0);
+    // And from there forward, always deeper.
+    game.hold(Hold::Forward, true);
+    for pitch in [0.0, -0.4, -0.8].into_iter().cycle() {
+        game.client.view.look.pitch = pitch;
+        game.live_for(0.25);
+        if game.feet().z < start.z - 6.0 {
+            break;
+        }
+        assert!(game.last.elapsed().as_secs() < 60);
+    }
+    game.client.input(Input::Button(Button::Left, false));
+    game.hold(Hold::Forward, false);
+    game.live_for(0.5);
+    let end = game.feet();
+    assert!(end.y < start.y - 4.0, "{end} is not in the ground");
+    for up in [0.5, 1.5] {
+        let at = end + DVec3::Y * up;
+        assert_ne!(untouched(at), MaterialId::AIR, "it was a cave");
+        assert_eq!(game.material(at), MaterialId::AIR);
+    }
+
+    // Back to the shaft, and up again on a pillar.
+    game.client.input(Input::Go(0));
+    game.play_until("they are back", |client| feet(client).z > start.z - 1.0);
+    game.land();
+    let bottom = game.feet();
+    assert!(bottom.y < start.y - 4.0, "the shaft is gone");
+    game.client.view.look.pitch = DOWN;
+    game.hold(Hold::Jump, true);
+    game.client.input(Input::Button(Button::Right, true));
+    game.play_until("they build a pillar", |client| {
+        feet(client).y > start.y + 2.0
+    });
+    game.client.input(Input::Button(Button::Right, false));
+    game.hold(Hold::Jump, false);
+    game.land();
+    let top = game.feet();
+    assert!(top.y > start.y + 0.5, "{top} is not above the ground");
+    for up in 0..5 {
+        let at = bottom + DVec3::Y * (f64::from(up) + 0.5);
+        assert_eq!(game.material(at), terrain::STONE);
+    }
+    // Nothing of it was only a guess.
+    game.live_for(0.5);
+    assert_eq!(game.feet(), top);
+    assert_eq!(game.fact("Refused"), None);
+}
+
+#[test]
+fn a_hole_is_there_at_once_even_if_the_server_is_far_away() {
+    let mut game = Tester::with(Settings {
+        threads: 2,
+        radius: 1,
+        height: 1,
+        link: Link {
+            delay: Duration::from_millis(400),
+            ..Link::default()
+        },
+    });
+    game.land();
+    game.capture();
+    game.client.view.look.pitch = DOWN;
+    // The ground is not a whole voxel everywhere.
+    game.live_for(1.0);
+    let ground = game.feet() - DVec3::Y * 0.01;
+    assert_ne!(game.material(ground), MaterialId::AIR);
+    let rounds = game.client.view.surfaces.rounds;
+    game.click(Button::Left);
+    game.live();
+    assert_eq!(game.material(ground), MaterialId::AIR, "it has to wait");
+    // The surface follows without the server, which cannot answer that fast.
+    let start = Instant::now();
+    game.play_until("it is visible", |client| {
+        client.view.surfaces.rounds > rounds
+    });
+    let shown = start.elapsed();
+    assert!(game.client.view.behind > 0);
+    game.live_for(1.5);
+    assert_eq!(game.material(ground), MaterialId::AIR);
+    assert!(shown < Duration::from_millis(800), "it took {shown:?}");
+}
+
+#[test]
+fn even_the_shortest_press_of_a_key_counts() {
+    let mut game = Tester::new();
+    game.land();
+    let start = game.feet();
+    game.hold(Hold::Jump, true);
+    game.hold(Hold::Jump, false);
+    let frame = |game: &mut Tester, seconds: f64| {
+        let drawn = game.client.frame(seconds, SIZE, 1.0, &mut game.renderer);
+        assert_eq!(drawn.unwrap(), Drawn::Shown);
+    };
+    // Not yet enough time for a step.
+    let steps = |game: &Tester| game.client.view.behind;
+    frame(&mut game, 0.0);
+    frame(&mut game, STEP * 1.01);
+    assert!(steps(&game) > 0);
+    assert!(game.client.view.moving > 5.0, "they did not jump");
+    // Only once, although holding the key would let them jump again.
+    game.play_until("they land", |client| feet(client).y <= start.y);
+    game.live_for(0.2);
+    assert_eq!(game.feet(), start);
+}
+
+#[test]
+fn after_a_long_break_only_half_a_second_is_made_up_for() {
+    let mut game = Tester::new();
+    game.land();
+    game.live_for(0.5);
+    let start = game.feet();
+    game.hold(Hold::Right, true);
+    let drawn = game.client.frame(100.0, SIZE, 1.0, &mut game.renderer);
+    assert_eq!(drawn.unwrap(), Drawn::Shown);
+    let way = (game.feet() - start).x;
+    assert!((1.5..=2.5).contains(&way), "they walked {way} m");
 }
 
 #[test]
 fn losing_the_window_releases_everything() {
     let mut game = Tester::new();
-    game.client.input(Input::Hold(Hold::Forward, true));
-    game.client.input(Input::RightButton(true));
-    game.frame();
-    assert!(game.client.looking());
+    game.land();
+    game.capture();
+    game.client.view.look.pitch = DOWN;
+    let start = game.feet();
+    game.hold(Hold::Forward, true);
+    game.client.input(Input::Button(Button::Left, true));
     game.client.input(Input::FocusLost);
-    assert!(!game.client.looking());
-    let before = game.position();
-    game.frame();
-    assert_eq!(game.position(), before);
+    assert!(!game.client.captured());
+    game.live_for(0.5);
+    assert_eq!(game.feet(), start);
 }
 
 #[test]
-fn the_mouse_turns_the_camera_only_while_the_right_button_is_held() {
+fn the_mouse_turns_the_camera_only_while_it_is_captured() {
     let mut game = Tester::new();
-    // Away from the overlay.
-    game.client.input(Input::PointerAt([1200.0, 700.0]));
     let moved = Input::MouseMoved {
         right: 100.0,
         down: 50.0,
@@ -223,43 +452,142 @@ fn the_mouse_turns_the_camera_only_while_the_right_button_is_held() {
     game.client.input(moved);
     let camera = game.frame().camera;
     assert_eq!((camera.yaw, camera.pitch), (0.0, 0.0));
-    game.client.input(Input::RightButton(true));
-    game.client.input(moved);
-    let camera = game.frame().camera;
-    assert!((camera.yaw - 0.2).abs() < 1e-6, "{}", camera.yaw);
-    assert!((camera.pitch + 0.1).abs() < 1e-6, "{}", camera.pitch);
-    game.client.input(Input::RightButton(false));
-    game.client.input(moved);
-    assert_eq!(game.frame().camera, camera);
+    for (index, end) in [Input::Release, Input::FocusLost].into_iter().enumerate() {
+        game.capture();
+        game.client.input(moved);
+        let camera = game.frame().camera;
+        let turns = index as f32 + 1.0;
+        assert!((camera.yaw - 0.2 * turns).abs() < 1e-6, "{}", camera.yaw);
+        assert!(
+            (camera.pitch + 0.1 * turns).abs() < 1e-6,
+            "{}",
+            camera.pitch
+        );
+        game.client.input(end);
+        game.client.input(moved);
+        assert_eq!(game.frame().camera.yaw, camera.yaw);
+    }
 }
 
 #[test]
-fn the_wheel_changes_the_speed_within_limits() {
+fn the_first_click_only_captures_the_mouse() {
     let mut game = Tester::new();
-    game.client.input(Input::PointerAt([1200.0, 700.0]));
-    game.frame();
-    let normal = game.client.view.flyer.speed;
-    game.client.input(Input::Wheel(1.0));
-    assert!(game.client.view.flyer.speed > normal);
-    for (step, low, high) in [(1.0, 1e3, 1e6), (-1.0, 0.01, 1.0)] {
-        (0..500).for_each(|_| game.client.input(Input::Wheel(step)));
-        let speed = game.client.view.flyer.speed;
-        assert!(speed >= low && speed <= high, "{speed}");
+    game.land();
+    game.client.view.look.pitch = DOWN;
+    let ground = game.feet() - DVec3::Y * 0.01;
+    for button in [Button::Left, Button::Right] {
+        game.client.input(BESIDE_THE_OVERLAY);
+        game.frame();
+        game.client.input(Input::Button(button, true));
+        assert!(game.client.captured());
+        game.live_for(0.3);
+        game.client.input(Input::Button(button, false));
+        game.client.input(Input::Release);
+        game.live_for(0.1);
+        assert_ne!(game.material(ground), MaterialId::AIR, "{button:?}");
     }
+}
+
+#[test]
+fn the_wheel_changes_the_size_and_the_middle_button_the_material() {
+    let mut game = Tester::new();
+    game.land();
+    game.capture();
+    assert_eq!(game.client.view.size, Size::Voxel);
+    // Half steps add up.
+    game.client.input(Input::Wheel(-0.5));
+    assert_eq!(game.client.view.size, Size::Voxel);
+    game.client.input(Input::Wheel(-0.5));
+    assert_eq!(game.client.view.size, Size::Cube(8));
+    for (steps, size, text) in [
+        (100.0, Size::Hole, "rough holes"),
+        (-1.0, Size::Voxel, "whole voxels, stone"),
+        (-100.0, Size::Cube(1), "single microvoxels, stone"),
+        (2.0, Size::Cube(4), "cubes of 4 microvoxels, stone"),
+    ] {
+        game.client.input(Input::Wheel(steps));
+        assert_eq!(game.client.view.size, size);
+        assert_eq!(game.fact("Tools").unwrap(), text);
+    }
+
+    game.client.view.look.pitch = DOWN;
+    let ground = game.material(game.feet() - DVec3::Y * 0.01);
+    assert_ne!(ground, terrain::STONE);
+    game.click(Button::Middle);
+    game.frame();
+    assert_eq!(game.client.view.material, ground);
+    // Twelve lines around what would be changed.
+    assert_eq!(game.frame().lines.len(), 12);
+    // There is nothing in the sky.
+    game.client.view.look.pitch = -DOWN;
+    game.click(Button::Middle);
+    assert!(game.frame().lines.is_empty());
+    assert_eq!(game.client.view.material, ground);
+}
+
+#[test]
+fn a_player_can_fly_through_everything_and_walk_again() {
+    let mut game = Tester::new();
+    game.land();
+    let start = game.feet();
+    game.client.input(Input::ToggleFlight);
+    game.play_until("they fly", |client| {
+        !client.game().player().unwrap().body().on_ground
+    });
+    // Nobody falls while flying.
+    game.live_for(0.2);
+    assert_eq!(game.feet(), start);
+    game.hold(Hold::Jump, true);
+    game.play_until("they rise", |client| feet(client).y > start.y + 5.0);
+    game.hold(Hold::Jump, false);
+    game.hold(Hold::Crouch, true);
+    game.play_until("they dive", |client| feet(client).y < start.y - 10.0);
+    game.hold(Hold::Crouch, false);
+
+    let normal = game.client.view.flying_speed;
+    assert!(game.fact("Speed").unwrap().ends_with(", flies with 10 m/s"));
+    game.client.input(BESIDE_THE_OVERLAY);
+    game.client.input(Input::Wheel(1.0));
+    assert!(game.client.view.flying_speed > normal);
+    for (steps, limit) in [(500.0, FLYING.1), (-1000.0, FLYING.0)] {
+        game.client.input(Input::Wheel(steps));
+        assert_eq!(game.client.view.flying_speed, limit);
+        game.play_until("the server allows it", |client| {
+            let flying = client.game().player().unwrap().abilities().flying;
+            flying.is_some_and(|flight| flight.speed == limit)
+        });
+    }
+    // The wheel did not change the tool, and nothing was refused.
+    assert_eq!(game.client.view.size, Size::Voxel);
+    assert_eq!(game.fact("Refused"), None);
+
+    game.client.input(Input::ToggleFlight);
+    game.client.input(Input::Go(0));
+    game.play_until("they fall again", |client| {
+        let player = client.game().player().unwrap();
+        player.abilities().flying.is_none() && player.body().velocity.y < -1.0
+    });
+    game.land();
+    assert_eq!(game.feet(), start);
 }
 
 #[test]
 fn every_site_can_be_visited_and_has_something_to_see() {
     let mut game = Tester::with_view(3, 3);
-    game.frame();
-    for (index, (name, middle)) in SITES.iter().enumerate().rev() {
-        game.client.input(Input::Jump(index));
-        let frame = game.frame();
-        let at = frame.camera.at.voxel;
-        assert_eq!([at.x(), at.y(), at.z()], *middle, "{name}");
-        let text = game.fact("Position").unwrap();
-        assert!(text.contains(&middle[0].to_string()), "{name}");
+    game.client.fly(Some(1.0));
+    game.play_until("they fly", |client| {
+        let player = client.game().player();
+        player.is_some_and(|player| player.abilities().flying.is_some())
+    });
+    for (index, (name, place)) in SITES.iter().enumerate().rev() {
+        game.client.input(Input::Go(index));
+        let expected = DVec3::from(place.map(|n| n as f64)) + dvec3(0.5, 0.0, 0.5);
+        game.play_until(name, |client| feet(client) == expected);
         game.arrive();
+        let text = game.fact("Position").unwrap();
+        assert!(text.contains(&place[0].to_string()), "{name}");
+        let eyes = game.frame().camera.at.voxel;
+        assert_eq!([eyes.x(), eyes.y() - 1, eyes.z()], *place, "{name}");
         let meshes = game.meshes();
         assert!(meshes.len() > 10, "{name} has only {}", meshes.len());
         assert!(meshes.values().all(|mesh| !mesh.quads().is_empty()));
@@ -293,11 +621,15 @@ fn vsync_can_be_switched_with_a_key() {
 #[test]
 fn the_facts_are_exact_at_negative_positions() {
     let mut game = Tester::new();
-    let flyer = &mut game.client.view.flyer;
-    flyer.voxel.pos = VoxelPos::new(-1, 64, -536_870_912).unwrap();
-    flyer.offset = [0.999_999, 0.25, 0.0].into();
-    flyer.yaw = 1.0;
-    flyer.pitch = -0.5;
+    let view = &mut game.client.view;
+    view.feet = Some(dvec3(-1.0, 64.25, -536_870_912.0) + dvec3(0.999_999, 0.0, 0.0));
+    view.look.yaw = 1.0;
+    view.look.pitch = -0.5;
+    view.moving = 4.996;
+    view.behind = 12;
+    view.corrections.count = 3;
+    view.corrections.last = Some(0.126);
+    view.refusal = Some("no".to_owned());
     let (frame, work) = (Duration::from_micros(8_000), Duration::from_micros(500));
     game.client.measured(
         frame,
@@ -329,7 +661,11 @@ fn the_facts_are_exact_at_negative_positions() {
         ("Chunk", "-1, 2, -16777216"),
         ("Region", "-1, 0, -2097152"),
         ("Direction", "57° right of -z, 29° down"),
-        ("Speed", "10 m/s"),
+        ("Speed", "5.00 m/s"),
+        ("Tools", "whole voxels, stone"),
+        ("Server", "200 ms behind (12 steps)"),
+        ("Corrected", "3 times, the last by 0.13 m"),
+        ("Refused", "no"),
         ("Frame", "8.00 ms, longest 8.00 ms (125 fps)"),
         ("Processor", "0.50 ms, longest 0.50 ms"),
         ("Graphics", "1.25 ms on Test Card"),
@@ -351,16 +687,17 @@ fn click_until(game: &mut Tester, scale: f32, done: impl Fn(&Client) -> bool) ->
         assert_eq!(drawn.unwrap(), Drawn::Shown);
     };
     (0..3).for_each(|_| frame(game));
-    let mut y = 0.0;
+    // A click above it would capture the mouse.
+    let mut y = 8.0 * f64::from(scale);
     while !done(&game.client) {
         y += 4.0;
         assert!(y < 720.0, "nothing happened");
         let x = 30.0 * f64::from(scale);
         game.client.input(Input::PointerAt([x, y]));
         frame(game);
-        game.client.input(Input::LeftButton(true));
+        game.client.input(Input::Button(Button::Left, true));
         frame(game);
-        game.client.input(Input::LeftButton(false));
+        game.client.input(Input::Button(Button::Left, false));
         frame(game);
     }
     y
@@ -372,13 +709,12 @@ fn the_overlay_reacts_to_clicks_at_any_scale() {
     for scale in [1.0, 1.4] {
         let mut game = Tester::new();
         found.push(click_until(&mut game, scale, |client| !client.view.vsync));
-        // The first button of the second row.
-        click_until(&mut game, scale, |client| {
-            client.view.flyer.voxel.pos.z() > 0
+        game.play_until("the player is there", |client| {
+            client.game().player().is_some()
         });
-        let at = game.client.view.flyer.voxel.pos;
-        let edge = SITES.iter().find(|(name, _)| *name == "Edge +z").unwrap().1;
-        assert_eq!([at.x(), at.y(), at.z()], edge);
+        // The first button of the first row, and one further down.
+        click_until(&mut game, scale, |client| client.view.go == Some(0));
+        click_until(&mut game, scale, |client| client.view.go > Some(0));
     }
     // The larger the text, the further down.
     assert!((found[1] / found[0] - 1.4).abs() < 0.05, "{found:?}");
@@ -391,28 +727,26 @@ const BESIDE_THE_OVERLAY: Input = Input::PointerAt([1200.0, 700.0]);
 fn the_mouse_does_one_thing_at_a_time() {
     let mut game = Tester::new();
     (0..3).for_each(|_| _ = game.frame());
-    let speed = game.client.view.flyer.speed;
+    let size = game.client.view.size;
     game.client.input(ON_THE_OVERLAY);
     game.frame();
     game.client.input(Input::Wheel(1.0));
-    assert_eq!(game.client.view.flyer.speed, speed);
-    game.client.input(Input::RightButton(true));
-    assert!(!game.client.looking());
-    game.client.input(Input::RightButton(false));
+    assert_eq!(game.client.view.size, size);
+    for button in [Button::Right, Button::Left] {
+        game.click(button);
+        assert!(!game.client.captured());
+    }
 
-    // While looking around, everything belongs to the camera.
-    game.client.input(BESIDE_THE_OVERLAY);
-    game.frame();
-    game.client.input(Input::RightButton(true));
-    assert!(game.client.looking());
+    // Once it is captured, everything belongs to the game.
+    game.capture();
     game.client.input(ON_THE_OVERLAY);
     game.frame();
     game.client.input(Input::Wheel(1.0));
-    assert!(game.client.view.flyer.speed > speed);
+    assert_ne!(game.client.view.size, size);
     let before = game.frame().overlay.clone();
     game.client.input(Input::PointerAt([400.0, 300.0]));
     game.client.input(Input::PointerAt([100.0, 20.0]));
-    game.client.input(Input::LeftButton(true));
+    game.client.input(Input::Button(Button::Left, true));
     game.frame();
     game.client.input(Input::PointerAt([500.0, 220.0]));
     (0..2).for_each(|_| _ = game.frame());
@@ -425,47 +759,17 @@ fn the_mouse_does_one_thing_at_a_time() {
 }
 
 #[test]
-fn a_button_released_while_looking_around_is_released() {
-    let mut game = Tester::new();
-    (0..3).for_each(|_| _ = game.frame());
-    game.client.input(BESIDE_THE_OVERLAY);
-    game.client.input(Input::LeftButton(true));
-    game.frame();
-    game.client.input(Input::RightButton(true));
-    game.client.input(Input::LeftButton(false));
-    game.frame();
-    game.client.input(Input::RightButton(false));
-    game.client.input(ON_THE_OVERLAY);
-    (0..2).for_each(|_| _ = game.frame());
-    // The overlay ignores the wheel while it thinks that something is being dragged.
-    let speed = game.client.view.flyer.speed;
-    game.client.input(Input::Wheel(1.0));
-    assert_eq!(game.client.view.flyer.speed, speed);
-}
-
-#[test]
-fn a_jump_keeps_the_speed_but_not_the_direction() {
-    let mut game = Tester::new();
-    game.client.view.flyer.speed = 123.0;
-    game.client.view.flyer.yaw = 1.0;
-    game.client.input(Input::Jump(1));
-    game.frame();
-    let flyer = game.client.view.flyer;
-    assert_eq!((flyer.speed, flyer.yaw), (123.0, 0.0));
-}
-
-#[test]
 fn a_minimized_window_leaves_the_overlay_where_it_was() {
     let mut game = Tester::new();
     (0..60).for_each(|_| _ = game.frame());
     // Moves the overlay by its title.
     game.client.input(Input::PointerAt([100.0, 20.0]));
     game.frame();
-    game.client.input(Input::LeftButton(true));
+    game.client.input(Input::Button(Button::Left, true));
     game.frame();
     game.client.input(Input::PointerAt([400.0, 120.0]));
     game.frame();
-    game.client.input(Input::LeftButton(false));
+    game.client.input(Input::Button(Button::Left, false));
     game.client.input(Input::PointerGone);
     (0..60).for_each(|_| _ = game.frame());
     let left = |frame: &Frame| frame.overlay.vertices.iter().map(|v| v.pos[0] as i32).min();
@@ -499,9 +803,9 @@ fn no_input_ever_leads_to_a_refused_frame() {
         Hold::Back,
         Hold::Left,
         Hold::Right,
-        Hold::Up,
-        Hold::Down,
-        Hold::Faster,
+        Hold::Jump,
+        Hold::Crouch,
+        Hold::Sprint,
     ];
     let sizes = [
         SIZE,
@@ -521,22 +825,23 @@ fn no_input_ever_leads_to_a_refused_frame() {
                 let on = rng.below(2) == 0;
                 let far = f64::from(rng.unit_f32()) * 3_000.0 - 500.0;
                 let other = f64::from(rng.unit_f32()) * 2_000.0 - 500.0;
-                let input = match rng.below(16) {
+                let button = [Button::Left, Button::Middle, Button::Right];
+                let input = match rng.below(17) {
                     0..4 => Input::Hold(holds[rng.below(7) as usize], on),
                     4 => Input::ToggleOverlay,
                     5 => Input::NextBorders,
-                    6 => Input::Jump(rng.below(20) as usize),
+                    6 => Input::Go(rng.below(20) as usize),
                     7 => Input::MouseMoved {
                         right: far,
                         down: other,
                     },
                     8 => Input::PointerAt([far, other]),
                     9 => Input::PointerGone,
-                    10 => Input::LeftButton(on),
-                    11 => Input::RightButton(on),
+                    10 | 11 => Input::Button(button[rng.below(3) as usize], on),
                     12 => Input::Wheel(if on { 3.0 } else { -2.0 }),
-                    13 => Input::Blast,
+                    13 => Input::ToggleFlight,
                     14 => Input::ToggleOutlines,
+                    15 => Input::Release,
                     _ => Input::FocusLost,
                 };
                 game.client.input(input);
@@ -557,21 +862,35 @@ fn no_input_ever_leads_to_a_refused_frame() {
 }
 
 #[test]
-fn a_blast_leaves_a_hole_that_is_still_there_after_a_long_flight() {
+fn a_hole_is_still_there_after_a_long_flight() {
     let mut game = Tester::with_view(4, 2);
+    game.land();
     game.arrive();
     let untouched = game.meshes();
-    // Down, a bit forward.
-    game.client.view.flyer.pitch = -1.2;
+    game.capture();
+    game.client.view.look.pitch = DOWN;
+    game.client.view.size = Size::Hole;
     game.client.input(Input::ToggleOutlines);
-    game.client.input(Input::Blast);
     let stats = |client: &Client| client.game().surfaces().stats();
-    game.play_until("the hole is there", |client| stats(client).rounds == 1);
-    assert!(!game.frame().lines.is_empty(), "nothing is outlined");
+    let before = stats(&game.client).rounds;
+    game.click(Button::Left);
+    game.play_until("the hole is there", |client| stats(client).rounds > before);
+    // More than the twelve lines around the target.
+    assert!(game.frame().lines.len() > 12, "nothing is outlined");
     // Only for a moment.
     (0..40).for_each(|_| _ = game.frame());
-    assert!(game.frame().lines.is_empty(), "it stays outlined");
-    game.arrive();
+    assert!(game.frame().lines.len() <= 12, "it stays outlined");
+    let settle = |game: &mut Tester| {
+        // Into the hole.
+        game.client.input(Input::Go(0));
+        game.play_until("they fall", |client| {
+            client.game().player().unwrap().body().velocity.y < -5.0
+        });
+        game.land();
+        game.arrive();
+    };
+    settle(&mut game);
+    let bottom = game.feet();
     let blasted = game.meshes();
     let changed = blasted
         .iter()
@@ -582,34 +901,32 @@ fn a_blast_leaves_a_hole_that_is_still_there_after_a_long_flight() {
     assert!(time.starts_with("visible after "), "{time}");
 
     // Fast and far, so that nothing of it stays loaded, and back.
-    let home = game.client.view.flyer;
-    game.client.view.flyer.speed = 400.0;
-    for key in [Hold::Right, Hold::Left] {
-        game.client.input(Input::Hold(key, true));
-        let mut longest = 0;
-        for _ in 0..120 {
-            game.frame();
-            std::thread::sleep(Duration::from_millis(5));
-            longest = longest.max(stats(&game.client).chunks);
+    game.client.fly(Some(400.0));
+    game.play_until("they fly", |client| {
+        let player = client.game().player();
+        player.unwrap().abilities().flying.is_some()
+    });
+    for (key, far) in [(Hold::Right, true), (Hold::Left, false)] {
+        game.hold(key, true);
+        let mut most = 0;
+        let start = game.feet();
+        while (game.feet() - start).length() < 500.0 {
+            game.live();
+            most = most.max(stats(&game.client).chunks);
         }
         // The server may have sent the new ones before it takes the old ones away.
-        assert!(longest < 3 * 9 * 9 * 5, "{longest} chunks are loaded");
-        game.client.input(Input::Hold(key, false));
+        assert!(most < 3 * 9 * 9 * 5, "{most} chunks are loaded");
+        game.hold(key, false);
+        game.live_for(0.5);
         game.arrive();
-        let far = key == Hold::Right;
-        assert_eq!(
-            game.client
-                .game()
-                .grid()
-                .chunk(home_chunk(&home, changed[0]))
-                .is_none(),
-            far
-        );
+        let there = game.client.game().grid().chunk(here(changed[0]));
+        assert_eq!(there.is_none(), far);
     }
-    game.client.view.flyer = home;
-    game.arrive();
+    game.client.fly(None);
+    settle(&mut game);
+    assert_eq!(game.feet(), bottom);
     let now = game.meshes();
-    let center = home.voxel.pos.chunk();
+    let center = center(&game.client);
     for (at, old) in &blasted {
         let new = now.get(at).expect("everything is still there");
         // Further away, the detail also depends on where the camera comes from.
@@ -617,22 +934,12 @@ fn a_blast_leaves_a_hole_that_is_still_there_after_a_long_flight() {
             assert!(old == new, "{at} looks different now");
         }
     }
-    assert!(
-        changed
-            .iter()
-            .any(|at| at.distance_squared(center) <= 2 * 2)
-    );
+    let near = |at: &ChunkPos| at.distance_squared(center) <= 2 * 2;
+    assert!(changed.iter().any(near));
     // Nothing is left of what was far away.
     assert_eq!(game.renderer.meshes(), now.len());
     let bytes: usize = now.values().map(|mesh| mesh.bytes()).sum();
     assert_eq!(stats(&game.client).bytes, bytes);
-}
-
-fn home_chunk(home: &client::camera::Flyer, pos: ChunkPos) -> hs_core::pos::InSpace<ChunkPos> {
-    hs_core::pos::InSpace {
-        space: home.voxel.space,
-        pos,
-    }
 }
 
 #[test]
@@ -652,19 +959,20 @@ fn the_world_goes_on_while_the_window_is_minimized() {
 }
 
 #[test]
-fn a_blast_into_nothing_is_no_problem() {
+fn digging_where_nothing_is_changes_nothing() {
     let mut game = Tester::new();
+    game.capture();
     // Nothing is loaded yet, and later, there is only sky.
-    game.client.input(Input::Blast);
-    game.frame();
-    game.client.view.flyer.pitch = 1.5;
-    game.arrive();
-    game.client.input(Input::Blast);
-    for _ in 0..30 {
-        game.frame();
-        std::thread::sleep(Duration::from_millis(2));
+    for button in [Button::Left, Button::Right, Button::Middle] {
+        game.client.input(Input::Button(button, true));
     }
+    game.frame();
+    game.client.view.look.pitch = -DOWN;
+    game.land();
+    game.arrive();
+    game.live_for(0.5);
     assert_eq!(game.client.view.surfaces.rounds, 0);
     assert_eq!(game.client.view.end, None);
     assert_eq!(game.fact("Game over"), None);
+    assert_eq!(game.fact("Refused"), None);
 }

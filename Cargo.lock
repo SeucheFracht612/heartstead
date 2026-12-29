@@ -308,6 +308,7 @@ dependencies = [
  "hs_render_headless",
  "hs_render_vk",
  "hs_server",
+ "hs_sim",
  "hs_world",
  "proptest",
  "tracing",

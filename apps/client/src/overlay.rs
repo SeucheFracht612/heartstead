@@ -1,26 +1,51 @@
-//! The contents of the debug overlay.
+//! The contents of the debug overlay, and the cross in the middle of the picture.
 
 use std::time::Duration;
 
 use egui::{Color32, Grid, RichText, Sense, Stroke, Window, vec2};
+use glam::DVec3;
 use hs_client::surfaces;
+use hs_core::pos::InSpace;
 use hs_render_vk::Stats;
+use hs_sim::movement::STEP;
+use hs_world::material::MaterialId;
 
 use crate::{
-    camera::Flyer,
+    camera::{self, Look},
+    game::Corrections,
     scene::{Borders, SITES},
+    terrain::MATERIALS,
     times::{KEPT, Times},
+    tools::Size,
 };
 
 /// What the overlay shows and changes.
 pub struct View {
-    pub flyer: Flyer,
+    /// Where the picture is seen from.
+    pub eyes: InSpace<DVec3>,
+    pub look: Look,
+    /// Where the player stands. `None` until the server has said so.
+    pub feet: Option<DVec3>,
+    /// How fast the player moves, in metres per second.
+    pub moving: f64,
+    /// How fast the player wants to fly, if they do.
+    pub flying: Option<f64>,
+    /// How fast they will fly the next time.
+    pub flying_speed: f64,
+    /// What the tools change at once, and what the right one places.
+    pub size: Size,
+    pub material: MaterialId,
+    /// Steps that the server has not confirmed yet.
+    pub behind: usize,
+    pub corrections: Corrections,
+    /// Why the server has refused something just now.
+    pub refusal: Option<String>,
     /// Whether the overlay is visible.
     pub overlay: bool,
     pub borders: Borders,
     pub vsync: bool,
     /// A place in `SITES` to go to next.
-    pub jump: Option<usize>,
+    pub go: Option<usize>,
     pub frame_times: Times,
     pub work_times: Times,
     pub stats: Option<Stats>,
@@ -36,17 +61,19 @@ pub struct View {
 impl View {
     /// Everything that is shown as text, as name and value.
     pub fn facts(&self) -> Vec<(&'static str, String)> {
-        let flyer = &self.flyer;
-        let voxel = flyer.voxel.pos;
+        let place = self.feet.unwrap_or(self.eyes.pos);
+        let camera::Voxel { voxel, inside } = camera::Voxel::of(place);
         let chunk = voxel.chunk();
         let region = chunk.region();
         // Cut off instead of rounded, so that it never seems to be in the next voxel.
-        let [x, y, z] = (flyer.offset.to_array()).map(|n| (n * 1000.0).floor() / 1000.0);
-        let yaw = flyer.yaw.to_degrees().round();
-        let pitch = flyer.pitch.to_degrees().round();
+        let [x, y, z] = (inside.to_array()).map(|n| (n * 1000.0).floor() / 1000.0);
+        let yaw = self.look.yaw.to_degrees().round();
+        let pitch = self.look.pitch.to_degrees().round();
         let up = if pitch < 0.0 { "down" } else { "up" };
-        let speed = flyer.speed;
-        let digits = usize::from(speed < 10.0) * 2;
+        let speed = |speed: f64| {
+            let digits = usize::from(speed < 10.0) * 2;
+            format!("{speed:.digits$} m/s")
+        };
         let frame = self.frame_times.average().as_secs_f64();
         let rate = if frame > 0.0 { 1.0 / frame } else { 0.0 };
         let times = |times: &Times| {
@@ -63,14 +90,25 @@ impl View {
                     list(voxel.x(), voxel.y(), voxel.z())
                 ),
             ),
-            ("Space", flyer.voxel.space.0.to_string()),
+            ("Space", self.eyes.space.0.to_string()),
             ("Chunk", list(chunk.x(), chunk.y(), chunk.z())),
             ("Region", list(region.x(), region.y(), region.z())),
             (
                 "Direction",
                 format!("{yaw}° right of -z, {}° {up}", pitch.abs()),
             ),
-            ("Speed", format!("{speed:.digits$} m/s")),
+            (
+                "Speed",
+                match self.flying {
+                    Some(wanted) => {
+                        format!("{}, flies with {}", speed(self.moving), speed(wanted))
+                    }
+                    None => speed(self.moving),
+                },
+            ),
+            ("Tools", self.tools()),
+            ("Server", self.server()),
+            ("Corrected", self.corrected()),
             (
                 "Frame",
                 format!("{} ({rate:.0} fps)", times(&self.frame_times)),
@@ -93,6 +131,9 @@ impl View {
             let time = ms(surfaces.last_round);
             facts.push(("Last change", format!("visible after {time}")));
         }
+        if let Some(refusal) = &self.refusal {
+            facts.push(("Refused", refusal.clone()));
+        }
         if let Some(end) = &self.end {
             facts.push(("Game over", end.clone()));
         }
@@ -110,10 +151,51 @@ impl View {
         }
         facts
     }
+
+    fn tools(&self) -> String {
+        let (material, _) = MATERIALS[usize::from(self.material.0)];
+        match self.size {
+            Size::Cube(1) => format!("single microvoxels, {material}"),
+            Size::Cube(edge) => format!("cubes of {edge} microvoxels, {material}"),
+            Size::Voxel => format!("whole voxels, {material}"),
+            Size::Hole => "rough holes".to_owned(),
+        }
+    }
+
+    fn server(&self) -> String {
+        let steps = self.behind;
+        let time = steps as f64 * STEP * 1000.0;
+        format!("{time:.0} ms behind ({steps} steps)")
+    }
+
+    fn corrected(&self) -> String {
+        let Corrections { count, last } = self.corrections;
+        match last {
+            Some(distance) => format!("{count} times, the last by {distance:.2} m"),
+            None => format!("{count} times"),
+        }
+    }
 }
 
 fn ms(time: Duration) -> String {
     format!("{:.2} ms", time.as_secs_f64() * 1000.0)
+}
+
+/// Marks what the player points at.
+pub fn cross(ui: &mut egui::Ui) {
+    const LENGTH: f32 = 7.0;
+    let painter = ui.ctx().debug_painter();
+    let middle = ui.ctx().content_rect().center();
+    // Dark edges, so that it can be seen in front of everything.
+    for (width, more, color) in [
+        (4.0, 1.0, Color32::from_black_alpha(140)),
+        (2.0, 0.0, Color32::from_white_alpha(230)),
+    ] {
+        let reach = LENGTH + more;
+        let stroke = Stroke::new(width, color);
+        painter.hline(middle.x - reach..=middle.x + reach, middle.y, stroke);
+        painter.vline(middle.x, middle.y - reach..=middle.y + reach, stroke);
+    }
 }
 
 pub fn show(ui: &mut egui::Ui, view: &mut View) {
@@ -122,7 +204,9 @@ pub fn show(ui: &mut egui::Ui, view: &mut View) {
         .resizable(false)
         .collapsible(false)
         .show(ui.ctx(), |ui| {
-            Grid::new("facts").num_columns(2).show(ui, |ui| {
+            // Close together, so that everything fits into a small window.
+            let facts = Grid::new("facts").num_columns(2).min_row_height(0.0);
+            facts.spacing([10.0, 2.0]).show(ui, |ui| {
                 for (name, value) in view.facts() {
                     ui.label(name);
                     ui.label(RichText::new(value).monospace());
@@ -146,19 +230,21 @@ pub fn show(ui: &mut egui::Ui, view: &mut View) {
             ui.horizontal_wrapped(|ui| {
                 for (site, (name, _)) in SITES.iter().enumerate() {
                     if ui.button(*name).clicked() {
-                        view.jump = Some(site);
+                        view.go = Some(site);
                     }
                 }
             });
             ui.separator();
             ui.label(
-                "Hold the right mouse button to look around.\n\
-                 W A S D, Space, and Shift to fly, Ctrl to fly faster.\n\
-                 The mouse wheel changes the speed.\n\
-                 E blasts a hole where you look.\n\
+                "Click beside this window to play, Escape to get the mouse back.\n\
+                 W A S D to walk, Ctrl to sprint, Shift to crouch, Space to jump.\n\
+                 Jump against a wall and press Space again to climb it.\n\
+                 Left digs, right places, the middle button picks a material.\n\
+                 The mouse wheel changes the size, or the speed while flying.\n\
+                 F starts and stops flying: Space goes up, Shift goes down.\n\
                  F3 hides this window, F4 changes the borders, F5 switches vsync.\n\
                  F6 outlines chunks that have just changed.\n\
-                 1 to 8 jump to another place.",
+                 1 to 8 go to another place.",
             );
         });
 }

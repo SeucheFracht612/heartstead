@@ -10,9 +10,10 @@ use std::{
 };
 
 use client::{
-    Client, Hold, Input,
+    Button, Client, Hold, Input,
     game::{self, Game},
     terrain,
+    tools::Size,
 };
 use glam::Vec3;
 use hs_core::{
@@ -144,13 +145,15 @@ fn make_meshes() {
     }
 }
 
-/// Plays like a real player: loads everything in view, looks around, flies, and blasts a hole.
+/// Plays like a real player: loads everything in view, looks around, flies, and digs.
 fn play() -> Result<bool, Box<dyn std::error::Error>> {
     let mut renderer = Offscreen::new(SIZE, &Settings::default())?;
     let settings = game::Settings::default();
     let start = Instant::now();
     let mut client = Client::new(Game::start(settings)?);
     client.input(Input::ToggleOverlay);
+    // So that they stay in the air until the ground is there.
+    client.fly(Some(1.0));
     let mut fine = true;
 
     let mut frames = Frames::default();
@@ -181,15 +184,15 @@ fn play() -> Result<bool, Box<dyn std::error::Error>> {
 
     let mut frames = Frames::default();
     for i in 0..FRAMES {
-        client.view.flyer.yaw = i as f32 / FRAMES as f32 * std::f32::consts::TAU;
+        client.view.look.yaw = i as f32 / FRAMES as f32 * std::f32::consts::TAU;
         frames.draw(&mut client, &mut renderer)?;
     }
     fine &= frames.print("full view, looking around");
 
     for speed in [50.0, 200.0] {
         // In real time, because the server is, too.
-        client.view.flyer.yaw = 0.0;
-        client.view.flyer.speed = speed;
+        client.view.look.yaw = 0.0;
+        client.fly(Some(speed));
         client.input(Input::Hold(Hold::Forward, true));
         let (mut frames, mut most) = (Frames::default(), 0);
         let start = Instant::now();
@@ -209,37 +212,59 @@ fn play() -> Result<bool, Box<dyn std::error::Error>> {
         );
     }
 
-    // Down to the ground, where there is something to hit.
-    client.view.flyer.pitch = -1.0;
-    let (mut frames, mut times, mut rounds) = (Frames::default(), vec![], vec![]);
-    for _ in 0..40 {
-        let before = client.game().surfaces().stats().rounds;
-        let start = Instant::now();
-        client.input(Input::Blast);
-        while client.game().surfaces().stats().rounds == before {
-            if start.elapsed() > Duration::from_secs(2) {
-                return Err("the hole never appears".into());
+    // Down to the ground, where there is something to hit. The first click captures the mouse.
+    client.fly(None);
+    client.input(Input::Go(0));
+    client.view.look.pitch = -1.0;
+    client.input(Input::Button(Button::Left, true));
+    client.input(Input::Button(Button::Left, false));
+    let mut frames = Frames::default();
+    // The server decides about the rough hole. Everything else is visible before it knows.
+    for (name, size) in [("voxel", Size::Voxel), ("rough hole", Size::Hole)] {
+        client.view.size = size;
+        let (mut times, mut rounds) = (vec![], vec![]);
+        for _ in 0..40 {
+            let stands = |client: &Client| {
+                let player = client.game().player();
+                player.is_some_and(|player| player.body().on_ground)
+            };
+            let start = Instant::now();
+            while !(complete(&client) && stands(&client)) {
+                if start.elapsed() > Duration::from_secs(10) {
+                    return Err("the player never lands".into());
+                }
+                frames.draw(&mut client, &mut renderer)?;
             }
-            frames.draw(&mut client, &mut renderer)?;
+            // Not always at the same moment of a tick.
+            for _ in 0..times.len() % 7 {
+                frames.draw(&mut client, &mut renderer)?;
+            }
+            let before = client.game().surfaces().stats().rounds;
+            let start = Instant::now();
+            client.input(Input::Button(Button::Left, true));
+            client.input(Input::Button(Button::Left, false));
+            while client.game().surfaces().stats().rounds == before {
+                if start.elapsed() > Duration::from_secs(2) {
+                    return Err("the hole never appears".into());
+                }
+                frames.draw(&mut client, &mut renderer)?;
+            }
+            times.push(start.elapsed());
+            rounds.push(client.game().surfaces().stats().last_round);
+            client.view.look.yaw += 0.3;
         }
-        times.push(start.elapsed());
-        rounds.push(client.game().surfaces().stats().last_round);
-        // Not always at the same moment of a tick, and somewhere else.
-        client.view.flyer.yaw += 0.3;
-        for _ in 0..times.len() % 7 {
-            frames.draw(&mut client, &mut renderer)?;
-        }
+        times.sort();
+        rounds.sort();
+        println!(
+            "a dug {name:<10} is visible after {:4.1} ms (longest {:4.1}), \
+             {:4.1} ms (longest {:4.1}) of that for its surface",
+            ms(times[times.len() / 2]),
+            ms(times[times.len() - 1]),
+            ms(rounds[rounds.len() / 2]),
+            ms(rounds[rounds.len() - 1]),
+        );
     }
-    times.sort();
-    rounds.sort();
-    println!(
-        "a hole is visible after {:.1} ms (longest {:.1}), {:.1} ms (longest {:.1}) of that here",
-        ms(times[times.len() / 2]),
-        ms(times[times.len() - 1]),
-        ms(rounds[rounds.len() / 2]),
-        ms(rounds[rounds.len() - 1]),
-    );
-    fine &= frames.print("while holes appear");
+    fine &= frames.print("while digging");
     println!(
         "{} mistakes found by Vulkan",
         renderer.problems().list().len()
@@ -365,6 +390,7 @@ fn small_client() -> std::io::Result<Client> {
         threads: 1,
         radius: 1,
         height: 1,
+        ..game::Settings::default()
     };
     Ok(Client::new(Game::start(settings)?))
 }

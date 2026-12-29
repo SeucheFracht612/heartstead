@@ -1,6 +1,5 @@
 //! The client without its window, so that all of it can run in tests.
 
-mod blast;
 pub mod camera;
 mod client;
 pub mod game;
@@ -8,9 +7,11 @@ pub mod keys;
 pub mod options;
 pub mod overlay;
 pub mod report;
+pub mod sandbox;
 pub mod scene;
 pub mod terrain;
 pub mod times;
+pub mod tools;
 mod ui;
 
-pub use client::{Client, Hold, Input};
+pub use client::{Button, Client, Hold, Input};

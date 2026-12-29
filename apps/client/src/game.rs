@@ -1,29 +1,42 @@
 //! A game for one player: a server in its own thread, and a client that is connected to it.
 
-use std::{io, thread};
+use std::{
+    io, thread,
+    time::{Duration, Instant},
+};
 
+use glam::DVec3;
 use hs_client::{
-    Client, Disconnected,
+    Applied, Client, Disconnected,
+    smooth::Smooth,
     surfaces::{self, Surfaces},
 };
 use hs_core::{
-    id::{Name, PlayerId},
+    id::PlayerId,
     jobs::JobPool,
     pos::{InSpace, VoxelPos},
 };
 use hs_net::{
     clock::Clock,
     memory::{Link, pair},
-    message::View,
 };
 use hs_render::{RenderError, Renderer};
 use hs_server::{Server, ServerThread, World};
+use hs_sim::movement::{Input, Mover, STEP};
 use hs_world::grid::Grid;
 
-use crate::{blast, camera::Flyer, terrain};
+use crate::{
+    sandbox::{self, Request},
+    terrain,
+};
 
 /// Jobs that can wait at once, from the server and the client together.
 const MAX_WAITING: usize = 4_096;
+/// Steps that one picture can make up for, for example after the window stood still. As many as
+/// the server lets a player catch up with.
+const MAX_STEPS: f64 = 30.0;
+/// How long the player can read why something was refused.
+const REFUSAL_TIME: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, Copy)]
 pub struct Settings {
@@ -33,6 +46,8 @@ pub struct Settings {
     pub radius: u8,
     /// The same, up and down.
     pub height: u8,
+    /// What the connection to the server is like.
+    pub link: Link,
 }
 
 impl Default for Settings {
@@ -43,6 +58,7 @@ impl Default for Settings {
             threads: threads.saturating_sub(2).max(1),
             radius: 12,
             height: 8,
+            link: Link::default(),
         }
     }
 }
@@ -51,67 +67,59 @@ pub struct Game {
     settings: Settings,
     client: Client,
     surfaces: Surfaces,
-    /// What the server knows about where the player looks.
-    view: Option<View>,
+    /// `None` until the server has said where the player is.
+    smooth: Option<Smooth>,
+    /// Steps that are due, but not made yet. The last one usually only in part.
+    due: f64,
+    corrections: Corrections,
+    /// Why the server refused something, and when.
+    refusal: Option<(String, Instant)>,
     end: Option<Disconnected>,
-    blast: Name,
     // Ends when it is dropped, as does the work in the background.
     _server: ServerThread,
     _pool: JobPool,
 }
 
+/// How often the server has moved the player to another place than expected.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Corrections {
+    pub count: u64,
+    /// How far it was the last time, in metres. `None` if it was to another space.
+    pub last: Option<f64>,
+}
+
 impl Game {
     pub fn start(settings: Settings) -> io::Result<Self> {
         let pool = JobPool::new(settings.threads, MAX_WAITING)?;
-        let mut server = Server::new(World::default(), hs_server::Settings::default());
-        let blast: Name = blast::COMMAND.parse().expect("this is a name");
-        server.register(blast.clone(), blast::handle);
+        let world = World::default();
+        let mut server = Server::new(world, hs_server::Settings::default(), |_| sandbox::spawn());
+        sandbox::register(&mut server);
         server.load_with(&pool, terrain::generate);
         let server = ServerThread::start(server);
-        let (ours, theirs) = pair(&Clock::real(), Link::default());
+        let (ours, theirs) = pair(&Clock::real(), settings.link);
         server.connect(Box::new(theirs));
         let mut client = Client::connect(Box::new(ours), PlayerId(1));
         client.unpack_with(&pool);
+        client.look(settings.radius, settings.height);
         Ok(Self {
             settings,
             client,
             surfaces: Surfaces::new(&pool, surfaces::Settings::default()),
-            view: None,
+            smooth: None,
+            due: 0.0,
+            corrections: Corrections::default(),
+            refusal: None,
             end: None,
-            blast,
             _server: server,
             _pool: pool,
         })
     }
 
-    /// Takes in what the server has sent, and gets everything ready for the next picture.
-    pub fn update(
-        &mut self,
-        camera: InSpace<VoxelPos>,
-        renderer: &mut dyn Renderer,
-    ) -> Result<(), RenderError> {
-        let view = View {
-            center: InSpace {
-                space: camera.space,
-                pos: camera.pos.chunk(),
-            },
-            radius: self.settings.radius,
-            height: self.settings.height,
-        };
-        if self.view != Some(view) {
-            self.client.look(view);
-            self.view = Some(view);
-        }
+    /// Takes in what the server has sent.
+    pub fn listen(&mut self) {
         while self.end.is_none() {
             match self.client.poll() {
-                Ok(Some(applied)) => {
-                    for answer in &applied.answers {
-                        if let Err(refusal) = &answer.result {
-                            tracing::warn!("the server refused a command: {refusal}");
-                        }
-                    }
-                    self.surfaces.note(&applied);
-                }
+                Ok(Some(applied)) => self.take_in(&applied),
                 Ok(None) => break,
                 Err(end) => {
                     tracing::error!("the game has ended: {end}");
@@ -119,18 +127,83 @@ impl Game {
                 }
             }
         }
-        self.surfaces.update(self.client.grid(), camera, renderer)
     }
 
-    /// Asks the server for a hole where the camera looks.
-    pub fn blast(&mut self, camera: &Flyer) {
-        let Some((at, micro)) = blast::aim(self.client.grid(), camera) else {
+    fn take_in(&mut self, applied: &Applied) {
+        for answer in &applied.answers {
+            if let Err(refusal) = &answer.result {
+                tracing::warn!("the server refused a command: {refusal}");
+                self.refusal = Some((refusal.to_string(), Instant::now()));
+            }
+        }
+        self.surfaces.note(applied);
+        let Some(player) = self.client.player() else {
             return;
         };
-        let command = self.client.command(&self.blast, blast::request(at, micro));
-        if let Err(error) = command {
-            tracing::warn!("nothing happens: {error}");
+        if let Some(before) = applied.corrected {
+            let near = before.space == player.space();
+            self.corrections = Corrections {
+                count: self.corrections.count + 1,
+                last: near.then(|| before.pos.distance(player.body().at)),
+            };
         }
+        match &mut self.smooth {
+            Some(smooth) => smooth.corrected(player),
+            None => self.smooth = Some(Smooth::new(player)),
+        }
+    }
+
+    /// Lets some seconds pass, in which the player moves like this. Returns how many steps that
+    /// were.
+    pub fn advance(&mut self, seconds: f64, input: Input) -> usize {
+        let Some(smooth) = &mut self.smooth else {
+            return 0;
+        };
+        self.due = (self.due + seconds / STEP).min(MAX_STEPS);
+        let mut steps = 0;
+        while self.due >= 1.0 {
+            if !self.client.step(input) {
+                // The server is too far behind. The player waits after their last step.
+                self.due = 1.0;
+                break;
+            }
+            self.due -= 1.0;
+            steps += 1;
+            smooth.stepped(self.client.player().expect("they have just made a step"));
+        }
+        smooth.advance(seconds);
+        steps
+    }
+
+    /// Asks the server for something, and shows at once what will probably happen. Returns whether
+    /// it was sent.
+    pub fn ask(&mut self, request: &Request) -> bool {
+        let Some(player) = self.client.player() else {
+            return false;
+        };
+        let Some(guess) = request.guess(self.client.grid(), player) else {
+            return false;
+        };
+        let (name, target, content) = (request.name(), request.target(), request.content());
+        match self.client.command(&name, target, content, &guess) {
+            Ok(sent) => {
+                self.surfaces.note_changes(&sent.changes);
+                true
+            }
+            Err(error) => {
+                tracing::warn!("nothing happens: {error}");
+                false
+            }
+        }
+    }
+
+    /// Gets all surfaces ready for a picture from this place.
+    pub fn show(
+        &mut self,
+        camera: InSpace<VoxelPos>,
+        renderer: &mut dyn Renderer,
+    ) -> Result<(), RenderError> {
+        self.surfaces.update(self.client.grid(), camera, renderer)
     }
 
     pub fn settings(&self) -> &Settings {
@@ -146,10 +219,37 @@ impl Game {
         &self.surfaces
     }
 
+    /// `None` until the server has said where they are.
+    pub fn player(&self) -> Option<&Mover> {
+        self.client.player()
+    }
+
+    /// Where the picture is seen from.
+    pub fn eyes(&self) -> Option<InSpace<DVec3>> {
+        let smooth = self.smooth.as_ref()?;
+        Some(smooth.eyes(self.due.min(1.0)))
+    }
+
+    /// How many steps the server has not confirmed yet.
+    pub fn unconfirmed(&self) -> usize {
+        self.client.unconfirmed()
+    }
+
+    pub fn corrections(&self) -> Corrections {
+        self.corrections
+    }
+
+    /// Why the server has refused something just now.
+    pub fn refusal(&self) -> Option<&str> {
+        let (reason, when) = self.refusal.as_ref()?;
+        (when.elapsed() < REFUSAL_TIME).then_some(reason)
+    }
+
     /// Lets the server end, as if something had gone wrong.
     #[cfg(test)]
     pub fn stop_server(&mut self) {
-        let other = Server::new(World::default(), hs_server::Settings::default());
+        let settings = hs_server::Settings::default();
+        let other = Server::new(World::default(), settings, |_| sandbox::spawn());
         self._server = ServerThread::start(other);
     }
 

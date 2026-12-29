@@ -1,9 +1,10 @@
 //! The client's side of the game.
 //!
 //! This is a copy of the world that follows the server, the own player, who does not wait for the
-//! server, and the surfaces that show it all.
+//! server, and the surfaces and eyes for the picture.
 
 mod predict;
+pub mod smooth;
 pub mod surfaces;
 mod unpack;
 

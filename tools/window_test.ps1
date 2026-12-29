@@ -1,5 +1,6 @@
 # Starts the client and treats its window the way people do: resizes, drags, minimizes, and closes
-# it, and flies around a bit. Takes about a minute and needs a screen, so it is not part of `cargo xtask check`.
+# it, and walks, flies, and digs a bit. Takes about a minute and needs a screen, so it is not part of
+# `cargo xtask check`. Meanwhile, the window may take the mouse for a few seconds.
 #
 #   pwsh tools/window_test.ps1                     with Vulkan's validation layers
 #   pwsh tools/window_test.ps1 -OtherLayers        also with the overlays of other programs
@@ -16,6 +17,7 @@ Add-Type -Namespace WindowTest -Name Win -MemberDefinition @'
 [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr window, int how);
 '@
 $WM_CLOSE, $WM_CANCELMODE, $WM_KEYDOWN, $WM_KEYUP, $WM_SYSCOMMAND = 0x10, 0x1F, 0x100, 0x101, 0x112
+$WM_LBUTTONDOWN, $WM_LBUTTONUP, $WM_MOUSEWHEEL = 0x201, 0x202, 0x20A
 $SC_MOVE = 0xF010
 $MINIMIZE, $RESTORE = 7, 4                  # Both without taking the keyboard away.
 $SIZE_ONLY, $NOT_WAITING = 0x16, 0x4000     # Keep position, order, and keyboard.
@@ -75,8 +77,9 @@ function Resize-Often([int]$times) {
 }
 
 # Each key has a number, and a place on the keyboard.
-$F5, $CTRL = (0x74, 0x3F), (0x11, 0x1D)
-$W, $S, $E = (0x57, 0x11), (0x53, 0x1F), (0x45, 0x12)
+$F5, $CTRL, $SHIFT = (0x74, 0x3F), (0x11, 0x1D), (0x10, 0x2A)
+$W, $F, $1 = (0x57, 0x11), (0x46, 0x21), (0x31, 0x02)
+$SPACE, $ESCAPE = (0x20, 0x39), (0x1B, 0x01)
 
 function Send-Key($key, [bool]$down) {
     $number, $place = $key
@@ -90,14 +93,35 @@ function Press-Key($key, [double]$seconds = 0) {
     Send-Key $key $false
 }
 
-# At 50 metres per second, and back.
+# In a corner where the overlay never is.
+function Click-Window {
+    $place = (680 -shl 16) -bor 1200
+    $null = [WindowTest.Win]::PostMessage($window, $WM_LBUTTONDOWN, 1, $place)
+    Start-Sleep -Milliseconds 50
+    $null = [WindowTest.Win]::PostMessage($window, $WM_LBUTTONUP, 0, $place)
+    Start-Sleep -Milliseconds 100
+}
+
+# From the first place, at 50 metres per second, with a visit below the ground, and back.
 function Fly-Around {
+    # The first click takes the mouse, and one step of the wheel makes the holes large.
+    Click-Window
+    $null = [WindowTest.Win]::PostMessage($window, $WM_MOUSEWHEEL, (120 -shl 16), 0)
+    Send-Key $W $true
+    Press-Key $SPACE 0.5
+    Press-Key $F
     Send-Key $CTRL $true
-    Press-Key $W 3
-    # The blasts hit whatever is ahead.
-    1..5 | ForEach-Object { Press-Key $E; Start-Sleep -Milliseconds 100 }
-    Press-Key $S 3
+    Start-Sleep 3
+    Press-Key $SHIFT 1
+    # Down there, something is always in front of them.
+    1..5 | ForEach-Object { Click-Window }
+    Press-Key $SPACE 1
     Send-Key $CTRL $false
+    Send-Key $W $false
+    Press-Key $1
+    Press-Key $F
+    Press-Key $ESCAPE
+    Start-Sleep 2
     Wait-ForWorld
 }
 
@@ -143,6 +167,8 @@ try {
         $null = [WindowTest.Win]::PostMessage($window, $WM_SYSCOMMAND, $SC_MOVE, 0)
         Start-Sleep 5
         $null = [WindowTest.Win]::PostMessage($window, $WM_CANCELMODE, 0, 0)
+        # Minimized before the drag has ended, a window comes back as small as its icon.
+        Start-Sleep -Milliseconds 500
     }
     Assert-That ($dragged.Frames -gt $calm.Frames * 0.8) 'It is slow while the window is dragged.'
 

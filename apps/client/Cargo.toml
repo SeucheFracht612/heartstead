@@ -18,6 +18,7 @@ hs_net.workspace = true
 hs_render.workspace = true
 hs_render_vk.workspace = true
 hs_server.workspace = true
+hs_sim.workspace = true
 hs_world.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

@@ -1,5 +1,7 @@
 //! What can be set when starting the client.
 
+use std::time::Duration;
+
 pub const HELP: &str = "\
 Usage: heartstead [options]
 
@@ -7,14 +9,20 @@ Usage: heartstead [options]
   --no-vsync      Draw as many frames as possible
   --report        Print measurements once per second
   --validation    Let Vulkan look for mistakes in the renderer (needs the Vulkan SDK)
+  --delay MS      Let messages to and from the server take this many milliseconds longer
+  --loss PERCENT  Lose this many of them on the way, from 0 to 90
   --help          Show this text";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Options {
     pub gpu: Option<String>,
     pub vsync: bool,
     pub report: bool,
     pub validation: bool,
+    /// In each direction.
+    pub delay: Duration,
+    /// From 0 to 0.9.
+    pub loss: f32,
     pub help: bool,
 }
 
@@ -26,6 +34,8 @@ impl Options {
             vsync: true,
             report: false,
             validation: false,
+            delay: Duration::ZERO,
+            loss: 0.0,
             help: false,
         };
         let mut words = words.into_iter();
@@ -38,12 +48,26 @@ impl Options {
                 "--no-vsync" => options.vsync = false,
                 "--report" => options.report = true,
                 "--validation" => options.validation = true,
+                "--delay" => {
+                    let ms = number(words.next(), 10_000);
+                    let ms = ms.ok_or("--delay needs a number from 0 to 10000.")?;
+                    options.delay = Duration::from_millis(ms.into());
+                }
+                "--loss" => {
+                    let percent = number(words.next(), 90);
+                    let percent = percent.ok_or("--loss needs a number from 0 to 90.")?;
+                    options.loss = percent as f32 / 100.0;
+                }
                 "--help" => options.help = true,
                 _ => return Err(format!("There is no option \"{word}\".\n\n{HELP}")),
             }
         }
         Ok(options)
     }
+}
+
+fn number(word: Option<String>, most: u32) -> Option<u32> {
+    word?.parse().ok().filter(|n| *n <= most)
 }
 
 #[cfg(test)]
@@ -61,6 +85,8 @@ mod tests {
             vsync: true,
             report: false,
             validation: false,
+            delay: Duration::ZERO,
+            loss: 0.0,
             help: false,
         };
         assert_eq!(read(&[]), Ok(expected));
@@ -73,6 +99,8 @@ mod tests {
             vsync: false,
             report: true,
             validation: true,
+            delay: Duration::from_millis(100),
+            loss: 0.03,
             help: true,
         };
         let words = [
@@ -82,6 +110,10 @@ mod tests {
             "--no-vsync",
             "--help",
             "--validation",
+            "--delay",
+            "100",
+            "--loss",
+            "3",
         ];
         assert_eq!(read(&words), Ok(expected));
         for word in words.iter().filter(|word| word.starts_with("--")) {
@@ -94,5 +126,13 @@ mod tests {
         assert!(read(&["--vsync"]).unwrap_err().contains("--vsync"));
         assert!(read(&["fast"]).unwrap_err().contains("fast"));
         assert!(read(&["--report", "--gpu"]).unwrap_err().contains("--gpu"));
+        for (option, most) in [("--delay", "10000"), ("--loss", "90")] {
+            assert!(read(&[option, most]).is_ok());
+            for wrong in ["-1", "91000", "a", "3.5"] {
+                let message = read(&[option, wrong]).unwrap_err();
+                assert!(message.contains(option) && message.contains(most));
+            }
+            assert!(read(&[option]).is_err());
+        }
     }
 }

@@ -20,18 +20,18 @@ const BOTTOM: i64 = 32;
 
 const GRASS: MaterialId = MaterialId(1);
 const DIRT: MaterialId = MaterialId(2);
-const STONE: MaterialId = MaterialId(3);
+pub const STONE: MaterialId = MaterialId(3);
 const ORE: MaterialId = MaterialId(4);
 const GRAVEL: MaterialId = MaterialId(5);
 
-/// The colour of each material.
-pub const COLORS: [Color; 6] = [
-    Color([0, 0, 0]),
-    Color([106, 150, 74]),
-    Color([128, 98, 68]),
-    Color([128, 128, 132]),
-    Color([200, 130, 50]),
-    Color([160, 150, 135]),
+/// The name and colour of each material.
+pub const MATERIALS: [(&str, Color); 6] = [
+    ("air", Color([0, 0, 0])),
+    ("grass", Color([106, 150, 74])),
+    ("dirt", Color([128, 98, 68])),
+    ("stone", Color([128, 128, 132])),
+    ("ore", Color([200, 130, 50])),
+    ("gravel", Color([160, 150, 135])),
 ];
 
 /// The same chunk every time.
@@ -186,7 +186,7 @@ mod tests {
     use hs_world::{chunk::Solid, grid::DEFAULT_MAX_REFINED};
 
     use super::*;
-    use crate::scene::{SITES, site};
+    use crate::scene::SITES;
 
     fn here(pos: ChunkPos) -> InSpace<ChunkPos> {
         InSpace {
@@ -211,7 +211,7 @@ mod tests {
                     let mut solids = vec![MaterialId::AIR; LocalPos::COUNT];
                     chunk.read_solids(&mut solids);
                     open += solids.iter().filter(|m| **m == MaterialId::AIR).count();
-                    let known = solids.iter().all(|m| usize::from(m.0) < COLORS.len());
+                    let known = solids.iter().all(|m| usize::from(m.0) < MATERIALS.len());
                     assert!(known, "a material has no colour");
                 }
             }
@@ -227,8 +227,8 @@ mod tests {
 
     #[test]
     fn every_site_is_in_the_open_but_close_to_something() {
-        for (index, (name, _)) in SITES.iter().enumerate() {
-            let site = site(index);
+        for (name, [x, y, z]) in SITES {
+            let site = VoxelPos::new(x, y, z).unwrap();
             let solid = |up: i64| {
                 let pos = site.offset(0, up, 0)?;
                 let chunk = generate(here(pos.chunk())).unwrap();

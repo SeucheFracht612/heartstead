@@ -1,9 +1,13 @@
 //! Places to visit, and lines that show the borders of chunks and regions.
 
-use hs_core::pos::{CHUNK_SIZE, ChunkPos, REGION_SIZE, VoxelPos, WORLD_LIMIT};
+use glam::DVec3;
+use hs_core::pos::{CHUNK_SIZE, ChunkPos, InSpace, REGION_SIZE, SpaceId, VoxelPos, WORLD_LIMIT};
 use hs_render::{Color, Line, Point};
+use hs_world::sweep::Aabb;
 
-/// Interesting places: their names, and where the camera starts. There, it is always in the open.
+use crate::camera;
+
+/// Interesting places: their names, and where players appear. There, it is always in the open.
 pub const SITES: [(&str, [i64; 3]); 8] = {
     /// Close enough to see the edge.
     const FAR: i64 = WORLD_LIMIT - 64;
@@ -21,10 +25,13 @@ pub const SITES: [(&str, [i64; 3]); 8] = {
     ]
 };
 
-/// Where a site is.
-pub fn site(index: usize) -> VoxelPos {
-    let [x, y, z] = SITES[index % SITES.len()].1;
-    VoxelPos::new(x, y, z).unwrap_or(VoxelPos::MAX)
+/// Where somebody stands at a site. `None` if there is no such site.
+pub fn site(index: usize) -> Option<InSpace<DVec3>> {
+    let [x, y, z] = SITES.get(index)?.1.map(|n| n as f64);
+    Some(InSpace {
+        space: SpaceId::DEFAULT,
+        pos: DVec3::new(x + 0.5, y, z + 0.5),
+    })
 }
 
 /// Which borders to show.
@@ -70,6 +77,26 @@ pub fn outline(chunk: ChunkPos, strength: f64) -> Vec<Line> {
     let [xs, ys, zs] = [low.x(), low.y(), low.z()].map(|n| [n, n + CHUNK_SIZE]);
     let part = (strength.clamp(0.0, 1.0) * 155.0) as u8;
     lattice([&xs, &ys, &zs], Color([100 + part, 60, 100 + part]))
+}
+
+/// Lines around what a tool would change. They keep a small distance, so that no surface hides
+/// them.
+pub fn frame(part: &Aabb) -> Vec<Line> {
+    const DISTANCE: f64 = 1.0 / 256.0;
+    let (min, max) = (part.min - DISTANCE, part.max + DISTANCE);
+    let corner = |bits: usize| {
+        let [x, y, z] = [0, 1, 2].map(|axis| bits >> axis & 1 == 1);
+        camera::point(DVec3::select(glam::BVec3::new(x, y, z), max, min))
+    };
+    let edges = (0..8).flat_map(|from| [1, 2, 4].map(|axis| (from, from | axis)));
+    edges
+        .filter(|(from, to)| from != to)
+        .map(|(from, to)| Line {
+            from: corner(from),
+            to: corner(to),
+            color: Color([20, 20, 20]),
+        })
+        .collect()
 }
 
 /// All lines along which the given planes meet.
@@ -144,6 +171,33 @@ mod tests {
                 assert!(ends.contains(&(limit * side)), "{kind:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_frame_surrounds_its_part_and_nothing_else() {
+        let part = Aabb {
+            min: DVec3::new(-2.0, 5.25, 7.5),
+            max: DVec3::new(-1.0, 5.5, 8.0),
+        };
+        let lines = frame(&part);
+        assert_eq!(lines.len(), 12);
+        let place = |point: &Point| {
+            let voxel = [point.voxel.x(), point.voxel.y(), point.voxel.z()];
+            DVec3::from(voxel.map(|n| n as f64)) + point.offset.as_dvec3()
+        };
+        let mut lengths = [0; 3];
+        for line in &lines {
+            let ends = [place(&line.from), place(&line.to)];
+            for end in ends {
+                let outside = (part.min - end).max(end - part.max);
+                assert!(outside.min_element() > 0.0 && outside.max_element() < 0.01);
+            }
+            let way = (ends[1] - ends[0]).abs();
+            let along = (0..3).filter(|axis| way[*axis] > 0.1).collect::<Vec<_>>();
+            assert_eq!(along.len(), 1, "it is not an edge");
+            lengths[along[0]] += 1;
+        }
+        assert_eq!(lengths, [4; 3]);
     }
 
     #[test]

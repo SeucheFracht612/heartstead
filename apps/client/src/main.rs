@@ -5,12 +5,13 @@ use std::{
 };
 
 use client::{
-    Client, Input,
+    Button, Client, Input,
     game::{self, Game},
     keys,
     options::{HELP, Options},
     report::Report,
 };
+use hs_net::memory::Link;
 use hs_render::Drawn;
 use hs_render_vk::{Problems, Settings, WindowRenderer};
 use winit::{
@@ -29,8 +30,6 @@ type Error = Box<dyn std::error::Error>;
 
 /// How often a minimized window checks whether there is something to do.
 const PAUSE: Duration = Duration::from_millis(100);
-/// After a break, such as a minimized window, the camera does not make up for the lost time.
-const LONGEST_STEP: Duration = Duration::from_millis(100);
 
 fn main() -> ExitCode {
     tracing_subscriber::fmt()
@@ -87,7 +86,15 @@ struct Screen {
 
 impl App {
     fn new(options: Options) -> Result<Self, Error> {
-        let mut client = Client::new(Game::start(game::Settings::default())?);
+        let link = Link {
+            delay: options.delay,
+            loss: options.loss,
+            ..Link::default()
+        };
+        let mut client = Client::new(Game::start(game::Settings {
+            link,
+            ..game::Settings::default()
+        })?);
         client.view.vsync = options.vsync;
         Ok(Self {
             options,
@@ -135,7 +142,7 @@ impl App {
         let scale = screen.window.scale_factor() as f32;
         screen.renderer.resize(size);
         screen.renderer.set_vsync(self.client.view.vsync);
-        let seconds = since.min(LONGEST_STEP).as_secs_f64();
+        let seconds = since.as_secs_f64();
         let drawn = (self.client).frame(seconds, size, scale, &mut screen.renderer)?;
 
         let shown = drawn == Drawn::Shown;
@@ -176,13 +183,13 @@ impl App {
     }
 
     fn input(&mut self, input: Input) {
-        let before = self.client.looking();
+        let before = self.client.captured();
         self.client.input(input);
-        let looking = self.client.looking();
-        if before != looking
+        let captured = self.client.captured();
+        if before != captured
             && let Some(screen) = &mut self.screen
         {
-            screen.hide_pointer(looking);
+            screen.hide_pointer(captured);
         }
     }
 
@@ -254,7 +261,7 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
-                if !self.client.looking()
+                if !self.client.captured()
                     && let Some(screen) = &mut self.screen
                 {
                     screen.pointer = Some(position);
@@ -265,8 +272,9 @@ impl ApplicationHandler for App {
             WindowEvent::MouseInput { state, button, .. } => {
                 let pressed = state == ElementState::Pressed;
                 match button {
-                    MouseButton::Left => self.input(Input::LeftButton(pressed)),
-                    MouseButton::Right => self.input(Input::RightButton(pressed)),
+                    MouseButton::Left => self.input(Input::Button(Button::Left, pressed)),
+                    MouseButton::Middle => self.input(Input::Button(Button::Middle, pressed)),
+                    MouseButton::Right => self.input(Input::Button(Button::Right, pressed)),
                     _ => {}
                 }
             }
