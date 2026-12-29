@@ -34,6 +34,8 @@ pub struct Walk<C> {
     allowed: u32,
     /// How many steps are missing, in hundredths.
     missing: u32,
+    /// Whole steps that the player may make on top, because the server was held up.
+    owed: u32,
 }
 
 #[derive(Debug)]
@@ -65,6 +67,7 @@ impl<C> Default for Walk<C> {
             settled: 0,
             allowed: 0,
             missing: 0,
+            owed: 0,
         }
     }
 }
@@ -110,6 +113,15 @@ impl<C> Walk<C> {
         Ok(())
     }
 
+    /// These ticks will never happen, because the server had no time for them. The player has gone
+    /// on meanwhile and may catch up, but cannot save that for later.
+    pub fn make_up_for(&mut self, ticks: u64) {
+        let steps = ticks.saturating_mul(STEPS_PER_TICK.into());
+        // Nobody can be further behind than that.
+        let steps = steps.min(MAX_AHEAD as u64) as u32;
+        self.owed = (self.owed + steps).min(MAX_AHEAD as u32);
+    }
+
     pub fn begin_tick(&mut self) {
         self.allowed = (self.allowed + ALLOWED).min(PATIENCE * WHOLE);
         // Without any new step, the time that passes counts in full. Otherwise, someone who comes
@@ -133,7 +145,10 @@ impl<C> Walk<C> {
         }
 
         let goes_on = self.missing > PATIENCE * WHOLE;
-        if self.allowed < WHOLE {
+        if self.steps.is_empty() {
+            self.owed = 0;
+        }
+        if self.allowed < WHOLE && self.owed == 0 {
             return None;
         }
         let input = match self.steps.front() {
@@ -147,7 +162,10 @@ impl<C> Walk<C> {
         };
         self.steps.pop_front();
         self.done += 1;
-        self.allowed -= WHOLE;
+        match self.owed {
+            0 => self.allowed -= WHOLE,
+            _ => self.owed -= 1,
+        }
         self.missing = self.missing.saturating_sub(WHOLE);
         Some(Next::Step(input))
     }
@@ -396,6 +414,40 @@ mod tests {
             tick(&mut walk);
         }
         assert!(open.end - 1 - walk.done() <= 2, "{open:?} {}", walk.done());
+    }
+
+    #[test]
+    fn time_that_the_server_has_lost_is_made_up_for_once() {
+        let ahead = MAX_AHEAD as u64;
+        let mut walk = Walk::default();
+        // Several times what can be made up for.
+        for _ in 0..3 {
+            walk.make_up_for(1000);
+        }
+        walk.add_steps(1, 0, &steps(1, ahead)).unwrap();
+        assert_eq!(tick(&mut walk).len() as u64, ahead);
+        // Nothing is left of it, even though this client makes far too many.
+        let fair = |ticks: u64| ticks * u64::from(STEPS_PER_TICK) + u64::from(PATIENCE) + 1;
+        for time in 1..100 {
+            let first = walk.done() + 1;
+            walk.add_steps(first, 0, &steps(first, ahead)).unwrap();
+            tick(&mut walk);
+            assert!(walk.done() <= ahead + fair(time) + time / 40, "{time}");
+        }
+
+        // Whoever has nothing to make up for cannot keep it for later.
+        let mut walk = Walk::default();
+        walk.make_up_for(30);
+        walk.add_steps(1, 0, &steps(1, 2)).unwrap();
+        assert_eq!(tick(&mut walk).len(), 2);
+        walk.add_steps(3, 0, &steps(3, ahead)).unwrap();
+        assert!(tick(&mut walk).len() < 5);
+
+        // Two steps for each tick, and the ones of this tick.
+        let mut walk = Walk::default();
+        walk.make_up_for(10);
+        walk.add_steps(1, 0, &steps(1, ahead)).unwrap();
+        assert_eq!(tick(&mut walk).len(), 22);
     }
 
     #[test]

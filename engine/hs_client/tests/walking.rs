@@ -3,7 +3,12 @@
 //! Whoever is alone must never notice that there is a server. If players disturb each other,
 //! everyone has to agree again as soon as the answers are there.
 
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    sync::Arc,
+    thread,
+    time::{Duration, Instant},
+};
 
 use glam::{DVec3, dvec3};
 use hs_client::{Applied, Change, Client, CommandError};
@@ -18,7 +23,7 @@ use hs_net::{
     connection::SendError,
     memory::{Link, pair},
 };
-use hs_server::{Caller, Failure, Server, Settings, Transaction, World};
+use hs_server::{Caller, Failure, Server, ServerThread, Settings, Transaction, World};
 use hs_sim::movement::{Abilities, Body, Input, Mover, Target};
 use hs_world::{
     chunk::{Chunk, Solid},
@@ -603,5 +608,40 @@ fn a_player_can_go_on_after_a_long_silence() {
         assert_eq!(player.did.highest_unconfirmed, 120);
         assert!(player.did.steps < 1200);
         assert!(player.did.steps > 600, "{:?}", player.did);
+    }
+}
+
+/// Otherwise, everything that is not guessed would keep coming late for minutes.
+#[test]
+fn a_server_that_was_held_up_does_not_stay_behind() {
+    let mut server = server(false);
+    let wait = "test:wait".parse().unwrap();
+    server.register(wait, |_: &mut Transaction, _: &Caller, _: &[u8]| {
+        thread::sleep(1500 * MS);
+        Ok(())
+    });
+    let (ours, theirs) = pair(&Clock::real(), Link::default());
+    server.connect(Box::new(theirs));
+    let _server = ServerThread::start(server);
+    let mut client = Client::connect(Box::new(ours), PlayerId(1), materials());
+    let start = Instant::now();
+    let (mut steps, mut most, mut asked) = (0, 0, false);
+    loop {
+        assert!(start.elapsed() < Duration::from_secs(20), "{most} behind");
+        while client.poll().unwrap().is_some() {}
+        while start.elapsed() > TICK / 2 * steps {
+            client.step(Input::default());
+            steps += 1;
+        }
+        if !asked && client.player().is_some() {
+            let name = "test:wait".parse().unwrap();
+            client.command(&name, None, vec![], &[]).unwrap();
+            asked = true;
+        }
+        most = most.max(client.unconfirmed());
+        if most > 60 && client.unconfirmed() < 15 {
+            break;
+        }
+        thread::sleep(MS);
     }
 }

@@ -170,6 +170,14 @@ impl Server {
         &self.world
     }
 
+    /// Lets players catch up on this many ticks that will never happen, because there was no time
+    /// for them.
+    pub fn make_up_for(&mut self, ticks: u64) {
+        for session in &mut self.sessions {
+            session.walk.make_up_for(ticks);
+        }
+    }
+
     /// Moves the world ahead by one tick.
     pub fn tick(&mut self) {
         self.play();

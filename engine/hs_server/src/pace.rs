@@ -24,7 +24,10 @@ pub struct Pace {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Due {
-    Now,
+    Now {
+        /// How many ticks were given up just now.
+        given_up: u64,
+    },
     In(Duration),
 }
 
@@ -49,7 +52,7 @@ impl Pace {
         let too_late = late.saturating_sub(1 + u64::from(MAX_CATCH_UP));
         self.given_up += too_late;
         self.ticks += too_late + 1;
-        Due::Now
+        Due::Now { given_up: too_late }
     }
 
     /// How far the world has fallen behind real time.
@@ -74,9 +77,11 @@ mod tests {
     /// Runs ticks that take `cost` each until `end`. Returns when each one started.
     fn run(pace: &mut Pace, mut now: Duration, end: Duration, cost: Duration) -> Vec<Duration> {
         let mut starts = Vec::new();
+        let (before, mut all) = (pace.given_up, 0);
         while now < end {
             match pace.next(now) {
-                Due::Now => {
+                Due::Now { given_up } => {
+                    all += given_up;
                     starts.push(now);
                     now += cost;
                 }
@@ -86,6 +91,7 @@ mod tests {
                 }
             }
         }
+        assert_eq!(pace.given_up - before, all);
         starts
     }
 

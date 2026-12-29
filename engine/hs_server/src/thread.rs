@@ -70,7 +70,10 @@ fn run(mut server: Server, requests: Receiver<Request>) -> Server {
             }
         }
         match pace.next(clock.now()) {
-            Due::Now => server.tick(),
+            Due::Now { given_up } => {
+                server.make_up_for(given_up);
+                server.tick();
+            }
             // Waiting for a request instead would be much less precise on Windows.
             Due::In(wait) => thread::sleep(wait),
         }
