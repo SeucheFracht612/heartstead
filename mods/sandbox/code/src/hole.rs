@@ -4,8 +4,8 @@ use heartstead::prelude::*;
 
 /// How much deeper the wall is in places, in metres.
 const ROUGHNESS: f32 = 0.25;
-/// The largest radius, in metres. Much more would need too many changes.
-const MAX_RADIUS: f32 = 8.0;
+/// The largest radius, in metres. Much more would be too much work for one call.
+const MAX_RADIUS: f32 = 4.0;
 
 /// Digs everything that is closer to the middle of this microvoxel than `radius` metres.
 pub fn blast(world: &mut World, center: Place, micro: MicroPos, radius: f32) -> Result {

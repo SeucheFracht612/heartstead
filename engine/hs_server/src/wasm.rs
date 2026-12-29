@@ -49,7 +49,7 @@ const CHANGE: u64 = 3_000;
 /// For looking at all microvoxels of a voxel.
 const BRICK: u64 = 50_000;
 /// For changing all of them.
-const NEW_BRICK: u64 = 300_000;
+const NEW_BRICK: u64 = 600_000;
 /// For one player.
 const PLAYER: u64 = 1_000;
 /// For one value of a list.

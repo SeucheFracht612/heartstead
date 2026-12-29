@@ -36,3 +36,7 @@ workspace = true
 [[bench]]
 name = "drawing"
 harness = false
+
+[[bench]]
+name = "sandbox"
+harness = false

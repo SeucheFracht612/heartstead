@@ -167,7 +167,7 @@ mod tests {
             (right, &[0; 5]),
             (right, &f32::NAN.to_le_bytes()),
             (right, &(-1.0f32).to_le_bytes()),
-            (right, &8.1f32.to_le_bytes()),
+            (right, &4.1f32.to_le_bytes()),
             (right, &f32::INFINITY.to_le_bytes()),
         ] {
             assert!(
@@ -182,9 +182,9 @@ mod tests {
         // The largest one that is possible, at the end of what is loaded.
         let corner = Place::new(60, 60, 60);
         fill(&mut game, corner, 3, "sandbox:stone");
-        blast(&mut game, corner, 8, 8.0).unwrap();
+        blast(&mut game, corner, 8, 4.0).unwrap();
         let is_empty =
-            |world: &mut World| Ok(around(corner, 3).all(|place| world.is(place, Material::AIR)));
+            |world: &mut World| Ok(around(corner, 1).all(|place| world.is(place, Material::AIR)));
         assert!(game.world(is_empty).unwrap());
     }
 

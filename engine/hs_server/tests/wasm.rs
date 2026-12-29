@@ -248,7 +248,7 @@ fn a_call_can_be_stopped_anywhere() {
     let mut finished = 0;
     for _ in 0..40 {
         let limits = Limits {
-            instructions: u64::from(rng.below(30_000_000)),
+            instructions: u64::from(rng.below(60_000_000)),
             memory: usize::try_from(rng.below(6 << 20)).unwrap(),
         };
         // The first call and the start must not be stopped, so they get everything.
