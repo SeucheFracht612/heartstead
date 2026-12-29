@@ -76,7 +76,7 @@ No new crates. Meshing goes into `hs_render`, drawing into `hs_render_vk`, loadi
 - A chunk that was changed is never lost. Until saves exist (11), it stays in memory in packed form when it is unloaded, and comes back from there. That memory has no limit yet, and closing the program loses the changes.
 
 ### Making surfaces
-- A chunk needs its six direct neighbours. While one is unknown, the chunk waits and keeps its old surface if it has one. So the outermost layer of chunks is never drawn. Beyond the edge of the world, everything counts as solid.
+- A chunk needs its six direct neighbours. Until all of them are known, the chunk waits, so the outermost layer of chunks does not appear. If one is unloaded later, what it looked like last still counts, so the chunk stays visible and can still change. Beyond the edge of the world, everything counts as solid.
 - An edit redoes its own chunk, and a neighbour only if the edit touches the shared border.
 - A rectangle takes 8 bytes. Light will need more in chunk 16.
 - At most about 1 million rectangles (8 MiB) per chunk. A chunk with more gets coarser microvoxels until it fits. Whole voxels alone can never exceed 98,304.

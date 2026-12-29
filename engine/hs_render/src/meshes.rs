@@ -179,15 +179,14 @@ impl Meshes {
 struct View {
     voxel: [i64; 3],
     offset: Vec3,
-    /// Point inwards from the edges of the picture, and forwards.
-    normals: [Vec3; 5],
+    /// Point inwards from the edges of the picture. Nothing behind the camera is inside of all four.
+    normals: [Vec3; 4],
 }
 
 impl View {
     fn new(camera: &Camera, matrix: &Mat4) -> Self {
         let [across, up, _, forward] = [0, 1, 2, 3].map(|row| matrix.row(row));
         let edges = [
-            forward,
             forward + across,
             forward - across,
             forward + up,

@@ -83,16 +83,19 @@ impl Instance {
 
         let problems = Box::new(Problems::default());
         let mut messenger = messenger(&problems);
-        // By default, the layers do not look for missing synchronization.
+        // By default, the layers do not look for missing synchronization, and if they do, not at
+        // what shaders read.
         let on = vk::TRUE;
-        let mut sync = vk::LayerSettingEXT::default()
-            .layer_name(VALIDATION)
-            .setting_name(c"validate_sync")
-            .ty(vk::LayerSettingTypeEXT::BOOL32);
-        // Not with `values`, which counts bytes where Vulkan expects the number of values.
-        sync.value_count = 1;
-        sync.p_values = std::ptr::from_ref(&on).cast();
-        let settings = [sync];
+        let settings = [c"validate_sync", c"syncval_shader_accesses_heuristic"].map(|name| {
+            let mut setting = vk::LayerSettingEXT::default()
+                .layer_name(VALIDATION)
+                .setting_name(name)
+                .ty(vk::LayerSettingTypeEXT::BOOL32);
+            // Not with `values`, which counts bytes where Vulkan expects the number of values.
+            setting.value_count = 1;
+            setting.p_values = std::ptr::from_ref(&on).cast();
+            setting
+        });
         let mut settings = vk::LayerSettingsCreateInfoEXT::default().settings(&settings);
 
         let app = vk::ApplicationInfo::default()

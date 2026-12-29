@@ -108,17 +108,21 @@ mod tests {
     fn an_old_card_or_one_that_cannot_draw_is_never_used() {
         let mut blind = gpu("Blind", Kind::Dedicated, (1, 4));
         blind.can_draw = false;
+        let mut slow = gpu("Slow", Kind::Dedicated, (1, 4));
+        slow.many_draws = false;
         let found = [
             gpu("Old", Kind::Dedicated, (1, 2)),
             blind,
+            slow,
             gpu("New", Kind::Integrated, (2, 0)),
         ];
-        assert_eq!(choose(&found, None).unwrap(), 2);
-        let error = choose(&found[..2], None).unwrap_err().to_string();
+        assert_eq!(choose(&found, None).unwrap(), 3);
+        let error = choose(&found[..3], None).unwrap_err().to_string();
         assert_eq!(
             error,
             "No graphics card with a driver for Vulkan 1.3 was found. Installing a current driver \
-             may help. Found: Old (Vulkan 1.2), Blind (cannot draw to this window)."
+             may help. Found: Old (Vulkan 1.2), Blind (cannot draw to this window), \
+             Slow (cannot start many draws at once)."
         );
         let error = choose(&[], None).unwrap_err().to_string();
         assert!(error.ends_with("There is none at all."), "{error}");

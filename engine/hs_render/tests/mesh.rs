@@ -355,7 +355,11 @@ fn random_chunks_have_exactly_the_right_sides() {
                     ChunkPos::MIN,
                     ChunkPos::MAX,
                 ][round % 5 % 3];
-                let grid = random_grid(&mut rng, at);
+                let mut grid = random_grid(&mut rng, at);
+                if round % 4 == 3 {
+                    // Most of the ground is like this, and has a shortcut.
+                    grid.insert(here(at), Chunk::uniform(MaterialId(5)));
+                }
                 let around = Around::of(&grid, here(at)).unwrap();
                 for cells in DETAILS {
                     let mesh = mesher.mesh(&around, detail(cells));

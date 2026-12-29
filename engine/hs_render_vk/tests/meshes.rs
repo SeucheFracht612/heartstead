@@ -283,6 +283,16 @@ fn colours_are_exact_and_can_change() {
     let refused = renderer.set_materials(&too_many);
     assert!(matches!(refused, Err(RenderError::Refused(_))));
     assert_close(centre(&renderer.picture(&frame)), grey.0);
+    // The highest numbers have colours of their own.
+    let last = add(&[(2, &full(65_535)), (3, &full(256 + 3))]);
+    renderer.change_meshes(&last).unwrap();
+    let mut all = all;
+    (all[65_535], all[256 + 3]) = (Color([1, 100, 200]), Color([200, 100, 1]));
+    renderer.set_materials(&all).unwrap();
+    for (mesh, color) in [(2, [1, 100, 200]), (3, [200, 100, 1]), (1, grey.0)] {
+        frame.meshes[0].mesh = MeshId(mesh);
+        assert_close(centre(&renderer.picture(&frame)), color);
+    }
 }
 
 /// Edge length of the cave world in chunks.
@@ -593,6 +603,20 @@ fn many_large_meshes_arrive_at_once_and_fill_several_blocks() {
     assert!(first.iter().filter(|p| p[..3] != BACKGROUND.0).count() > 1000);
     assert!(picture(4) == first);
     assert!(picture(8) == first, "this one is in the second block");
+
+    // Two at once, first both from one block, then from two.
+    let [same, other] = [4, 8].map(|id| {
+        let mut frame = wall(3);
+        frame.camera.at.voxel = VoxelPos::new(10, 4, 6).unwrap();
+        frame.camera.pitch = -0.3;
+        frame.meshes.push(MeshAt {
+            mesh: MeshId(id),
+            chunk: ChunkPos::new(0, 0, -1).unwrap(),
+        });
+        renderer.picture(&frame)
+    });
+    assert!(same != first);
+    assert!(same == other, "the second block is drawn differently");
 }
 
 #[test]
