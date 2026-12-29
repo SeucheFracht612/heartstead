@@ -15,8 +15,11 @@ use super::{Handlers, PlanKey, Plans};
 
 /// Samples along each side of a chunk.
 const SIDE: usize = CHUNK_SIZE as usize;
-/// How many cells of plans one call can read. All of them stay in memory until it ends.
-const MAX_PLANS: usize = 64;
+/// How many cells of plans one call can read. Seen from far away, an area is several kilometres
+/// wide.
+const MAX_PLANS: usize = 256;
+/// How many bytes they can have. All of them stay in memory until the call ends.
+const MAX_HELD_BYTES: usize = 64 << 20;
 /// How far from the middle of the world plans can be, in metres. Outside of the world, too,
 /// because what stands there can reach inside.
 const PLAN_LIMIT: i64 = 2 * WORLD_LIMIT;
@@ -69,8 +72,8 @@ pub struct Halted;
 pub(super) enum Halt {
     /// Something is wrong, in words for the author of the mod.
     Wrong(String),
-    /// These plans have to be made first. Then it can start again.
-    Needs(Vec<PlanKey>),
+    /// It can start again as soon as these plans are made.
+    Again(Vec<PlanKey>),
 }
 
 /// Plans that a call has read or needs.
@@ -217,8 +220,12 @@ impl Work {
             return self.stop(too_many);
         }
         if !missing.is_empty() {
-            self.halt.get_or_insert(Halt::Needs(missing));
+            self.halt.get_or_insert(Halt::Again(missing));
             return Err(Halted);
+        }
+        if self.held.values().map(|plan| plan.len()).sum::<usize>() > MAX_HELD_BYTES {
+            let most = MAX_HELD_BYTES >> 20;
+            return self.stop(format!("one call can read at most {most} MiB of plans"));
         }
         Ok(())
     }
@@ -279,6 +286,28 @@ impl Work {
         Ok(())
     }
 
+    /// Replaces one voxel with everything that is in it.
+    pub fn write_cell(&mut self, index: usize, material: MaterialId) -> Result<(), Halted> {
+        let materials = self.materials;
+        let (area, ground) = self.ground()?;
+        if index >= area.volume() {
+            return self.stop("this voxel is not in the area");
+        }
+        if usize::from(material.0) >= materials {
+            return self.stop("it uses a material that does not exist");
+        }
+        if let Solids::Uniform(uniform) = ground.solids
+            && uniform != material
+        {
+            ground.solids = Solids::Cells(vec![uniform; area.volume()]);
+        }
+        if let Solids::Cells(solids) = &mut ground.solids {
+            solids[index] = material;
+        }
+        ground.bricks.remove(&index);
+        Ok(())
+    }
+
     /// Replaces one voxel by microvoxels.
     pub fn write_brick(
         &mut self,
@@ -287,10 +316,6 @@ impl Work {
         cells: &[MaterialId],
     ) -> Result<(), Halted> {
         let (materials, max_refined) = (self.materials, self.max_refined);
-        let (area, ground) = self.ground()?;
-        if index >= area.volume() {
-            return self.stop("this voxel is not in the area");
-        }
         if cells.len() != MicroPos::COUNT {
             let count = MicroPos::COUNT;
             return self.stop(format!("a voxel has exactly {count} microvoxels"));
@@ -301,19 +326,11 @@ impl Work {
         }
         // Like everywhere else, a voxel of only one material is a whole one.
         let is_whole = cells.iter().all(|material| *material == cells[0]);
-        let material = if is_whole { cells[0] } else { parent };
-        if let Solids::Uniform(uniform) = ground.solids
-            && uniform != material
-        {
-            ground.solids = Solids::Cells(vec![uniform; area.volume()]);
-        }
-        if let Solids::Cells(solids) = &mut ground.solids {
-            solids[index] = material;
-        }
+        self.write_cell(index, if is_whole { cells[0] } else { parent })?;
         if is_whole {
-            ground.bricks.remove(&index);
             return Ok(());
         }
+        let (area, ground) = self.ground()?;
         ground.bricks.insert(index, Brick::from_cells(cells));
         // Which chunk of a larger area has how many is only known in the end.
         if ground.bricks.len() > max_refined * area.chunk_count() as usize {

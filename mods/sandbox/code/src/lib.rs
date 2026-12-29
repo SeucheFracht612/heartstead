@@ -126,7 +126,8 @@ mod tests {
                         let place = [(at.x, micro.x()), (at.y, micro.y()), (at.z, micro.z())];
                         let place = place.map(|(n, m)| n as f64 + (f64::from(m) + 0.5) / 16.0);
                         let distance = |hole: &[f64; 3]| {
-                            let way = [0, 1, 2].map(|axis| (hole[axis] - place[axis]).powi(2));
+                            let way = [0, 1, 2].map(|axis| hole[axis] - place[axis]);
+                            let way = way.map(|n| n * n);
                             way.iter().sum::<f64>().sqrt()
                         };
                         let distance = holes.iter().map(distance).fold(f64::INFINITY, f64::min);

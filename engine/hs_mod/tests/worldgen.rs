@@ -92,15 +92,16 @@ struct Copy {
 }
 
 impl Code for Closure {
-    fn start(&self, _: Seed, _: &mut Questions) -> Result<Started, String> {
+    fn start(&self, _: Seed, questions: Questions) -> (Questions, Result<Started, String>) {
         let copy = Copy {
             calls: 0,
             run: self.run.clone(),
         };
-        Ok(Started {
+        let started = Started {
             handlers: self.handlers.clone(),
             copy: Box::new(copy),
-        })
+        };
+        (questions, Ok(started))
     }
 
     fn content(&self) -> &[u8] {
@@ -848,7 +849,7 @@ fn check(content: &Arc<Content>, seed: u64) -> (u32, u32) {
 
     // And from far away.
     let step = 1 << rng.below(4);
-    let low = [0; 3].map(|_: i64| i64::from(rng.below(5_000)) - 2_500);
+    let low = [0; 3].map(|_: i64| (i64::from(rng.below(5_000)) - 2_500) / step * step);
     if let Ok(samples) = worldgen.samples(low, step) {
         for index in (0..LocalPos::COUNT).step_by(7) {
             let sample = [index % 32, index / 1024, index / 32 % 32];
@@ -947,7 +948,7 @@ fn whatever_a_generator_hands_over_is_checked() {
             .collect();
         (0..count).try_for_each(|index| work.write_brick(index, STONE, &cells))
     };
-    let everywhere: [(Do, &str); 10] = [
+    let everywhere: [(Do, &str); 11] = [
         (
             |work| work.write(Solids::Cells(vec![STONE; 7])),
             "it does not have exactly 32768 voxels",
@@ -994,10 +995,15 @@ fn whatever_a_generator_hands_over_is_checked() {
         ),
         (
             |work| {
-                (0..65).try_for_each(|x| work.plan(0, [x, 0]).map(drop))?;
+                (0..257).try_for_each(|x| work.plan(0, [x, 0]).map(drop))?;
                 Ok(())
             },
-            "one call can read at most 64 cells of plans",
+            "one call can read at most 256 cells of plans",
+        ),
+        (
+            // Each has 1 MiB.
+            |work| work.need_plans(1, [0, 0], [64, 0]),
+            "one call can read at most 64 MiB of plans",
         ),
     ];
     let only_terrain: [(Do, &str); 1] = [(
@@ -1053,7 +1059,10 @@ fn whatever_a_generator_hands_over_is_checked() {
                 if matches!(asked, Asked::Terrain(_)) && matches!(stage, Asked::Plan(..)) {
                     work.plan(1, [0, 0])?;
                 }
-                Ok(vec![])
+                Ok(match asked {
+                    Asked::Plan(1, _) => vec![0; 1 << 20],
+                    _ => vec![],
+                })
             },
         );
         worldgen.chunk(at).map(drop).unwrap_err()
@@ -1141,6 +1150,7 @@ fn whoever_crashes_starts_again_with_an_empty_memory() {
             1 => Err(Stop::Refused("no".to_owned())),
             2 => Err(Stop::Broken("it crashes".to_owned())),
             3 => Ok(work.stop("wrong")?),
+            4 if calls > 0 => Err(Stop::Broken("it has done too much before".to_owned())),
             _ => Ok(vec![]),
         }
     });
@@ -1157,12 +1167,16 @@ fn whoever_crashes_starts_again_with_an_empty_memory() {
     assert_eq!(calls(11), (1, None));
     assert_eq!(calls(1), (2, failed("no", 1)));
     assert_eq!(calls(12), (3, None));
-    assert_eq!(calls(2), (4, failed("it crashes", 2)));
+    // Only the crash of a new copy counts.
+    assert_eq!(calls(2), (0, failed("it crashes", 2)));
     assert_eq!(calls(13), (0, None));
     assert_eq!(calls(3), (1, failed("wrong", 3)));
     assert_eq!(calls(14), (0, None));
+    assert_eq!(calls(15), (1, None));
+    assert_eq!(calls(4), (0, None));
     // Nobody tries again what has failed.
-    assert_eq!(calls(2), (0, failed("it crashes", 2)));
+    assert_eq!(calls(16), (1, None));
+    assert_eq!(calls(2), (1, failed("it crashes", 2)));
 }
 
 #[test]
@@ -1257,10 +1271,15 @@ struct Curious {
 }
 
 impl Code for Curious {
-    fn start(&self, seed: Seed, questions: &mut Questions) -> Result<Started, String> {
-        questions.material(self.material)?;
-        questions.has("a")?;
-        questions.property("c:hardness", PlainKind::Number)?;
+    fn start(&self, seed: Seed, mut questions: Questions) -> (Questions, Result<Started, String>) {
+        let mut ask = || {
+            questions.material(self.material)?;
+            questions.has("a")?;
+            questions.property("c:hardness", PlainKind::Number)
+        };
+        if let Err(why) = ask() {
+            return (questions, Err(why));
+        }
         let count = match &self.changes {
             Some(count) => count.fetch_add(1, Ordering::Relaxed) as usize + 1,
             None => 1,
@@ -1305,6 +1324,58 @@ fn two_generators_are_the_same_if_nothing_can_tell_them_apart() {
     assert_eq!(problems.to_string(), why);
 }
 
+/// Writes down which seeds it gets.
+struct Listener(Arc<Mutex<Vec<Seed>>>);
+
+impl Code for Listener {
+    fn start(&self, seed: Seed, questions: Questions) -> (Questions, Result<Started, String>) {
+        self.0.lock().unwrap().push(seed);
+        let handlers = Handlers {
+            terrain: terrain(1),
+            ..Handlers::default()
+        };
+        let run = Arc::new(|_, _, _: &mut Work| Ok(vec![]));
+        Closure { handlers, run }.start(seed, questions)
+    }
+
+    fn content(&self) -> &[u8] {
+        &[]
+    }
+}
+
+/// Otherwise, the trees of two mods would stand in the same places.
+#[test]
+fn every_mod_and_every_world_has_another_seed() {
+    let settings = Settings {
+        reuse: false,
+        ..Settings::default()
+    };
+    let mut all = vec![];
+    for world in 0..2 {
+        let lists = [0, 1].map(|_| Arc::new(Mutex::new(vec![])));
+        let codes = [0, 1].map(|by| {
+            let code: Box<dyn Code> = Box::new(Listener(lists[by].clone()));
+            (by, code)
+        });
+        let worldgen = Worldgen::new(&content(&["a", "b"]), Seed(world), settings, codes);
+        let worldgen = worldgen.unwrap();
+        // The second one needs a new copy.
+        for x in 0..2 {
+            let at = ChunkPos::new(x, 0, 0).unwrap();
+            worldgen.chunk(at).unwrap();
+        }
+        for seeds in lists {
+            let seeds = seeds.lock().unwrap();
+            assert!(seeds.len() > 1 && seeds.iter().all(|seed| *seed == seeds[0]));
+            all.push(seeds[0]);
+        }
+    }
+    let count = all.len();
+    all.sort_by_key(|seed| seed.0);
+    all.dedup();
+    assert_eq!(all.len(), count);
+}
+
 #[test]
 fn a_generator_has_to_want_the_same_every_time() {
     let code: Box<dyn Code> = Box::new(Curious {
@@ -1318,9 +1389,9 @@ fn a_generator_has_to_want_the_same_every_time() {
         let made = worldgen.chunk(ChunkPos::new(x, 0, 0).unwrap());
         made.map(drop).unwrap_err().what.to_string()
     };
-    assert_eq!(why(0), "mods/c/world: `terrain0`: it crashes");
+    // The first copy crashes, and the second one is different.
     assert_eq!(
-        why(1),
+        why(0),
         "mods/c/world: `terrain0`: it is not the same each time it starts"
     );
 }

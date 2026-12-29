@@ -1160,6 +1160,10 @@ dependencies = [
  "hs_server",
  "hs_sim",
  "hs_world",
+ "lands",
+ "libm",
+ "postcard",
+ "serde",
  "wit-bindgen",
  "xtask",
 ]
@@ -1441,6 +1445,14 @@ dependencies = [
  "euclid",
  "polycool",
  "smallvec",
+]
+
+[[package]]
+name = "lands"
+version = "0.1.0"
+dependencies = [
+ "heartstead",
+ "serde",
 ]
 
 [[package]]

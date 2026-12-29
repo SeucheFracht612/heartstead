@@ -1,0 +1,144 @@
+/// How the engine and the code that makes a world talk to each other. This file is the only
+/// description of that: the engine and the SDK both generate their types from it.
+///
+/// Everything here is about the current call. The result must only depend on what the engine
+/// answers, or the same place would look different the next time.
+package heartstead:worldgen@0.1.0;
+
+interface types {
+    /// The part of the world that a call makes: a cube with one voxel for each sample. The index
+    /// of a voxel grows fastest along x, then along z, and then along y.
+    record area {
+        /// The position of the first sample.
+        x: s64,
+        y: s64,
+        z: s64,
+        /// How many samples there are along each side. A multiple of 32.
+        size: u32,
+        /// How far they are apart, in metres. More than one from far away.
+        step: u32,
+    }
+
+    /// One cell of a plan. Its first column is at these numbers times the size of a cell.
+    record cell {
+        x: s64,
+        z: s64,
+    }
+
+    /// The material of each voxel.
+    variant solids {
+        /// They are all the same.
+        uniform(u16),
+        /// By index.
+        each(list<u16>),
+    }
+
+    /// A choice is a text here.
+    variant value {
+        boolean(bool),
+        integer(s64),
+        number(f64),
+        text(string),
+        material(u16),
+        color(tuple<u8, u8, u8>),
+        bytes(list<u8>),
+    }
+
+    enum kind {
+        boolean,
+        integer,
+        number,
+        text,
+        material,
+        color,
+        bytes,
+    }
+
+    record plan-kind {
+        /// The name of a function, for messages. As everywhere here.
+        name: string,
+        /// Along each side of a cell, in metres.
+        size: u32,
+    }
+
+    record feature-kind {
+        name: string,
+        /// How far it looks around the area, in metres.
+        looks: u32,
+    }
+
+    /// Functions are given by their place in these lists. They work in this order.
+    record handlers {
+        plans: list<plan-kind>,
+        terrain: list<string>,
+        features: list<feature-kind>,
+        beginning: option<string>,
+    }
+}
+
+/// What the mods define. Only `start` can ask for it, so that the engine knows everything that
+/// the world depends on.
+interface content {
+    use types.{kind, value};
+
+    /// Every material has a name with an owner, like `sandbox:gravel`.
+    find-material: func(name: string) -> result<u16, string>;
+    has-mod: func(id: string) -> result<bool, string>;
+    /// The values of a property for all materials, by their number.
+    get-property: func(name: string, kind: kind) -> result<list<option<value>>, string>;
+}
+
+/// What is there so far, and what the call makes out of it. If it is not possible, the call ends.
+interface land {
+    use types.{area, cell, solids};
+
+    /// A cell of a plan. A plan can only read those before it in the list of plans.
+    ///
+    /// If it has not been made yet, the call ends here, and starts again when it is there.
+    get-plan: func(plan: u32, cell: cell) -> list<u8>;
+    /// Makes sure that all cells from `low` to `high` are there. This is faster than running into
+    /// each of them.
+    need-plans: func(plan: u32, low: cell, high: cell);
+
+    /// Not for plans, like everything that follows.
+    get-area: func() -> area;
+    /// A voxel with microvoxels shows its parent.
+    get-solids: func() -> solids;
+    /// The finished terrain of a cube of 32 m. It is given by its distance from the first one of
+    /// the area, in cubes. Only for features.
+    get-near: func(x: s32, y: s32, z: s32) -> solids;
+    /// Replaces the whole area. Voxels whose material stays the same keep their microvoxels.
+    set-solids: func(solids: solids);
+    /// Replaces one voxel with everything that is in it.
+    set-cell: func(index: u32, material: u16);
+    /// All 4,096 microvoxels, by index.
+    set-brick: func(index: u32, parent: u16, cells: list<u16>);
+}
+
+interface report {
+    /// Ends the call as a failure. This never returns.
+    stop: func(reason: string);
+}
+
+/// What the code has to offer. Whatever fails stays missing in the world.
+interface code {
+    use types.{cell, handlers};
+
+    /// This is called once, before everything else. The seed is different for each mod.
+    start: func(seed: u64) -> result<handlers, string>;
+    /// What a cell of a plan contains.
+    make-plan: func(plan: u32, cell: cell) -> result<list<u8>, string>;
+    /// Changes the area.
+    make-terrain: func(function: u32) -> result<_, string>;
+    /// Adds something to the finished terrain of the area.
+    make-features: func(function: u32) -> result<_, string>;
+    /// Where the world begins. The engine looks for the ground up and down from there.
+    find-beginning: func() -> result<tuple<s64, s64, s64>, string>;
+}
+
+world world-mod {
+    import content;
+    import land;
+    import report;
+    export code;
+}

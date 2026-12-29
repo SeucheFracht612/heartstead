@@ -193,11 +193,11 @@ pub(crate) fn from_id(material: MaterialId) -> Material {
     Material(material.0)
 }
 
-fn id(material: Material) -> MaterialId {
+pub(crate) fn id(material: Material) -> MaterialId {
     MaterialId(material.0)
 }
 
-fn plain_kind(kind: Kind) -> PlainKind {
+pub(crate) fn plain_kind(kind: Kind) -> PlainKind {
     match kind {
         Kind::Bool => PlainKind::Bool,
         Kind::Integer => PlainKind::Integer,
@@ -209,7 +209,7 @@ fn plain_kind(kind: Kind) -> PlainKind {
     }
 }
 
-fn any(value: Plain) -> Any {
+pub(crate) fn any(value: Plain) -> Any {
     match value {
         Plain::Bool(value) => Any::Bool(value),
         Plain::Integer(number) => Any::Integer(number),

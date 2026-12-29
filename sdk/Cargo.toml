@@ -7,6 +7,9 @@ publish.workspace = true
 
 [dependencies]
 hs_core.workspace = true
+libm.workspace = true
+postcard.workspace = true
+serde.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wit-bindgen.workspace = true
@@ -21,6 +24,7 @@ hs_world.workspace = true
 
 [dev-dependencies]
 actions = { path = "tests/mods/actions/code" }
+lands = { path = "tests/mods/lands/world" }
 hs_net.workspace = true
 hs_server = { workspace = true, features = ["wasm"] }
 xtask = { path = "../xtask" }

@@ -1,0 +1,4 @@
+# Makes worlds at random, and does everything wrong at some places. Only for tests.
+id = "lands"
+name = "Lands"
+version = "1.0.0"

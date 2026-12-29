@@ -148,6 +148,7 @@ fn chunks(far: i64) -> impl Iterator<Item = InSpace<ChunkPos>> {
 const SMALL: Limits = Limits {
     instructions: 50_000_000,
     memory: 16 << 20,
+    handed_over: 256 << 10,
 };
 
 #[test]
@@ -271,6 +272,7 @@ fn a_call_can_be_stopped_anywhere() {
         let limits = Limits {
             instructions: u64::from(rng.below(60_000_000)),
             memory: usize::try_from(rng.below(6 << 20)).unwrap(),
+            ..Limits::default()
         };
         // The first call and the start must not be stopped, so they get everything.
         let mut game = Game::new(Limits::default());

@@ -122,7 +122,7 @@ impl<M: Mod> Running<M> {
 }
 
 /// The name of a function without the modules that it is in, such as `Sandbox::fall`.
-fn short_name<F>() -> String {
+pub(crate) fn short_name<F>() -> String {
     let name = type_name::<F>();
     let start = name.rmatch_indices("::").nth(1);
     let name = start.map_or(name, |(place, _)| &name[place + 2..]);

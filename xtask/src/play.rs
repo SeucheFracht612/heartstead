@@ -8,7 +8,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use crate::build_mods;
+use crate::{build_mods, mods::PARTS};
 
 /// How often to look for saved files.
 const CHECK_TIME: Duration = Duration::from_millis(300);
@@ -60,7 +60,8 @@ fn sources_in(folders: &[PathBuf]) -> Vec<File> {
             let Ok(about) = entry.metadata() else {
                 continue;
             };
-            let is_other = name.starts_with('.') || name.starts_with("server.wasm");
+            let is_built = PARTS.iter().any(|(_, built)| name.starts_with(built));
+            let is_other = name.starts_with('.') || is_built;
             match about.is_dir() {
                 _ if is_other => {}
                 true if ["data", "target"].contains(&name.as_str()) => {}
@@ -97,6 +98,8 @@ mod tests {
             ("a/data/materials.toml", "", false),
             ("a/server.wasm", "", false),
             ("a/server.wasm.12", "", false),
+            ("a/world/src/lib.rs", "", true),
+            ("a/world.wasm", "", false),
             ("a/code/target/debug/x", "", false),
             ("a/code/src/.lib.rs.swp", "", false),
         ] {

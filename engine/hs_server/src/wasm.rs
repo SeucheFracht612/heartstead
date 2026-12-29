@@ -8,13 +8,10 @@ use hs_core::{
 };
 use hs_mod::{
     Content, Module, Plain, PlainKind, Problem, Problems,
-    sandbox::{Inside, Interface, Limits, Runtime, Stopped, charge},
+    sandbox::{ENTRY, Inside, Interface, Limits, NoNumber, Owes, Runtime, offer, offer_all, stop},
 };
 use hs_world::material::MaterialId;
-use wasmtime::{
-    Store, StoreContextMut,
-    component::{ComponentNamedList, Lift, Linker, LinkerInstance, Lower},
-};
+use wasmtime::{Store, component::Linker};
 
 use crate::{
     access::{Access, Person, Shape, voxel},
@@ -28,7 +25,7 @@ use bindings::{ServerMod, ServerModPre, heartstead::server::types};
 mod bindings {
     wasmtime::component::bindgen!({
         world: "server-mod",
-        path: "../../wit",
+        path: "../../wit/server.wit",
     });
 }
 
@@ -37,11 +34,8 @@ static INTERFACE: LazyLock<Interface> = LazyLock::new(|| {
     Interface::of(file).expect("it says which version it has")
 });
 
-// How many instructions a call to the engine counts as. Measured, so that a mod cannot take longer
-// by calling the engine than by calculating.
+// How many instructions something counts as, on top of the call itself.
 
-/// For anything at all.
-const CALL: u64 = 1_000;
 /// For finding something in the world.
 const WORLD: u64 = 1_500;
 /// For changing something in the world.
@@ -52,10 +46,6 @@ const BRICK: u64 = 50_000;
 const NEW_BRICK: u64 = 600_000;
 /// For one player.
 const PLAYER: u64 = 1_000;
-/// For one value of a list.
-const ENTRY: u64 = 500;
-/// For each byte of texts and similar.
-const BYTE: u64 = 2;
 
 /// Bytes of a line that a mod writes to the log. The rest is left out.
 const MAX_LINE: usize = 4096;
@@ -77,6 +67,7 @@ struct Guest {
 /// The code of one mod.
 struct Sandboxed {
     runtime: Runtime,
+    limits: Limits,
     program: ServerModPre<InMod>,
     access: Arc<Access>,
     /// `None` after a crash, because its memory can then hold anything.
@@ -88,7 +79,7 @@ impl Mods {
     /// Loads the code of all mods, and starts it. Reports everything that is wrong with any of
     /// them.
     pub fn load(content: Arc<Content>, limits: Limits) -> Result<Self, Problems> {
-        let runtime = Runtime::new(limits);
+        let runtime = Runtime::new(NoNumber::AsItComes);
         let mut linker = Linker::new(runtime.engine());
         link(&mut linker).expect("the interface has everything that is linked");
         let mut codes: Vec<(usize, Box<dyn Code>)> = vec![];
@@ -113,6 +104,7 @@ impl Mods {
                 Ok(program) => {
                     let code = Sandboxed {
                         runtime: runtime.clone(),
+                        limits,
                         program,
                         access: Arc::new(Access::new(content.clone(), by)),
                         running: None,
@@ -148,7 +140,7 @@ impl Sandboxed {
             lines: vec![],
             owed: 0,
         });
-        self.runtime.refill(&mut store);
+        self.runtime.refill(&mut store, self.limits);
         let started = (self.program.instantiate(&mut store)).and_then(|instance| {
             let handlers = instance.heartstead_server_code().call_start(&mut store)?;
             Ok((instance, handlers))
@@ -182,7 +174,7 @@ impl Code for Sandboxed {
             return (transaction, Err(Fault::Broken(why)));
         }
         let (store, instance) = self.running.as_mut().expect("it was just started");
-        self.runtime.refill(store);
+        self.runtime.refill(store, self.limits);
         store.data_mut().data.transaction = Some(transaction);
         let handler = u32::try_from(handler).expect("their number is limited");
         let code = instance.heartstead_server_code();
@@ -226,53 +218,6 @@ impl Code for Sandboxed {
 }
 
 // What a mod can call
-
-/// Offers a function that returns something to mods.
-fn offer<P, R>(
-    to: &mut LinkerInstance<'_, InMod>,
-    name: &str,
-    cost: u64,
-    run: impl Fn(&mut Guest, P) -> wasmtime::Result<R> + Send + Sync + 'static,
-) -> wasmtime::Result<()>
-where
-    P: ComponentNamedList + Lift + 'static,
-    (R,): ComponentNamedList + Lower + 'static,
-{
-    offer_all(to, name, cost, move |guest, params| {
-        Ok((run(guest, params)?,))
-    })
-}
-
-/// Offers a function that returns any number of things. What it needs is taken from the
-/// instructions of the mod: a part before, and afterwards what it owes.
-fn offer_all<P, R>(
-    to: &mut LinkerInstance<'_, InMod>,
-    name: &str,
-    cost: u64,
-    run: impl Fn(&mut Guest, P) -> wasmtime::Result<R> + Send + Sync + 'static,
-) -> wasmtime::Result<()>
-where
-    P: ComponentNamedList + Lift + 'static,
-    R: ComponentNamedList + Lower + 'static,
-{
-    to.func_wrap(
-        name,
-        move |mut store: StoreContextMut<'_, InMod>, params: P| {
-            charge(&mut store, CALL + cost)?;
-            let guest = &mut store.data_mut().data;
-            guest.owed = 0;
-            let result = run(guest, params)?;
-            let owed = guest.owed;
-            charge(&mut store, owed)?;
-            Ok(result)
-        },
-    )
-}
-
-/// Ends the call.
-fn stop(why: impl Into<String>) -> wasmtime::Error {
-    Stopped(why.into()).into()
-}
 
 fn link(linker: &mut Linker<InMod>) -> wasmtime::Result<()> {
     let name = |interface: &str| format!("{}/{interface}@{}", INTERFACE.package, INTERFACE.version);
@@ -445,9 +390,11 @@ impl Guest {
             None => Err(stop("the world can only be used while a handler runs")),
         }
     }
+}
 
-    fn owe_bytes(&mut self, count: usize) {
-        self.owed += BYTE * count as u64;
+impl Owes for Guest {
+    fn owed(&mut self) -> &mut u64 {
+        &mut self.owed
     }
 }
 

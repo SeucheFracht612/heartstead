@@ -14,21 +14,26 @@ use crate::workspace::{Package, packages};
 /// What the code of mods is compiled for.
 pub const MOD_TARGET: &str = "wasm32-unknown-unknown";
 const PROFILE: &str = "mods";
+/// The folders of a mod that can have code, and the file that is made of each.
+pub(crate) const PARTS: [(&str, &str); 2] = [("code", "server.wasm"), ("world", "world.wasm")];
 
-/// Builds the code of all mods in this folder, and puts a `server.wasm` next to each. A file that
-/// would not change is left alone. Mods without code are skipped.
+/// Builds the code of all mods in this folder, and puts a `server.wasm` or `world.wasm` next to
+/// it. A file that would not change is left alone. Mods without code are skipped.
 ///
 /// Cargo writes its messages where they always go.
 pub fn build_mods(folder: &Path) -> Result<(), String> {
     let (root, packages) = packages().map_err(|error| error.to_string())?;
     let folder = clean(folder)?;
-    let is_inside = |package: &&Package| {
-        let code = package.manifest.parent().and_then(|code| clean(code).ok());
-        let is_code = |code: &PathBuf| code.file_name().is_some_and(|name| name == "code");
-        let folder_of = |code: PathBuf| Some(code.parent()?.parent()?.to_owned());
-        code.filter(is_code).and_then(folder_of) == Some(folder.clone())
+    // Which file belongs to a package, if it is the code of one of these mods.
+    let file = |package: &Package| {
+        let code = clean(package.manifest.parent()?).ok()?;
+        let (_, built) = PARTS.iter().find(|(name, _)| code.ends_with(name))?;
+        let one = code.parent()?;
+        (one.parent()? == folder).then(|| one.join(built))
     };
-    let mods: Vec<_> = packages.iter().filter(is_inside).collect();
+    let mods: Vec<_> = (packages.iter())
+        .filter_map(|package| Some((package, file(package)?)))
+        .collect();
     if mods.is_empty() {
         return Ok(());
     }
@@ -45,7 +50,7 @@ pub fn build_mods(folder: &Path) -> Result<(), String> {
         .arg(&target)
         // Nobody who gets the mod has to know where it was built. It also makes messages short.
         .env("CARGO_ENCODED_RUSTFLAGS", short_paths(&root));
-    for one in &mods {
+    for (one, _) in &mods {
         cargo.args(["--package", &one.name]);
     }
     let status = cargo.status();
@@ -56,14 +61,11 @@ pub fn build_mods(folder: &Path) -> Result<(), String> {
     }
 
     let built = target.join(MOD_TARGET).join(PROFILE);
-    for one in mods {
+    for (one, file) in mods {
         let library = one.library.as_deref();
         let library = library.ok_or_else(|| format!("{} is not a library", one.name))?;
         let module = built.join(format!("{library}.wasm"));
-        let folder = one.manifest.parent().and_then(Path::parent);
-        let folder = folder.expect("the code is in the folder of a mod");
-        pack(&module, &folder.join("server.wasm"))
-            .map_err(|error| format!("{}: {error}", one.dir))?;
+        pack(&module, &file).map_err(|error| format!("{}: {error}", one.dir))?;
     }
     Ok(())
 }
@@ -96,8 +98,9 @@ fn pack(module: &Path, to: &Path) -> Result<(), String> {
     let mut encoder = ComponentEncoder::default();
     let packed = encoder.validate(true).module(&module);
     let packed = packed.and_then(|encoder| encoder.encode());
-    let packed =
-        packed.map_err(|error| format!("does it use `heartstead::register!`? {error:#}"))?;
+    let packed = packed.map_err(|error| {
+        format!("does it use `heartstead::register!` or `register_world!`? {error:#}")
+    })?;
     if fs::read(to).is_ok_and(|old| old == packed) {
         return Ok(());
     }

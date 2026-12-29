@@ -8,27 +8,40 @@ use std::fmt;
 use semver::{Version, VersionReq};
 use wasmtime::{
     AsContext, AsContextMut, Config, Engine, ResourceLimiter, Store, StoreContextMut, Trap,
-    WasmBacktrace, WasmBacktraceDetails, component::Component,
+    WasmBacktrace, WasmBacktraceDetails,
+    component::{Component, ComponentNamedList, Lift, LinkerInstance, Lower},
 };
 
-/// How many bytes a mod can hand over in one call to the engine.
-const MAX_HANDED_OVER: usize = 256 << 10;
+use crate::source::{CODE, WORLD};
+
 /// For the stack of a mod, in bytes.
 const MAX_STACK: usize = 512 << 10;
 /// Tables and memories that one mod can have. What the compiler builds needs one or two.
 const MAX_PARTS: usize = 16;
 /// Entries of a table. There is about one for each function whose address is taken.
 const MAX_ENTRIES: usize = 100_000;
+// How many instructions a call to the engine counts as. Measured, so that a mod cannot take longer
+// by calling the engine than by calculating.
+
+/// For anything at all.
+const CALL: u64 = 1_000;
+/// For one value of a list.
+pub const ENTRY: u64 = 500;
+/// For each byte of texts and similar.
+const BYTE: u64 = 2;
+
 /// How many functions a message about a crash names.
 const MAX_FRAMES: usize = 3;
 
-/// How much code can use up.
+/// How much a call of code can use up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
-    /// Per call. The same call always needs the same number, on every computer.
+    /// The same call always needs the same number, on every computer.
     pub instructions: u64,
-    /// Bytes of memory.
+    /// Bytes of memory. What it has needed before counts, too.
     pub memory: usize,
+    /// How many bytes it can hand over to the engine at once.
+    pub handed_over: usize,
 }
 
 impl Default for Limits {
@@ -36,6 +49,7 @@ impl Default for Limits {
         Self {
             instructions: 500_000_000,
             memory: 64 << 20,
+            handed_over: 256 << 10,
         }
     }
 }
@@ -81,16 +95,27 @@ impl Interface {
     }
 }
 
-/// Everything that runs code with the same limits. Copies share what they have compiled.
+/// Runs code. Copies share what they have compiled.
 #[derive(Clone)]
 pub struct Runtime {
     engine: Engine,
-    limits: Limits,
+}
+
+/// What happens to floating-point values that are no numbers. Computers have many of them, and may
+/// disagree about which one they mean.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoNumber {
+    /// Whatever the processor does. The code must not look at their bits.
+    AsItComes,
+    /// They are all the same one. This makes calculating much slower.
+    Same,
 }
 
 /// What belongs to a running mod.
 pub struct Inside<T> {
     pub data: T,
+    /// For the current call, or the last one.
+    limits: Limits,
     memory: Memory,
 }
 
@@ -114,17 +139,18 @@ impl fmt::Display for Stopped {
 impl std::error::Error for Stopped {}
 
 impl Runtime {
-    pub fn new(limits: Limits) -> Self {
+    pub fn new(no_number: NoNumber) -> Self {
         let mut config = Config::new();
         config
             .wasm_component_model(true)
             .consume_fuel(true)
             // Its results may be different on another computer.
             .wasm_relaxed_simd(false)
+            .cranelift_nan_canonicalization(no_number == NoNumber::Same)
             .wasm_backtrace_details(WasmBacktraceDetails::Enable)
             .max_wasm_stack(MAX_STACK);
         let engine = Engine::new(&config).expect("these settings fit together");
-        Self { engine, limits }
+        Self { engine }
     }
 
     pub fn engine(&self) -> &Engine {
@@ -145,26 +171,39 @@ impl Runtime {
         Ok(component)
     }
 
-    /// A place where one mod can run.
+    /// A place where one mod can run. Nothing can happen there before the first
+    /// [`refill`](Self::refill).
     pub fn store<T: 'static>(&self, data: T) -> Store<Inside<T>> {
+        let nothing = Limits {
+            instructions: 0,
+            memory: 0,
+            handed_over: 0,
+        };
         let memory = Memory {
-            max: self.limits.memory,
+            max: 0,
             used: 0,
             refused: false,
         };
-        let mut store = Store::new(&self.engine, Inside { data, memory });
+        let inside = Inside {
+            data,
+            limits: nothing,
+            memory,
+        };
+        let mut store = Store::new(&self.engine, inside);
         store.limiter(|inside| &mut inside.memory);
-        store.set_hostcall_fuel(MAX_HANDED_OVER);
         store
     }
 
-    /// Before every call: gives it everything that a call can use up.
-    pub fn refill<T: 'static>(&self, store: &mut Store<Inside<T>>) {
-        let instructions = self.limits.instructions;
+    /// Before every call: gives it everything that this call can use up.
+    pub fn refill<T: 'static>(&self, store: &mut Store<Inside<T>>, limits: Limits) {
         store
-            .set_fuel(instructions)
+            .set_fuel(limits.instructions)
             .expect("it counts instructions");
-        store.data_mut().memory.refused = false;
+        store.set_hostcall_fuel(limits.handed_over);
+        let inside = store.data_mut();
+        inside.limits = limits;
+        inside.memory.max = limits.memory;
+        inside.memory.refused = false;
     }
 
     /// Why a call has not come to its end, in words for the author of the mod.
@@ -172,18 +211,19 @@ impl Runtime {
         if let Some(Stopped(why)) = error.downcast_ref() {
             return why.clone();
         }
+        let limits = &store.data().limits;
         let what = match error.downcast_ref::<Trap>() {
             Some(Trap::OutOfFuel) => {
-                let instructions = self.limits.instructions;
+                let instructions = limits.instructions;
                 format!("it needs more than {instructions} instructions")
             }
             Some(Trap::StackOverflow) => "functions call each other without end".to_owned(),
             Some(Trap::HostcallFuelExhausted) => {
-                let most = MAX_HANDED_OVER >> 10;
+                let most = limits.handed_over >> 10;
                 format!("it hands over more than {most} KiB at once")
             }
             Some(Trap::UnreachableCodeReached) if store.data().memory.refused => {
-                let memory = self.limits.memory >> 20;
+                let memory = limits.memory >> 20;
                 format!("it needs more than {memory} MiB of memory")
             }
             Some(trap) => trap.to_string(),
@@ -203,7 +243,9 @@ fn places(backtrace: &WasmBacktrace) -> Vec<String> {
     let places = symbols.filter_map(|symbol| {
         let (file, line) = (symbol.file()?.replace('\\', "/"), symbol.line()?);
         let name = symbol.name().unwrap_or("a function");
-        let is_own = file.contains("/code/");
+        let is_own = [CODE, WORLD]
+            .iter()
+            .any(|part| file.contains(&format!("/{part}/")));
         is_own.then(|| format!("{name} ({file}:{line})"))
     });
     places.take(MAX_FRAMES).collect()
@@ -211,7 +253,7 @@ fn places(backtrace: &WasmBacktrace) -> Vec<String> {
 
 /// Takes instructions away for something that the engine does for a mod. Ends the call if there
 /// are not enough left.
-pub fn charge<T: 'static>(
+fn charge<T: 'static>(
     store: &mut StoreContextMut<'_, Inside<T>>,
     instructions: u64,
 ) -> wasmtime::Result<()> {
@@ -222,6 +264,65 @@ pub fn charge<T: 'static>(
         Some(_) => Ok(()),
         None => Err(Trap::OutOfFuel.into()),
     }
+}
+
+/// What belongs to a running mod, if the engine does things for it.
+pub trait Owes {
+    /// How many instructions the current call to the engine counts as, on top of its fixed part.
+    fn owed(&mut self) -> &mut u64;
+
+    fn owe_bytes(&mut self, count: usize) {
+        *self.owed() += BYTE * count as u64;
+    }
+}
+
+/// Offers a function that returns something to mods.
+pub fn offer<T, P, R>(
+    to: &mut LinkerInstance<'_, Inside<T>>,
+    name: &str,
+    cost: u64,
+    run: impl Fn(&mut T, P) -> wasmtime::Result<R> + Send + Sync + 'static,
+) -> wasmtime::Result<()>
+where
+    T: Owes + 'static,
+    P: ComponentNamedList + Lift + 'static,
+    (R,): ComponentNamedList + Lower + 'static,
+{
+    offer_all(to, name, cost, move |guest, params| {
+        Ok((run(guest, params)?,))
+    })
+}
+
+/// Offers a function that returns any number of things. What it needs is taken from the
+/// instructions of the mod: a part before, and afterwards what it owes.
+pub fn offer_all<T, P, R>(
+    to: &mut LinkerInstance<'_, Inside<T>>,
+    name: &str,
+    cost: u64,
+    run: impl Fn(&mut T, P) -> wasmtime::Result<R> + Send + Sync + 'static,
+) -> wasmtime::Result<()>
+where
+    T: Owes + 'static,
+    P: ComponentNamedList + Lift + 'static,
+    R: ComponentNamedList + Lower + 'static,
+{
+    to.func_wrap(
+        name,
+        move |mut store: StoreContextMut<'_, Inside<T>>, params: P| {
+            charge(&mut store, CALL + cost)?;
+            let guest = &mut store.data_mut().data;
+            *guest.owed() = 0;
+            let result = run(guest, params)?;
+            let owed = *guest.owed();
+            charge(&mut store, owed)?;
+            Ok(result)
+        },
+    )
+}
+
+/// Ends the call. The author of the mod gets this text.
+pub fn stop(why: impl Into<String>) -> wasmtime::Error {
+    Stopped(why.into()).into()
 }
 
 impl ResourceLimiter for Memory {
@@ -314,13 +415,14 @@ mod tests {
 
     #[test]
     fn a_call_ends_as_soon_as_the_engine_has_used_up_its_instructions() {
-        let runtime = Runtime::new(Limits {
-            instructions: 1000,
-            ..Limits::default()
-        });
+        let runtime = Runtime::new(NoNumber::AsItComes);
         let mut store = runtime.store(());
         for _ in 0..2 {
-            runtime.refill(&mut store);
+            let limits = Limits {
+                instructions: 1000,
+                ..Limits::default()
+            };
+            runtime.refill(&mut store, limits);
             assert!(charge(&mut store.as_context_mut(), 400).is_ok());
             assert!(charge(&mut store.as_context_mut(), 600).is_ok());
             let error = charge(&mut store.as_context_mut(), 1).unwrap_err();
@@ -348,7 +450,7 @@ mod tests {
 
     #[test]
     fn code_that_could_do_something_else_on_other_computers_is_refused() {
-        let runtime = Runtime::new(Limits::default());
+        let runtime = Runtime::new(NoNumber::AsItComes);
         let interface = Interface::of("package some:thing@0.1.0;").unwrap();
         // Two constants of 16 bytes, one of the two operations, and nothing remains.
         let constants = [[0xfd, 0x0c].as_slice(), &[7; 16]].concat().repeat(2);
@@ -364,7 +466,7 @@ mod tests {
 
     #[test]
     fn whatever_is_no_code_is_refused() {
-        let runtime = Runtime::new(Limits::default());
+        let runtime = Runtime::new(NoNumber::AsItComes);
         let interface = Interface::of("package some:thing@0.1.0;").unwrap();
         // The beginning of a module, which is not a component.
         let module = b"\0asm\x01\0\0\0";

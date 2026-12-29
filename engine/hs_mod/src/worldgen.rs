@@ -32,6 +32,8 @@ use crate::{
 };
 
 mod shelf;
+#[cfg(feature = "wasm")]
+mod wasm;
 mod work;
 
 use shelf::{Shelf, Taken};
@@ -39,6 +41,10 @@ use work::{Ground, Halt, Held, Near, WorkKind};
 
 pub use shelf::Pending;
 pub use work::{Area, Halted, Solids, Work};
+
+/// Why a call ends that asks for something at the wrong time.
+pub const NOT_AT_THE_START: &str = "only `start` can ask for what the mods define";
+pub const NOT_YET: &str = "`start` cannot look at the world, because it is not made yet";
 
 /// How far features can look around, in metres.
 pub const MAX_LOOKS: u32 = CHUNK_SIZE as u32;
@@ -69,8 +75,12 @@ pub struct Settings {
     pub kept_bytes: usize,
     /// How many refined voxels a chunk can have.
     pub max_refined: usize,
-    /// Whether a copy of a generator is used more than once. Only a test needs anything else.
+    /// Whether a copy of a generator is used more than once. It should make no difference except
+    /// that it is much faster.
     pub reuse: bool,
+    /// Whether all floating-point values that are no numbers become the same one. It should make
+    /// no difference except that it is much slower.
+    pub same_nan: bool,
 }
 
 impl Default for Settings {
@@ -85,6 +95,7 @@ impl Default for Settings {
             kept_bytes: 64 << 20,
             max_refined: DEFAULT_MAX_REFINED,
             reuse: true,
+            same_nan: false,
         }
     }
 }
@@ -128,8 +139,9 @@ pub struct Questions {
 pub trait Code: Send + Sync {
     /// Starts a new copy with nothing in its memory. Fails in words for the author of the mod.
     ///
-    /// The same code always has to want the same and to ask the same.
-    fn start(&self, seed: Seed, questions: &mut Questions) -> Result<Started, String>;
+    /// The same code always has to want the same and to ask the same. It hands back the questions,
+    /// whatever happens.
+    fn start(&self, seed: Seed, questions: Questions) -> (Questions, Result<Started, String>);
 
     /// Two generators are the same if this is the same.
     fn content(&self) -> &[u8];
@@ -258,9 +270,17 @@ struct Which {
     function: usize,
 }
 
+/// What is known from earlier tries of the same.
+#[derive(Default)]
+struct Attempt {
+    held: Held,
+    /// Copies that have worked before are not good enough.
+    only_new_copies: bool,
+}
+
 /// Why an area has no terrain yet.
 enum Unshaped {
-    Needs(Vec<PlanKey>),
+    Again(Vec<PlanKey>),
     Failed(Failure),
 }
 
@@ -453,9 +473,12 @@ impl Worldgen {
     /// voxels in a chunk. Refined voxels show their parents.
     ///
     /// # Panics
-    /// If the step is not 1, 2, 4, or another power of two up to 256.
+    /// If the step is not 1, 2, 4, or another power of two up to 256, or if `low` is not a
+    /// multiple of it. Everybody has to ask for the same places, because generators are only
+    /// exact at some of them.
     pub fn samples(&self, low: [i64; 3], step: i64) -> Result<Solids, Failure> {
         assert!((1..=MAX_STEP).contains(&step) && step.count_ones() == 1);
+        assert!(low.iter().all(|n| n.rem_euclid(step) == 0));
         let size = CHUNK_SIZE as usize;
         let ground = waited(self.0.shaped(Area { low, size, step }))?;
         Ok(ground.solids)
@@ -510,20 +533,19 @@ fn waited<T>(result: Result<T, Missing>) -> Result<T, Failure> {
 }
 
 fn start(code: &dyn Code, seed: Seed, lookup: &Lookup) -> (Result<Started, String>, u64) {
-    let mut questions = Questions {
+    let questions = Questions {
         lookup: lookup.clone(),
         asked: FixedHasher::default(),
     };
-    let started = code.start(seed, &mut questions);
+    // Otherwise, two mods that use the same names would have trees in the same places.
+    let seed = seed.derive(lookup.id());
+    let (questions, started) = code.start(seed, questions);
     (started, questions.asked.finish())
 }
 
 impl Generator {
-    /// A copy that can work. Fails in words for the author of the mod.
-    fn copy(&self, seed: Seed) -> Result<Box<dyn Running>, String> {
-        if let Some(copy) = self.idle.lock().expect(NEVER_POISONED).pop() {
-            return Ok(copy);
-        }
+    /// Fails in words for the author of the mod.
+    fn new_copy(&self, seed: Seed) -> Result<Box<dyn Running>, String> {
         let (started, asked) = start(&*self.code, seed, &self.lookup);
         let started = started.map_err(|why| format!("it does not start again: {why}"))?;
         if started.handlers != *self.handlers || asked != self.asked {
@@ -536,11 +558,11 @@ impl Generator {
 const NEVER_POISONED: &str = "nothing can panic while this is locked";
 
 impl Inner {
-    /// Calls one function. If plans are missing, it has to be called again with them.
+    /// Calls one function. Maybe it has to be called again, and then with these plans.
     fn call<T>(
         &self,
         which: Which,
-        held: &mut Held,
+        attempt: &mut Attempt,
         kind: WorkKind,
         run: impl FnOnce(&mut dyn Running, Work) -> (Work, Result<T, Fault>),
     ) -> Result<(WorkKind, T), Halt> {
@@ -550,7 +572,11 @@ impl Inner {
             function,
         } = which;
         let generator = &self.generators[by];
-        let mut copy = generator.copy(self.seed).map_err(Halt::Wrong)?;
+        let idle = generator.idle.lock().expect(NEVER_POISONED).pop();
+        let idle = idle.filter(|_| !attempt.only_new_copies);
+        let is_new = idle.is_none();
+        let copy = idle.map_or_else(|| generator.new_copy(self.seed), Ok);
+        let mut copy = copy.map_err(Halt::Wrong)?;
         let work = Work {
             by,
             handlers: generator.handlers.clone(),
@@ -559,7 +585,7 @@ impl Inner {
                 _ => generator.handlers.plans.len(),
             },
             plans: self.plans.clone(),
-            held: std::mem::take(held),
+            held: std::mem::take(&mut attempt.held),
             kind,
             halt: None,
             materials: self.materials,
@@ -567,13 +593,19 @@ impl Inner {
             instructions: 0,
         };
         let (work, result) = run(&mut *copy, work);
-        *held = work.held;
+        attempt.held = work.held;
         let is_broken = work.halt.is_some() || matches!(result, Err(Fault::Broken(_)));
         if self.settings.reuse && !is_broken {
             generator.idle.lock().expect(NEVER_POISONED).push(copy);
         }
         if let Some(halt) = work.halt {
             return Err(halt);
+        }
+        if !is_new && matches!(result, Err(Fault::Broken(_))) {
+            // What counts is what a new copy does. This one may have run out of memory because of
+            // everything that it has done before.
+            attempt.only_new_copies = true;
+            return Err(Halt::Again(vec![]));
         }
         let used = &generator.used[stage as usize][function];
         used.calls.fetch_add(1, Ordering::Relaxed);
@@ -596,11 +628,16 @@ impl Inner {
     }
 
     /// Gets plans that a call needs.
-    fn hold(&self, held: &mut Held, keys: Vec<PlanKey>, patience: Patience) -> Result<(), Missing> {
+    fn hold(
+        &self,
+        attempt: &mut Attempt,
+        keys: Vec<PlanKey>,
+        patience: Patience,
+    ) -> Result<(), Missing> {
         let mut waits = None;
         for key in keys {
             match self.plan(key, patience) {
-                Ok(plan) => _ = held.insert(key, plan),
+                Ok(plan) => _ = attempt.held.insert(key, plan),
                 // Meanwhile, this thread can make the others.
                 Err(Missing::Waits(pending)) => waits = Some(pending),
                 // The first failure counts, so that it is the same one every time.
@@ -618,7 +655,7 @@ impl Inner {
             stage: Stage::Plan,
             function: plan,
         };
-        let mut held = Held::default();
+        let mut attempt = Attempt::default();
         loop {
             let ticket = match self.plans.take(key) {
                 Taken::Made(plan) => return plan.map_err(Missing::Failed),
@@ -629,15 +666,15 @@ impl Inner {
                 Taken::Pending(pending) => return Err(Missing::Waits(pending)),
                 Taken::Yours(ticket) => ticket,
             };
-            let made = self.call(which, &mut held, WorkKind::Thinking, |copy, work| {
+            let made = self.call(which, &mut attempt, WorkKind::Thinking, |copy, work| {
                 copy.plan(plan, cell, work)
             });
             let most = self.settings.limits.plan_bytes;
             let made = match made {
-                Err(Halt::Needs(keys)) => {
+                Err(Halt::Again(keys)) => {
                     // It only depends on plans that were declared before it, so this ends.
                     drop(ticket);
-                    self.hold(&mut held, keys, patience)?;
+                    self.hold(&mut attempt, keys, patience)?;
                     continue;
                 }
                 Err(Halt::Wrong(why)) => Err(why),
@@ -658,7 +695,7 @@ impl Inner {
 
     /// The terrain of a chunk.
     fn terrain(&self, at: ChunkPos, patience: Patience) -> Result<Chunk, Missing> {
-        let mut held = Held::default();
+        let mut attempt = Attempt::default();
         loop {
             let ticket = match self.terrain.take(at) {
                 Taken::Made(chunk) => return chunk.map_err(Missing::Failed),
@@ -670,14 +707,14 @@ impl Inner {
                 Taken::Yours(ticket) => ticket,
             };
             let area = Area::chunks(at, 1);
-            let made = self.shape(area, &mut held).and_then(|(ground, last)| {
+            let made = self.shape(area, &mut attempt).and_then(|(ground, last)| {
                 let chunks = self.cut(ground, 1, last, area);
                 chunks.map(only).map_err(Unshaped::Failed)
             });
             let made = match made {
-                Err(Unshaped::Needs(keys)) => {
+                Err(Unshaped::Again(keys)) => {
                     drop(ticket);
-                    self.hold(&mut held, keys, patience)?;
+                    self.hold(&mut attempt, keys, patience)?;
                     continue;
                 }
                 Err(Unshaped::Failed(failure)) => Err(failure),
@@ -702,18 +739,18 @@ impl Inner {
 
     /// Lets every mod shape an area. Fails with the plans that are missing, or with what is wrong.
     /// Also returns the last function that has worked on it.
-    fn shape(&self, area: Area, held: &mut Held) -> Result<(Ground, Which), Unshaped> {
+    fn shape(&self, area: Area, attempt: &mut Attempt) -> Result<(Ground, Which), Unshaped> {
         let mut ground = Ground::empty();
         let mut last = None;
         for which in self.functions(Stage::Terrain) {
             let kind = WorkKind::Terrain(area, ground);
-            let made = self.call(which, held, kind, |copy, work| {
+            let made = self.call(which, attempt, kind, |copy, work| {
                 copy.terrain(which.function, work)
             });
             ground = match made {
                 Ok((WorkKind::Terrain(_, ground), ())) => ground,
                 Ok(_) => unreachable!("it keeps its kind"),
-                Err(Halt::Needs(keys)) => return Err(Unshaped::Needs(keys)),
+                Err(Halt::Again(keys)) => return Err(Unshaped::Again(keys)),
                 Err(Halt::Wrong(why)) => {
                     let failure = self.failure(which, place_of(area), &why);
                     return Err(Unshaped::Failed(failure));
@@ -730,11 +767,11 @@ impl Inner {
     }
 
     fn shaped_by(&self, area: Area) -> Result<(Ground, Which), Missing> {
-        let mut held = Held::default();
+        let mut attempt = Attempt::default();
         loop {
-            match self.shape(area, &mut held) {
+            match self.shape(area, &mut attempt) {
                 Ok(done) => return Ok(done),
-                Err(Unshaped::Needs(keys)) => self.hold(&mut held, keys, Patience::Wait)?,
+                Err(Unshaped::Again(keys)) => self.hold(&mut attempt, keys, Patience::Wait)?,
                 Err(Unshaped::Failed(failure)) => return Err(Missing::Failed(failure)),
             }
         }
@@ -767,7 +804,7 @@ impl Inner {
             return Ok(own);
         }
         let area = Area::chunks(at, count);
-        let mut held = Held::default();
+        let mut attempt = Attempt::default();
         'again: loop {
             let mut ground = work::join(&own, count);
             let mut last = None;
@@ -778,14 +815,14 @@ impl Inner {
                     near: near.clone(),
                     looks: looks(which),
                 };
-                let made = self.call(which, &mut held, kind, |copy, work| {
+                let made = self.call(which, &mut attempt, kind, |copy, work| {
                     copy.features(which.function, work)
                 });
                 ground = match made {
                     Ok((WorkKind::Features { ground, .. }, ())) => ground,
                     Ok(_) => unreachable!("it keeps its kind"),
-                    Err(Halt::Needs(keys)) => {
-                        self.hold(&mut held, keys, patience)?;
+                    Err(Halt::Again(keys)) => {
+                        self.hold(&mut attempt, keys, patience)?;
                         continue 'again;
                     }
                     Err(Halt::Wrong(why)) => {
@@ -834,9 +871,9 @@ impl Inner {
                 place: "the beginning".into(),
             }));
         };
-        let mut held = Held::default();
+        let mut attempt = Attempt::default();
         loop {
-            let made = self.call(which, &mut held, WorkKind::Thinking, |copy, work| {
+            let made = self.call(which, &mut attempt, WorkKind::Thinking, |copy, work| {
                 copy.beginning(work)
             });
             let why = match made {
@@ -844,8 +881,8 @@ impl Inner {
                     Ok(place) => return Ok(place),
                     Err(error) => error.to_string(),
                 },
-                Err(Halt::Needs(keys)) => {
-                    self.hold(&mut held, keys, Patience::Wait)?;
+                Err(Halt::Again(keys)) => {
+                    self.hold(&mut attempt, keys, Patience::Wait)?;
                     continue;
                 }
                 Err(Halt::Wrong(why)) => why,

@@ -51,22 +51,14 @@ impl<M: Mod> Game<M> {
     /// folder.
     #[expect(clippy::new_without_default, reason = "it reads files and can fail")]
     pub fn new() -> Self {
-        let code = env::var("CARGO_MANIFEST_DIR").expect("tests of a mod are started by Cargo");
-        let code = PathBuf::from(code);
-        let folder = code.parent().expect("the code is in the folder of a mod");
-        let mods = folder.parent().expect("a mod is in a folder of mods");
-        let name = folder.file_name().and_then(|name| name.to_str());
-        Self::with(mods.to_owned(), name.expect("the name is Unicode"))
+        let (mods, name) = own_mod();
+        Self::with(mods, &name)
     }
 
     /// A game with the mods in this folder, of which the one in `name` has code.
     #[doc(hidden)]
     pub fn with(mods: PathBuf, name: &str) -> Self {
-        let content = Content::load(&[mods]).unwrap_or_else(|problems| panic!("{problems}"));
-        let ends = format!("/{name}");
-        let by = (content.mods().iter()).position(|one| one.folder.ends_with(&ends));
-        let by = by.expect("the mod is in the folder");
-        let content = Arc::new(content);
+        let (content, by) = load(mods, name);
         let access = Arc::new(Access::new(content.clone(), by));
 
         let rules = Rules {
@@ -209,6 +201,26 @@ impl<M: Mod> Game<M> {
         let mover = mover.unwrap_or_else(|problem| panic!("{problem}"));
         self.world.join(player, mover);
     }
+}
+
+/// The mod whose code is being tested: the folder with all mods, and the name of its own.
+pub(crate) fn own_mod() -> (PathBuf, String) {
+    let code = env::var("CARGO_MANIFEST_DIR").expect("tests of a mod are started by Cargo");
+    let code = PathBuf::from(code);
+    let folder = code.parent().expect("the code is in the folder of a mod");
+    let mods = folder.parent().expect("a mod is in a folder of mods");
+    let name = folder.file_name().and_then(|name| name.to_str());
+    let name = name.expect("the name is Unicode");
+    (mods.to_owned(), name.to_owned())
+}
+
+/// All mods in a folder, and which of them has this name.
+pub(crate) fn load(mods: PathBuf, name: &str) -> (Arc<Content>, usize) {
+    let content = Content::load(&[mods]).unwrap_or_else(|problems| panic!("{problems}"));
+    let ends = format!("/{name}");
+    let by = (content.mods().iter()).position(|one| one.folder.ends_with(&ends));
+    let by = by.expect("the mod is in the folder");
+    (Arc::new(content), by)
 }
 
 /// The code of a mod as a part of this program.

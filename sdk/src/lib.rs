@@ -42,6 +42,7 @@ pub mod testing;
 mod types;
 mod value;
 mod world;
+pub mod worldgen;
 
 pub use hs_core::{
     hash,
@@ -53,6 +54,14 @@ pub use start::{Mod, Start};
 pub use types::{Brick, Caller, Cell, Change, Error, Material, Place, Player, Result, Target};
 pub use value::{PlayerValue, Property, Value, WorldValue};
 pub use world::{World, log};
+
+/// Sines, powers, logarithms, and so on. In contrast to those of the standard library, they give
+/// the same result on every computer.
+///
+/// They have the names of C: `sinf` is for `f32`, and `sin` is for `f64`.
+pub mod math {
+    pub use libm::*;
+}
 
 /// What almost every mod uses.
 pub mod prelude {

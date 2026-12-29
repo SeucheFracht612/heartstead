@@ -28,7 +28,7 @@ use bindings::heartstead::server::{content, game, report, types};
 pub mod bindings {
     wit_bindgen::generate!({
         world: "server-mod",
-        path: "../wit",
+        path: "../wit/server.wit",
         pub_export_macro: true,
         default_bindings_module: "heartstead::internal::bindings",
     });
@@ -48,7 +48,7 @@ impl<M: Mod> Exports<M> {
     }
 
     pub fn start(&self) -> Result<types::Handlers, String> {
-        panic::set_hook(Box::new(stop));
+        panic::set_hook(Box::new(|info| report::stop(&describe(info))));
         let running = Running::start().map_err(|error| error.0)?;
         let names = running.names();
         let is_first = self.0.set(running).is_ok();
@@ -91,15 +91,15 @@ impl<M: Mod> Exports<M> {
     }
 }
 
-/// Otherwise, nobody would ever see why a mod has crashed.
-fn stop(info: &PanicHookInfo<'_>) {
+/// Why a mod has crashed. Otherwise, nobody would ever see it.
+pub(crate) fn describe(info: &PanicHookInfo<'_>) -> String {
     let what = info.payload_as_str().unwrap_or("it panicked");
     match info.location() {
         Some(at) => {
             let file = at.file().replace('\\', "/");
-            report::stop(&format!("{file}:{}: {what}", at.line()));
+            format!("{file}:{}: {what}", at.line())
         }
-        None => report::stop(what),
+        None => what.to_owned(),
     }
 }
 

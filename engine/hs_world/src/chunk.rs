@@ -235,6 +235,19 @@ impl Chunk {
         }
     }
 
+    /// The first voxel, by index, whose solid content is not the same. Ignores fluid.
+    pub fn first_difference(&self, other: &Self) -> Option<LocalPos> {
+        if self.same_solids(other) {
+            return None;
+        }
+        let places = (0..LocalPos::COUNT).filter_map(LocalPos::from_index);
+        let mut places = places.filter(|at| {
+            self.solids.get(at.index()) != other.solids.get(at.index())
+                || self.brick(*at) != other.brick(*at)
+        });
+        places.next()
+    }
+
     /// Uses as little memory as possible without changing the content.
     ///
     /// This takes a while. Do it in the background with a copy of the chunk.

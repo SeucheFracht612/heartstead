@@ -36,7 +36,10 @@ pub struct Mod {
     pub needs: BTreeSet<String>,
     /// The mods that it knows, but which may be missing.
     pub optional: BTreeSet<String>,
+    /// What runs while somebody plays.
     pub code: Module,
+    /// What makes the world.
+    pub world: Module,
 }
 
 impl Mod {

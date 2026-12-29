@@ -17,17 +17,19 @@ pub(crate) const MAX_FILES: usize = 10_000;
 pub(crate) const MAX_DEPTH: usize = 16;
 /// Bytes per file.
 const MAX_FILE: u64 = 4 << 20;
-/// Bytes of the code of a mod.
+/// Bytes of each file with code of a mod.
 const MAX_CODE: u64 = 32 << 20;
 /// Bytes of all files of all mods.
 const MAX_TOTAL: u64 = 256 << 20;
 
 pub(crate) const MANIFEST: &str = "mod.toml";
 pub(crate) const DATA: &str = "data";
-/// The code of a mod as its author wrote it.
+/// The code of a mod as its author wrote it, and what was built from it.
 pub(crate) const CODE: &str = "code";
-/// What was built from it.
-pub(crate) const BUILT: &str = "server.wasm";
+pub(crate) const BUILT_CODE: &str = "server.wasm";
+/// The same for the code that makes the world.
+pub(crate) const WORLD: &str = "world";
+pub(crate) const BUILT_WORLD: &str = "world.wasm";
 
 /// The files of one mod.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -37,17 +39,20 @@ pub struct Source {
     /// The content of `mod.toml`, and of everything below `data`. Their paths start in the folder
     /// of the mod and use `/`.
     pub files: BTreeMap<String, String>,
+    /// What runs while somebody plays.
     pub code: Module,
+    /// What makes the world.
+    pub world: Module,
 }
 
-/// The code of a mod.
+/// Code of a mod.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum Module {
     #[default]
     None,
     /// It is there, but nobody has built it.
     NotBuilt,
-    /// What stands in `server.wasm`. Nobody has checked it yet.
+    /// What stands in the file. Nobody has checked it yet.
     Built(Arc<[u8]>),
 }
 
@@ -125,12 +130,19 @@ impl Reader {
         if data.exists() {
             self.read_data(&data, DATA, 0, source);
         }
-        let built = folder.join(BUILT);
-        if built.exists() {
-            let bytes = self.read_bytes(&built, BUILT, MAX_CODE, source);
-            source.code = bytes.map_or(Module::None, |bytes| Module::Built(bytes.into()));
-        } else if folder.join(CODE).exists() {
-            source.code = Module::NotBuilt;
+        source.code = self.read_module(folder, CODE, BUILT_CODE, source);
+        source.world = self.read_module(folder, WORLD, BUILT_WORLD, source);
+    }
+
+    fn read_module(&mut self, folder: &Path, code: &str, built: &str, source: &Source) -> Module {
+        let file = folder.join(built);
+        if file.exists() {
+            let bytes = self.read_bytes(&file, built, MAX_CODE, source);
+            return bytes.map_or(Module::None, |bytes| Module::Built(bytes.into()));
+        }
+        match folder.join(code).exists() {
+            true => Module::NotBuilt,
+            false => Module::None,
         }
     }
 

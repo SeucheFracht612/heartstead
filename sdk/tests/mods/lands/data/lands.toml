@@ -1,0 +1,18 @@
+[property.material]
+hardness = { type = "number", default = 1.0 }
+# What goes wrong. A test replaces it.
+trouble = { type = "text", default = "nothing" }
+
+[material.rock]
+color = "#808080"
+"lands:hardness" = 3.0
+
+[material.earth]
+color = "#604020"
+
+[material.wood]
+color = "#805020"
+"lands:hardness" = 2.0
+
+[material.leaf]
+color = "#208020"

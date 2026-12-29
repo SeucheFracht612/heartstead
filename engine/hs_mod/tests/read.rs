@@ -103,18 +103,35 @@ fn a_mod_can_have_code() {
     folder.write("c/server.wasm", [0xff]);
     folder.write("d/code/src/lib.rs", "");
     folder.write("d/server.wasm", [0xfe]);
+    // The same for the code that makes the world.
+    folder.write("a/world.wasm", [1]);
+    folder.write("c/world/src/lib.rs", "");
+    folder.write("d/world.wasm", [2]);
+    folder.write("d/world/src/lib.rs", "");
     let sources = folder.read().unwrap();
-    let codes: Vec<_> = sources.into_iter().map(|source| source.code).collect();
     let built = |byte: u8| Module::Built([byte].into());
-    let expected = [Module::None, Module::NotBuilt, built(0xff), built(0xfe)];
-    assert_eq!(codes, expected);
+    let modules = sources
+        .into_iter()
+        .map(|source| [source.code, source.world]);
+    let expected = [
+        [Module::None, built(1)],
+        [Module::NotBuilt, Module::None],
+        [built(0xff), Module::NotBuilt],
+        [built(0xfe), built(2)],
+    ];
+    assert!(modules.eq(expected));
 
-    let large = fs::File::create(folder.0.join("c/server.wasm")).unwrap();
-    large.set_len(32 << 20).unwrap();
-    folder.read().unwrap();
-    large.set_len((32 << 20) + 1).unwrap();
-    let expected = ["mods/c/server.wasm: the file has more than 32 MiB"];
-    assert_eq!(folder.read().unwrap_err(), expected);
+    for file in ["server.wasm", "world.wasm"] {
+        let path = folder.0.join("c").join(file);
+        let large = fs::File::create(&path).unwrap();
+        large.set_len(32 << 20).unwrap();
+        folder.read().unwrap();
+        large.set_len((32 << 20) + 1).unwrap();
+        let expected = [format!("mods/c/{file}: the file has more than 32 MiB")];
+        assert_eq!(folder.read().unwrap_err(), expected);
+        drop(large);
+        fs::remove_file(path).unwrap();
+    }
 }
 
 #[test]
@@ -143,9 +160,11 @@ fn every_edit_of_a_mod_can_be_noticed() {
         ("a new file", "a/data/y.toml", ""),
         ("a new folder", "a/data/deeper/x.toml", ""),
         ("code", "a/server.wasm", "1"),
+        ("code for the world", "a/world.wasm", "1"),
         ("the manifest", "a/mod.toml", "id = 1"),
         ("a new mod", "b/mod.toml", ""),
         ("code that is not built", "b/code/x.rs", ""),
+        ("the same for the world", "b/world/x.rs", ""),
     ] {
         folder.write(path, content);
         assert!(has_changed(what), "{what}");

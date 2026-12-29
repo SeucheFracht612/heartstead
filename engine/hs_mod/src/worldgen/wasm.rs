@@ -1,0 +1,452 @@
+//! Runs generators in a sandbox, and answers what they ask for.
+
+use std::{
+    mem,
+    sync::{Arc, LazyLock},
+};
+
+use hs_core::rng::Seed;
+use hs_world::material::MaterialId;
+use wasmtime::{Store, component::Linker};
+
+use super::{
+    Area, Code, Fault, FeatureKind, Halted, Handlers, Limits, NOT_AT_THE_START, NOT_YET, PlanKind,
+    Questions, Running, Settings, Solids, Started, Work, Worldgen,
+};
+use crate::{
+    access::{Plain, PlainKind},
+    content::Content,
+    problem::{Problems, Report},
+    sandbox::{self, ENTRY, Inside, Interface, NoNumber, Owes, Runtime, offer, offer_all, stop},
+    source::{BUILT_WORLD, Module, WORLD},
+};
+
+use bindings::{WorldMod, WorldModPre, heartstead::worldgen::types};
+
+mod bindings {
+    wasmtime::component::bindgen!({
+        world: "world-mod",
+        path: "../../wit/worldgen.wit",
+    });
+}
+
+static INTERFACE: LazyLock<Interface> = LazyLock::new(|| {
+    let file = include_str!("../../../../wit/worldgen.wit");
+    Interface::of(file).expect("it says which version it has")
+});
+
+// How many instructions something counts as, on top of the call itself.
+
+/// For changing one voxel.
+const CELL: u64 = 500;
+/// For changing all microvoxels of a voxel.
+const BRICK: u64 = 200_000;
+
+type InMod = Inside<Guest>;
+
+/// What belongs to a running generator.
+struct Guest {
+    task: Task,
+    /// How many instructions the current call to the engine counts as.
+    owed: u64,
+}
+
+/// What it does right now.
+enum Task {
+    Nothing,
+    Start(Questions),
+    Work(Work),
+}
+
+/// The generator of one mod.
+struct Sandboxed {
+    runtime: Runtime,
+    program: WorldModPre<InMod>,
+    bytes: Arc<[u8]>,
+    limits: Limits,
+}
+
+struct Copy {
+    runtime: Runtime,
+    limits: Limits,
+    store: Store<InMod>,
+    code: WorldMod,
+}
+
+impl Worldgen {
+    /// Loads the generators of all mods, and starts them. Reports everything that is wrong with
+    /// any of them.
+    pub fn load(content: &Arc<Content>, seed: Seed, settings: Settings) -> Result<Self, Problems> {
+        let no_number = match settings.same_nan {
+            true => NoNumber::Same,
+            false => NoNumber::AsItComes,
+        };
+        let runtime = Runtime::new(no_number);
+        let mut linker = Linker::new(runtime.engine());
+        link(&mut linker).expect("the interface has everything that is linked");
+        let report = Report::default();
+        let mut codes: Vec<(usize, Box<dyn Code>)> = vec![];
+        for (by, one) in content.mods().iter().enumerate() {
+            let bytes = match &one.world {
+                Module::None => continue,
+                Module::NotBuilt => {
+                    let how = "`cargo xtask play` builds the code of all mods and starts the game";
+                    let file = format!("{}/{WORLD}", one.folder);
+                    report.about(&file, format!("it is not built; {how}"));
+                    continue;
+                }
+                Module::Built(bytes) => bytes.clone(),
+            };
+            let program = runtime.compile(&bytes, &INTERFACE).and_then(|component| {
+                let program = linker.instantiate_pre(&component);
+                let program = program.and_then(WorldModPre::new);
+                program.map_err(|error| format!("the code does not fit: {error:#}"))
+            });
+            match program {
+                Ok(program) => {
+                    let code = Sandboxed {
+                        runtime: runtime.clone(),
+                        program,
+                        bytes,
+                        limits: settings.limits,
+                    };
+                    codes.push((by, Box::new(code)));
+                }
+                Err(why) => report.about(&format!("{}/{BUILT_WORLD}", one.folder), why),
+            }
+        }
+        report.check()?;
+        Self::new(content, seed, settings, codes)
+    }
+}
+
+/// What a call can use up that is not about chunks.
+fn limits_of_plans(limits: &Limits) -> sandbox::Limits {
+    sandbox::Limits {
+        instructions: limits.plan,
+        memory: limits.memory,
+        // If it is only a little too much, the message about plans says so.
+        handed_over: 2 * limits.plan_bytes,
+    }
+}
+
+fn limits_of_chunks(limits: &Limits, area: &Area) -> sandbox::Limits {
+    sandbox::Limits {
+        instructions: limits.chunk * area.chunk_count(),
+        memory: limits.memory,
+        // The whole area at once.
+        handed_over: 2 * area.volume() * size_of::<u16>(),
+    }
+}
+
+impl Code for Sandboxed {
+    fn start(&self, seed: Seed, questions: Questions) -> (Questions, Result<Started, String>) {
+        let mut store = self.runtime.store(Guest {
+            task: Task::Start(questions),
+            owed: 0,
+        });
+        self.runtime
+            .refill(&mut store, limits_of_plans(&self.limits));
+        let started = (self.program.instantiate(&mut store)).and_then(|code| {
+            let handlers = code
+                .heartstead_worldgen_code()
+                .call_start(&mut store, seed.0)?;
+            Ok((code, handlers))
+        });
+        let task = mem::replace(&mut store.data_mut().data.task, Task::Nothing);
+        let Task::Start(questions) = task else {
+            unreachable!("nobody has changed it");
+        };
+        let started = match started {
+            Err(error) => Err(self.runtime.explain(&store, &error)),
+            Ok((_, Err(why))) => Err(why),
+            Ok((code, Ok(handlers))) => Ok(Started {
+                handlers: from_handlers(handlers),
+                copy: Box::new(Copy {
+                    runtime: self.runtime.clone(),
+                    limits: self.limits,
+                    store,
+                    code,
+                }),
+            }),
+        };
+        (questions, started)
+    }
+
+    fn content(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
+impl Copy {
+    fn call<T>(
+        &mut self,
+        work: Work,
+        limits: sandbox::Limits,
+        run: impl FnOnce(&WorldMod, &mut Store<InMod>) -> wasmtime::Result<Result<T, String>>,
+    ) -> (Work, Result<T, Fault>) {
+        self.runtime.refill(&mut self.store, limits);
+        self.store.data_mut().data.task = Task::Work(work);
+        let result = run(&self.code, &mut self.store);
+        let task = mem::replace(&mut self.store.data_mut().data.task, Task::Nothing);
+        let Task::Work(mut work) = task else {
+            unreachable!("nobody has changed it");
+        };
+        let left = self.store.get_fuel().expect("it counts instructions");
+        work.instructions = limits.instructions - left;
+        let result = match result {
+            Ok(result) => result.map_err(Fault::Refused),
+            Err(error) => Err(Fault::Broken(self.runtime.explain(&self.store, &error))),
+        };
+        (work, result)
+    }
+
+    /// The same for an area, whose size decides how much it can use up.
+    fn change(
+        &mut self,
+        mut work: Work,
+        run: impl FnOnce(&WorldMod, &mut Store<InMod>) -> wasmtime::Result<Result<(), String>>,
+    ) -> (Work, Result<(), Fault>) {
+        let area = work.area().expect("only areas are changed");
+        let limits = limits_of_chunks(&self.limits, &area);
+        self.call(work, limits, run)
+    }
+}
+
+impl Running for Copy {
+    fn plan(&mut self, plan: usize, cell: [i64; 2], work: Work) -> (Work, Result<Vec<u8>, Fault>) {
+        let limits = limits_of_plans(&self.limits);
+        self.call(work, limits, |code, store| {
+            let [x, z] = cell;
+            let code = code.heartstead_worldgen_code();
+            code.call_make_plan(store, place(plan), types::Cell { x, z })
+        })
+    }
+
+    fn terrain(&mut self, function: usize, work: Work) -> (Work, Result<(), Fault>) {
+        self.change(work, |code, store| {
+            let code = code.heartstead_worldgen_code();
+            code.call_make_terrain(store, place(function))
+        })
+    }
+
+    fn features(&mut self, function: usize, work: Work) -> (Work, Result<(), Fault>) {
+        self.change(work, |code, store| {
+            let code = code.heartstead_worldgen_code();
+            code.call_make_features(store, place(function))
+        })
+    }
+
+    fn beginning(&mut self, work: Work) -> (Work, Result<[i64; 3], Fault>) {
+        let limits = limits_of_plans(&self.limits);
+        let (work, result) = self.call(work, limits, |code, store| {
+            code.heartstead_worldgen_code().call_find_beginning(store)
+        });
+        (work, result.map(|(x, y, z)| [x, y, z]))
+    }
+}
+
+fn place(function: usize) -> u32 {
+    u32::try_from(function).expect("their number is limited")
+}
+
+// What a generator can call
+
+fn link(linker: &mut Linker<InMod>) -> wasmtime::Result<()> {
+    let name = |interface: &str| format!("{}/{interface}@{}", INTERFACE.package, INTERFACE.version);
+
+    let mut content = linker.instance(&name("content"))?;
+    let to = &mut content;
+    offer(to, "find-material", 0, |guest, (name,): (String,)| {
+        guest.owe_bytes(name.len());
+        let material = guest.questions()?.material(&name);
+        Ok(material.map(|material| material.0))
+    })?;
+    offer(to, "has-mod", 0, |guest, (id,): (String,)| {
+        guest.owe_bytes(id.len());
+        Ok(guest.questions()?.has(&id))
+    })?;
+    offer(
+        to,
+        "get-property",
+        0,
+        |guest, (name, kind): (String, types::Kind)| {
+            guest.owe_bytes(name.len());
+            let values = guest.questions()?.property(&name, plain_kind(kind));
+            Ok(values.map(|values| {
+                let values: Vec<_> = values
+                    .into_iter()
+                    .map(|value| value.map(from_plain))
+                    .collect();
+                for value in &values {
+                    guest.owed += ENTRY;
+                    guest.owe_bytes(value.as_ref().map_or(0, size));
+                }
+                values
+            }))
+        },
+    )?;
+
+    let mut land = linker.instance(&name("land"))?;
+    let to = &mut land;
+    offer(
+        to,
+        "get-plan",
+        0,
+        |guest, (plan, cell): (u32, types::Cell)| {
+            let plan = guest.work()?.plan(plan as usize, [cell.x, cell.z]);
+            let plan = plan.map_err(halted)?;
+            guest.owe_bytes(plan.len());
+            Ok(plan.to_vec())
+        },
+    )?;
+    type Cells = (u32, types::Cell, types::Cell);
+    offer_all(to, "need-plans", 0, |guest, (plan, low, high): Cells| {
+        let (low, high) = ([low.x, low.z], [high.x, high.z]);
+        let done = guest.work()?.need_plans(plan as usize, low, high);
+        done.map_err(halted)
+    })?;
+    offer(to, "get-area", 0, |guest, (): ()| {
+        let area = guest.work()?.area().map_err(halted)?;
+        let [x, y, z] = area.low;
+        Ok(types::Area {
+            x,
+            y,
+            z,
+            size: u32::try_from(area.size).expect("this many would not fit into any memory"),
+            step: u32::try_from(area.step).expect("steps are small"),
+        })
+    })?;
+    offer(to, "get-solids", 0, |guest, (): ()| {
+        let solids = guest.work()?.solids().map_err(halted)?;
+        Ok(guest.hand_out(solids))
+    })?;
+    offer(to, "get-near", 0, |guest, (x, y, z): (i32, i32, i32)| {
+        let solids = guest.work()?.near([x, y, z]).map_err(halted)?;
+        Ok(guest.hand_out(solids))
+    })?;
+    offer_all(to, "set-solids", 0, |guest, (solids,): (types::Solids,)| {
+        let solids = match solids {
+            types::Solids::Uniform(material) => Solids::Uniform(MaterialId(material)),
+            types::Solids::Each(cells) => {
+                guest.owe_bytes(size_of_val(&cells[..]));
+                Solids::Cells(cells.into_iter().map(MaterialId).collect())
+            }
+        };
+        guest.work()?.write(solids).map_err(halted)
+    })?;
+    offer_all(
+        to,
+        "set-cell",
+        CELL,
+        |guest, (index, material): (u32, u16)| {
+            let done = (guest.work()?).write_cell(index as usize, MaterialId(material));
+            done.map_err(halted)
+        },
+    )?;
+    type Brick = (u32, u16, Vec<u16>);
+    offer_all(
+        to,
+        "set-brick",
+        BRICK,
+        |guest, (index, parent, cells): Brick| {
+            let cells: Vec<_> = cells.into_iter().map(MaterialId).collect();
+            let work = guest.work()?;
+            let done = work.write_brick(index as usize, MaterialId(parent), &cells);
+            done.map_err(halted)
+        },
+    )?;
+
+    let mut report = linker.instance(&name("report"))?;
+    offer_all(&mut report, "stop", 0, |_, (why,): (String,)| {
+        Err::<(), _>(stop(why))
+    })
+}
+
+/// The work knows why it has to end, so nobody ever reads this.
+fn halted(halted: Halted) -> wasmtime::Error {
+    stop(halted.to_string())
+}
+
+impl Guest {
+    fn questions(&mut self) -> wasmtime::Result<&mut Questions> {
+        match &mut self.task {
+            Task::Start(questions) => Ok(questions),
+            _ => Err(stop(NOT_AT_THE_START)),
+        }
+    }
+
+    fn work(&mut self) -> wasmtime::Result<&mut Work> {
+        match &mut self.task {
+            Task::Work(work) => Ok(work),
+            _ => Err(stop(NOT_YET)),
+        }
+    }
+
+    fn hand_out(&mut self, solids: Solids) -> types::Solids {
+        match solids {
+            Solids::Uniform(material) => types::Solids::Uniform(material.0),
+            Solids::Cells(cells) => {
+                self.owe_bytes(size_of_val(&cells[..]));
+                types::Solids::Each(cells.into_iter().map(|material| material.0).collect())
+            }
+        }
+    }
+}
+
+impl Owes for Guest {
+    fn owed(&mut self) -> &mut u64 {
+        &mut self.owed
+    }
+}
+
+// Types
+
+fn from_handlers(handlers: types::Handlers) -> Handlers {
+    let plan = |plan: types::PlanKind| PlanKind {
+        name: plan.name,
+        size: plan.size,
+    };
+    let feature = |feature: types::FeatureKind| FeatureKind {
+        name: feature.name,
+        looks: feature.looks,
+    };
+    Handlers {
+        plans: handlers.plans.into_iter().map(plan).collect(),
+        terrain: handlers.terrain,
+        features: handlers.features.into_iter().map(feature).collect(),
+        beginning: handlers.beginning,
+    }
+}
+
+fn plain_kind(kind: types::Kind) -> PlainKind {
+    match kind {
+        types::Kind::Boolean => PlainKind::Bool,
+        types::Kind::Integer => PlainKind::Integer,
+        types::Kind::Number => PlainKind::Number,
+        types::Kind::Text => PlainKind::Text,
+        types::Kind::Material => PlainKind::Material,
+        types::Kind::Color => PlainKind::Color,
+        types::Kind::Bytes => PlainKind::Bytes,
+    }
+}
+
+fn from_plain(value: Plain) -> types::Value {
+    match value {
+        Plain::Bool(value) => types::Value::Boolean(value),
+        Plain::Integer(number) => types::Value::Integer(number),
+        Plain::Number(number) => types::Value::Number(number),
+        Plain::Text(text) => types::Value::Text(text.to_string()),
+        Plain::Material(material) => types::Value::Material(material.0),
+        Plain::Color(color) => types::Value::Color(color.into()),
+        Plain::Bytes(bytes) => types::Value::Bytes(bytes.to_vec()),
+    }
+}
+
+fn size(value: &types::Value) -> usize {
+    match value {
+        types::Value::Text(text) => text.len(),
+        types::Value::Bytes(bytes) => bytes.len(),
+        _ => 0,
+    }
+}

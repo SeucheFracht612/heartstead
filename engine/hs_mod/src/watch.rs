@@ -6,7 +6,9 @@ use std::{
     time::SystemTime,
 };
 
-use crate::source::{BUILT, CODE, DATA, MANIFEST, MAX_DEPTH, MAX_FILES, MAX_MODS};
+use crate::source::{
+    BUILT_CODE, BUILT_WORLD, CODE, DATA, MANIFEST, MAX_DEPTH, MAX_FILES, MAX_MODS, WORLD,
+};
 
 /// Looks different as soon as anything changes that [`read`](crate::read) reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,10 +25,12 @@ pub fn stamp(folders: &[PathBuf]) -> Stamp {
         for one in entries(folder).take(MAX_MODS + 1) {
             let mut files = vec![];
             add(one.join(MANIFEST), &mut files);
-            add(one.join(BUILT), &mut files);
-            if one.join(CODE).is_dir() {
-                // What is inside only matters once it has been built.
-                files.push((one.join(CODE), 0, None));
+            for (code, built) in [(CODE, BUILT_CODE), (WORLD, BUILT_WORLD)] {
+                add(one.join(built), &mut files);
+                if one.join(code).is_dir() {
+                    // What is inside only matters once it has been built.
+                    files.push((one.join(code), 0, None));
+                }
             }
             add_all(&one.join(DATA), 0, &mut files);
             all.append(&mut files);

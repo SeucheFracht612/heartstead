@@ -2,3 +2,4 @@
 /saves/
 # Built from the code of a mod.
 server.wasm*
+world.wasm*
