@@ -13,24 +13,68 @@ What is implemented, verified, and measured. The plan is in the [Roadmap](roadma
 | 4. Server core | Done, 2026-12-28: [design](designs/04_server_core.md), [plan](plans/04_server_core.md) |
 | 5. Vulkan and debug view | Done, 2026-12-28: [design](designs/05_vulkan_and_debug_view.md), [plan](plans/05_vulkan_and_debug_view.md) |
 | 6. Meshing and streaming | Done, 2026-12-29: [design](designs/06_meshing_and_streaming.md), [plan](plans/06_meshing_and_streaming.md) |
+| 7. Movement and editing | Done, 2026-12-29, except for how it feels: [design](designs/07_movement_and_editing.md), [plan](plans/07_movement_and_editing.md) |
 
 The engine code so far:
 
 - `hs_core`: positions, IDs, time, randomness, the job pool, and budgets
-- `hs_world`: chunks, microvoxels, fluid storage, batched edits, raycasts, and chunks as bytes
+- `hs_world`: chunks, microvoxels, fluid storage, batched edits, raycasts, sweeping boxes, and chunks as bytes
+- `hs_sim`: how players move, the same for client and server
 - `hs_net`: messages, and connections inside one program that can imitate a bad network
-- `hs_server`: the world, commands, updates to clients, and loading chunks around players
-- `hs_client`: a copy of the world that follows the server, and which surfaces to redo when it changes
+- `hs_server`: the world, players, commands, updates to clients, and loading chunks around players
+- `hs_client`: a copy of the world that follows the server, the player's own steps and edits ahead of it, and which surfaces to redo
 - `hs_render`: what to draw, as plain data, the checks that every frame has to pass, and turning chunks into surfaces
 - `hs_render_vk`: draws it with Vulkan, into a window or an image
 - `hs_render_headless`: draws nothing, for tests of the client
-- `apps/client`: a window with a flying camera and the debug overlay, in a small test world with a server of its own
+- `apps/client`: a window in which you walk, dig, and build in a small test world, with a server of its own and the debug overlay
 
-Start the client with `cargo run --release -p client`. The overlay lists the controls, and `-- --help` the options. Nothing is saved yet, so every start begins with the same terrain.
+Start the client with `cargo run --release -p client`. The overlay lists the controls, and `-- --help` the options. `-- --delay 100` shows how it plays on a slow connection. Nothing is saved yet, so every start begins with the same terrain.
 
 Run `cargo xtask check` before pushing. GitHub runs the same command on Windows and Linux. The tests of the renderer need the Vulkan SDK. Without it, they are skipped and say so.
 
 After changes to the renderer or the window, also run `pwsh tools/window_test.ps1`. It needs a screen, so GitHub cannot run it.
+
+## Chunk 7: movement and editing
+
+- **Never inside anything:** random players in random mazes of voxels and microvoxels, also at the edges of the world, are never inside anything solid. A second, much simpler program checks every step.
+- **Never corrected:** with 100 to 120 ms of delay in each direction and 3% loss, three players walked, sprinted, crouched, jumped, climbed, dug, and built at random for a minute each. The server agreed with every one of their 10,800 steps, to the last bit.
+- **Agrees again after a surprise:** when players get in each other's way, or the delay is longer than the client can bridge, they are corrected. Once everything has arrived, client and server are identical again.
+- **Two blocks, never three:** pressing jump again climbs a wall of two blocks at every moment of a jump, and never one of three. Only a very short tap in the last tenth of a second comes too late.
+- **No gain from cheating:** sending twice as many steps gets a player half a second and 1% ahead. Sending none lets them fall like everyone else.
+- **Window:** 144 fps while walking, digging, and resizing. The longest gap between two pictures was 66 ms, while flying.
+- **Deliberate bugs:** at first, the tests missed 38 of 150. Of those, 29 showed gaps in the tests, now closed, and nine showed code that was not needed, now removed.
+
+Measured with `cargo bench -p hs_client` and `cargo bench -p client`, on the same machine as below.
+
+| Movement | Time |
+|---|---:|
+| One step | 0.5 us |
+| Repeating 120 steps on the client after a correction | 0.06 ms |
+| The same with 4,096 guessed microvoxels | 0.5 ms |
+
+| Tick with 8 clients, each seeing 10,625 chunks | Average |
+|---|---:|
+| Everyone walks | 0.2 ms |
+| The same, with 4 commands each, up to 100 voxels per command | 1.2 ms |
+| The same, and all moving at 32 m/s | 2.1 ms |
+| The same, and all in a new chunk on every tick | 21 ms |
+
+| From the click to the picture, on a connection without delay | Median | Longest |
+|---|---:|---:|
+| Digging a voxel | 28 ms | 29 ms |
+| A rough hole of 3 m | 49 ms | 86 ms |
+
+The voxel is guessed, so it takes no longer on a slow connection. A test with 400 ms of delay checks that.
+
+**The crash on Linux** that CI showed now and then was not ours, but we have to live with it. Before version 1.4.345, the system's Vulkan loader reads a list without protection while another thread changes it. That only happens with several renderers in one program, like in the tests. The renderer now lets only one thread at a time do any of the calls involved.
+
+A small program that does nothing but these calls crashed in 15 of 16 runs without that rule, and in none of 48 with it. There is no test for it here: our tests create graphics devices so rarely that they passed hundreds of times without the fix, too.
+
+**For later:**
+
+- Beyond about two seconds from the client to the server and back, the player is corrected all the time.
+- A rough hole usually changes more than the 4,096 cells that a client may guess. It then only shows up with the answer.
+- Everything except air is solid until materials have properties (chunk 8).
 
 ## Chunk 6: meshing and streaming
 
