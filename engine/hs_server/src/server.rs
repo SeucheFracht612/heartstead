@@ -128,6 +128,7 @@ pub struct Server {
     sessions: Vec<Session>,
     /// Whose messages are read first in the next tick.
     first: usize,
+    /// Only writes. That works with materials that it does not know.
     codec: Codec,
     loader: Option<Loader>,
 }
@@ -196,7 +197,6 @@ impl Server {
             self.world.memory.use_content(content);
             self.world.grid.set_materials(Arc::new(content.materials()));
             let rules = self.world.grid.rules();
-            self.codec = Codec::new(rules.clone());
             if let Some(loader) = &mut self.loader {
                 loader.set_rules(rules.clone());
             }

@@ -79,8 +79,6 @@ struct Sandboxed {
     runtime: Runtime,
     program: ServerModPre<InMod>,
     access: Arc<Access>,
-    /// What it wanted to handle when it started for the first time.
-    handlers: Option<Handlers>,
     /// `None` after a crash, because its memory can then hold anything.
     running: Option<(Store<InMod>, ServerMod)>,
     lines: Vec<String>,
@@ -117,7 +115,6 @@ impl Mods {
                         runtime: runtime.clone(),
                         program,
                         access: Arc::new(Access::new(content.clone(), by)),
-                        handlers: None,
                         running: None,
                         lines: vec![],
                     };
@@ -142,8 +139,9 @@ impl Mods {
 }
 
 impl Sandboxed {
-    /// Starts it from the beginning, with nothing in its memory.
-    fn restart(&mut self) -> Result<(), String> {
+    /// Starts it from the beginning, with nothing in its memory. The same code in the same game
+    /// wants to handle the same every time.
+    fn restart(&mut self) -> Result<Handlers, String> {
         let mut store = self.runtime.store(Guest {
             access: self.access.clone(),
             transaction: None,
@@ -158,23 +156,17 @@ impl Sandboxed {
         self.lines.append(&mut store.data_mut().data.lines);
         let (instance, handlers) = started.map_err(|error| self.runtime.explain(&store, &error))?;
         let handlers = handlers?;
-        let handlers = Handlers {
+        self.running = Some((store, instance));
+        Ok(Handlers {
             changes: handlers.changes,
             commands: handlers.commands,
-        };
-        if *self.handlers.get_or_insert_with(|| handlers.clone()) != handlers {
-            return Err("it wants to handle something else than when it first started".to_owned());
-        }
-        self.running = Some((store, instance));
-        Ok(())
+        })
     }
 }
 
 impl Code for Sandboxed {
     fn start(&mut self) -> Result<Handlers, String> {
-        self.handlers = None;
-        self.restart()?;
-        Ok(self.handlers.clone().expect("it has just started"))
+        self.restart()
     }
 
     fn call(
@@ -432,12 +424,9 @@ fn link(linker: &mut Linker<InMod>) -> wasmtime::Result<()> {
 
     let mut report = linker.instance(&name("report"))?;
     let to = &mut report;
-    offer_all(to, "log", 0, |guest, (mut line,): (String,)| {
+    offer_all(to, "log", 0, |guest, (line,): (String,)| {
         guest.owe_bytes(line.len());
-        if guest.lines.len() < MAX_LINES {
-            line.truncate(line.floor_char_boundary(MAX_LINE));
-            guest.lines.push(line);
-        }
+        add(&mut guest.lines, line);
         Ok(())
     })?;
     offer_all(to, "stop", 0, |_, (why,): (String,)| {
@@ -455,6 +444,14 @@ impl Guest {
 
     fn owe_bytes(&mut self, count: usize) {
         self.owed += BYTE * count as u64;
+    }
+}
+
+/// Leaves out whatever is too much for the memory of the server.
+fn add(lines: &mut Vec<String>, line: String) {
+    if lines.len() < MAX_LINES {
+        // A copy, because a shortened text still takes as much memory as before.
+        lines.push(line[..line.floor_char_boundary(MAX_LINE)].to_owned());
     }
 }
 
@@ -540,5 +537,26 @@ fn size(value: &types::Value) -> usize {
         types::Value::Text(text) => text.len(),
         types::Value::Bytes(bytes) => bytes.len(),
         _ => 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_a_call_writes_to_the_log_takes_little_memory() {
+        let mut lines = vec![];
+        // The limit is in the middle of a letter.
+        let long = format!("a{}", "\u{e4}".repeat(MAX_LINE));
+        for _ in 0..MAX_LINES + 5 {
+            add(&mut lines, long.clone());
+        }
+        let bytes: usize = lines.iter().map(String::capacity).sum();
+        assert_eq!((lines.len(), lines[0].len()), (MAX_LINES, MAX_LINE - 1));
+        assert!(bytes <= MAX_LINES * MAX_LINE);
+        lines.clear();
+        add(&mut lines, "short".into());
+        assert_eq!(lines, ["short"]);
     }
 }

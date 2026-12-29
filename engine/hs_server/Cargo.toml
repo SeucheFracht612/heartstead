@@ -29,6 +29,10 @@ xtask = { path = "../../xtask" }
 workspace = true
 
 [[test]]
+name = "log"
+required-features = ["wasm"]
+
+[[test]]
 name = "wasm"
 required-features = ["wasm"]
 

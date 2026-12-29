@@ -3,9 +3,12 @@
 
 mod common;
 
-use std::fmt;
+use std::{fmt, path::Path, sync::Arc};
 
-use hs_server::{Fault, Handlers, Settings};
+use hs_core::id::PlayerId;
+use hs_mod::{Content, sandbox::Limits};
+use hs_server::{Caller, Fault, Handlers, Mods, Settings, World};
+use hs_world::grid::{DEFAULT_MAX_REFINED, Grid, Rules};
 use tracing::{
     Event, Metadata, Subscriber,
     field::{Field, Visit},
@@ -76,4 +79,26 @@ fn nobody_can_flood_the_log() {
     server.tick();
     let more = "`b` had 10 more lines for the log".to_owned();
     assert_eq!(lines.take(), [more, failure]);
+
+    // Code in a sandbox can write something when it starts and when it is called.
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sdk/tests/mods");
+    xtask::build_mods(&folder).unwrap();
+    let content = Arc::new(Content::load(&[folder]).unwrap());
+    lines.take();
+    let mut mods = Mods::load(content.clone(), Limits::default()).unwrap();
+    assert_eq!(lines.take(), ["`trouble`: this will be trouble"]);
+    let mut world = World::new(Grid::new(Rules {
+        max_refined: DEFAULT_MAX_REFINED,
+        materials: Arc::new(content.materials()),
+    }));
+    let caller = Caller {
+        player: PlayerId(1),
+        target: None,
+    };
+    let name = "trouble:say".parse().unwrap();
+    mods.begin_tick();
+    let result = mods.command(&mut world, &patient(), &name, &caller, &[1]);
+    result.unwrap().unwrap();
+    let line = format!("`trouble`: {}", "a".repeat(1024));
+    assert_eq!(lines.take(), vec![line; 20]);
 }

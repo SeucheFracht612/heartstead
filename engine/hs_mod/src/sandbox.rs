@@ -313,6 +313,56 @@ mod tests {
     }
 
     #[test]
+    fn a_call_ends_as_soon_as_the_engine_has_used_up_its_instructions() {
+        let runtime = Runtime::new(Limits {
+            instructions: 1000,
+            ..Limits::default()
+        });
+        let mut store = runtime.store(());
+        for _ in 0..2 {
+            runtime.refill(&mut store);
+            assert!(charge(&mut store.as_context_mut(), 400).is_ok());
+            assert!(charge(&mut store.as_context_mut(), 600).is_ok());
+            let error = charge(&mut store.as_context_mut(), 1).unwrap_err();
+            let why = runtime.explain(&store, &error);
+            assert_eq!(why, "it needs more than 1000 instructions");
+        }
+    }
+
+    /// A component with a function that does this, and nothing else.
+    fn component(instructions: &[u8]) -> Vec<u8> {
+        let part = |id: &[u8], content: &[u8]| {
+            let size = u8::try_from(content.len()).unwrap();
+            assert!(size < 128, "larger ones are written in another way");
+            [id, &[size], content].concat()
+        };
+        let body = part(&[], &[&[0], instructions, &[0x0b]].concat());
+        let module = [
+            &b"\0asm\x01\0\0\0"[..],
+            &part(&[1], &[1, 0x60, 0, 0]),
+            &part(&[3], &[1, 0]),
+            &part(&[10], &[&[1], &body[..]].concat()),
+        ];
+        [&b"\0asm\x0d\0\x01\0"[..], &part(&[1], &module.concat())].concat()
+    }
+
+    #[test]
+    fn code_that_could_do_something_else_on_other_computers_is_refused() {
+        let runtime = Runtime::new(Limits::default());
+        let interface = Interface::of("package some:thing@0.1.0;").unwrap();
+        // Two constants of 16 bytes, one of the two operations, and nothing remains.
+        let constants = [[0xfd, 0x0c].as_slice(), &[7; 16]].concat().repeat(2);
+        let (swizzle, relaxed_swizzle) = ([0xfd, 0x0e].as_slice(), [0xfd, 0x80, 0x02].as_slice());
+        let compile = |operation| {
+            let code = component(&[&constants[..], operation, &[0x1a]].concat());
+            runtime.compile(&code, &interface).map(drop)
+        };
+        assert_eq!(compile(swizzle), Ok(()));
+        let problem = compile(relaxed_swizzle).unwrap_err();
+        assert!(problem.contains("relaxed"), "{problem}");
+    }
+
+    #[test]
     fn whatever_is_no_code_is_refused() {
         let runtime = Runtime::new(Limits::default());
         let interface = Interface::of("package some:thing@0.1.0;").unwrap();

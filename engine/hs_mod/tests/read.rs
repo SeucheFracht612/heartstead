@@ -158,6 +158,13 @@ fn every_edit_of_a_mod_can_be_noticed() {
     file.set_modified(written + std::time::Duration::from_millis(20))
         .unwrap();
     assert!(has_changed("a file of the same length"));
+    // The clock of some file systems is slow.
+    let file = folder.0.join("a/data/deep/x.toml");
+    let written = fs::metadata(&file).unwrap().modified().unwrap();
+    fs::write(&file, "x = 111").unwrap();
+    let file = fs::File::options().write(true).open(&file).unwrap();
+    file.set_modified(written).unwrap();
+    assert!(has_changed("a file that was written at the same time"));
 
     fs::remove_file(folder.0.join("a/data/y.toml")).unwrap();
     assert!(has_changed("a missing file"));

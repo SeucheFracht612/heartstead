@@ -13,6 +13,7 @@ heartstead::register!(Trouble);
 
 impl Mod for Trouble {
     fn start(start: &mut Start<Self>) -> Result<Self> {
+        log("this will be trouble");
         start.on_change(Self::changed);
         start.on_command("work", Self::work);
         start.on_command("nothing", |_, _, _, _| Ok(()));
@@ -40,6 +41,18 @@ impl Mod for Trouble {
             loop {
                 all.push(black_box(vec![1_u8; 1 << 20]));
             }
+        });
+        start.on_command("ask", |_, _, _, _| {
+            // It can live with getting nothing.
+            let mut much: Vec<u8> = vec![];
+            match much.try_reserve(1 << 30) {
+                Ok(()) => Err("there is no limit".into()),
+                Err(_) => Ok(()),
+            }
+        });
+        start.on_command("abort", |this, world, _, _| {
+            this.touch(world)?;
+            std::process::abort()
         });
         start.on_command("recurse", |this, world, _, _| {
             this.touch(world)?;
@@ -70,6 +83,14 @@ impl Mod for Trouble {
             loop {
                 log(&text);
             }
+        });
+        start.on_command("say", |_, _, _, content| {
+            // 200 lines of this many KiB.
+            let text = "a".repeat(usize::from(content[0]) << 10);
+            for _ in 0..200 {
+                log(&text);
+            }
+            Ok(())
         });
         start.on_command("nonsense", Self::nonsense);
         Ok(Self {

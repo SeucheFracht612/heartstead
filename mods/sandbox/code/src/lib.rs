@@ -116,11 +116,12 @@ mod tests {
             let inside = (f64::from(corner) + 0.5) / 16.0;
             holes.push([at.x, at.y, at.z].map(|n| n as f64 + inside));
 
-            let mut rough = 0;
             let look = |world: &mut World| {
                 for at in around(middle, 9) {
                     let cell = world.cell(at).ok_or("it is loaded")?;
                     assert!(matches!(cell, Cell::Whole(_)) || cell.material() == stone);
+                    // How much of the wall is left here, and how much chance would leave.
+                    let (mut left, mut expected, mut variance) = (0.0, 0.0, 0.0);
                     for (micro, material) in world.brick(at).ok_or("it is loaded")?.iter() {
                         let place = [(at.x, micro.x()), (at.y, micro.y()), (at.z, micro.z())];
                         let place = place.map(|(n, m)| n as f64 + (f64::from(m) + 0.5) / 16.0);
@@ -132,16 +133,23 @@ mod tests {
                         match distance {
                             ..2.99 => assert_eq!(material, Material::AIR, "{place:?}"),
                             3.26.. => assert_eq!(material, stone, "{place:?}"),
-                            3.1..3.2 => rough += i32::from(material == stone) * 2 - 1,
-                            _ => {}
+                            _ => {
+                                let chance = ((distance - 3.0) / 0.25).clamp(0.0, 1.0);
+                                left += f64::from(u8::from(material == stone));
+                                expected += chance;
+                                variance += chance * (1.0 - chance);
+                            }
                         }
                     }
+                    let most = 6.0 * f64::sqrt(variance) + 1.0;
+                    assert!(
+                        f64::abs(left - expected) < most,
+                        "{left} of {expected} at {at:?}"
+                    );
                 }
                 Ok(())
             };
             game.world(look).unwrap();
-            // About as much of the wall is there as is missing.
-            assert!(rough.abs() < 20_000 * holes.len() as i32, "{rough}");
         }
     }
 

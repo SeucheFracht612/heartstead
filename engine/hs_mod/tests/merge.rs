@@ -25,6 +25,14 @@ struct Said {
     value: String,
 }
 
+/// The first one is called `m0`. The others load in an order that is not the one of their names.
+fn mod_id(place: usize) -> String {
+    match place {
+        0 => "m0".to_owned(),
+        place => format!("m{}", 10 - place),
+    }
+}
+
 /// Mods that all know each other, so that they load in this order.
 struct World {
     sources: Vec<Source>,
@@ -44,7 +52,7 @@ impl World {
                 data += "[property.material]\nw = { type = \"integer\" }\nm = { type = \"material\", default = \"m0:a0\" }\n";
             }
             let own: Vec<_> = (0..1 + rng.below(4))
-                .map(|a| format!("m{n}:a{a}"))
+                .map(|a| format!("{}:a{a}", mod_id(n)))
                 .collect();
             names.extend(own.clone());
             for name in &names {
@@ -84,9 +92,9 @@ impl World {
                     }
                 }
             }
-            let needs = (0..n).map(|m| format!("m{m} = \"1\"\n"));
+            let needs = (0..n).map(|m| format!("{} = \"1\"\n", mod_id(m)));
             let needs = format!("[needs]\n{}", needs.collect::<String>());
-            sources.push(source(&format!("m{n}"), &needs, &data));
+            sources.push(source(&mod_id(n), &needs, &data));
         }
         Self {
             sources,
@@ -158,7 +166,12 @@ fn merged_materials_are_what_a_simple_program_expects() {
             // sort keeps what is said about the same name in the order in which mods load.
             let mut all: Vec<_> = world.said.iter().collect();
             all.retain(|other| other.now == one.now && other.field == one.field);
-            all.sort_by_key(|other| (other.about == other.now, &other.about));
+            let place =
+                |name: &str| (0..5).position(|n| name.starts_with(&format!("{}:", mod_id(n))));
+            all.sort_by_key(|other| {
+                let about = &other.about;
+                (*about == other.now, place(about), about)
+            });
             let fields: Vec<_> = content.fields(id).collect();
             let field = fields.iter().find(|field| field.name == one.field);
             let settings = field.unwrap().settings;

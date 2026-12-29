@@ -221,6 +221,27 @@ fn a_mod_that_changes_too_much_is_taken_back() {
 }
 
 #[test]
+fn memory_is_not_blamed_for_what_goes_wrong_later() {
+    let mut game = Game::new(SMALL);
+    assert_eq!(game.command("ask", &[]), Ok(()));
+    let before = game.state();
+    assert!(game.command("abort", &[]).is_err());
+    assert!(game.last().contains("`unreachable`"), "{}", game.last());
+    assert_eq!(game.state(), before);
+}
+
+/// Copying a text is work for the engine, even if the mod does nothing for it.
+#[test]
+fn long_texts_count_as_more_instructions_than_short_ones() {
+    let mut game = Game::new(SMALL);
+    assert_eq!(game.command("say", &[1]), Ok(()));
+    let result = game.command("say", &[200]);
+    assert_eq!(result, Err("trouble:say is broken".to_owned()));
+    let last = game.last();
+    assert!(last.contains("more than 50000000 instructions"), "{last}");
+}
+
+#[test]
 fn what_cannot_be_done_is_refused_and_the_mod_goes_on() {
     let mut game = Game::new(Limits::default());
     let all: Vec<u8> = (0..=12).collect();

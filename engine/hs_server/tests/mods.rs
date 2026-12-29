@@ -285,6 +285,7 @@ fn a_handler_that_fails_changes_nothing_and_is_switched_off_in_the_end() {
         transaction.remember("a", score, Some(ALICE), Value::Integer(7))?;
         transaction.set(voxel(20), SAND)?;
         transaction.move_player(ALICE, middle(chunk(0)))?;
+        transaction.move_player(ALICE, middle(chunk(1)))?;
         match material_of(transaction.grid(), change.at.pos.x()) {
             WOOD => Err(Fault::Broken("it hates wood".into())),
             _ => Ok(()),
@@ -446,6 +447,10 @@ fn everyone_can_see_how_much_time_a_mod_needs() {
     // It gets there slowly, so that the number can be read.
     assert!(slow.time > Duration::from_micros(800), "{:?}", slow.time);
     assert!(quick.time < slow.time / 2, "{:?}", quick.time);
+    let before = slow.time;
+    server.tick();
+    let after = server.mods()[0].time;
+    assert!(before / 2 < after && after < before, "{after:?}");
 }
 
 // Commands
