@@ -14,3 +14,7 @@ toml.workspace = true
 
 [lints]
 workspace = true
+
+[[bench]]
+name = "loading"
+harness = false
