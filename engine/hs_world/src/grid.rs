@@ -9,7 +9,7 @@ use hs_core::{
 };
 
 use crate::{
-    chunk::{Brick, Cell, Chunk, Fluid, Replaced, TooManyRefined},
+    chunk::{Brick, Cell, Chunk, Fluid, Replaced, Solid, TooManyRefined},
     material::MaterialId,
 };
 
@@ -327,6 +327,24 @@ impl Edit<'_> {
         })
     }
 
+    /// Makes a voxel the same as another one, including its fluid.
+    pub fn copy(&mut self, at: InSpace<VoxelPos>, from: Cell<'_>) -> Result<bool, EditError> {
+        let solid = match from.solid {
+            Solid::Whole(material) => self.set(at, material)?,
+            Solid::Refined { parent, brick } => self.set_brick(at, parent, brick.clone())?,
+        };
+        Ok(self.set_fluid(at, from.fluid)? || solid)
+    }
+
+    /// Takes back the last changes until only this many are left.
+    pub fn undo_to(&mut self, len: usize) {
+        while self.log.len() > len {
+            let logged = self.log.pop().expect("it is not empty");
+            let loaded = self.loaded(logged.change);
+            loaded.chunk.restore(logged.pos, logged.replaced);
+        }
+    }
+
     fn change(
         &mut self,
         at: InSpace<VoxelPos>,
@@ -379,10 +397,7 @@ impl Edit<'_> {
 impl Drop for Edit<'_> {
     /// Takes back everything that was not committed.
     fn drop(&mut self) {
-        while let Some(logged) = self.log.pop() {
-            let loaded = self.loaded(logged.change);
-            loaded.chunk.restore(logged.pos, logged.replaced);
-        }
+        self.undo_to(0);
         for (change, revision) in mem::take(&mut self.before).into_iter().enumerate() {
             self.loaded(change).revision = revision;
         }
@@ -395,7 +410,6 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::chunk::Solid;
     use crate::testing::batch;
 
     const AIR: MaterialId = MaterialId::AIR;
@@ -570,6 +584,57 @@ mod tests {
         let (_, changes) = batch(&mut grid, |edit| edit.set(voxel(0, 0, 0), OAK).unwrap());
         assert!(changes[0].revision > used, "a revision was used twice");
         assert_eq!(changes[0].voxels, [local(0, 0, 0)]);
+    }
+
+    #[test]
+    fn the_end_of_a_batch_can_be_taken_back() {
+        let mut grid = two_chunks();
+        let ((), changes) = batch(&mut grid, |edit| {
+            edit.set_micro(voxel(1, 0, 0), micro(3), OAK).unwrap();
+            let start = edit.len();
+            edit.undo_to(start);
+            edit.set_micro(voxel(1, 0, 0), micro(4), OAK).unwrap();
+            edit.set(voxel(-1, 0, 0), OAK).unwrap();
+            edit.set(voxel(1, 0, 0), GRANITE).unwrap();
+            edit.undo_to(start);
+            assert_eq!(edit.len(), start);
+            edit.set(voxel(2, 0, 0), GRANITE).unwrap();
+        });
+        assert_eq!(changes[0].voxels, [local(1, 0, 0), local(2, 0, 0)]);
+        let Solid::Refined { brick, .. } = grid.cell(voxel(1, 0, 0)).unwrap().solid else {
+            panic!("it is refined");
+        };
+        assert_eq!((brick.get(micro(3)), brick.get(micro(4))), (OAK, AIR));
+        assert_eq!(material(&grid, voxel(-1, 0, 0)), Some(AIR));
+    }
+
+    #[test]
+    fn voxels_can_be_copied_as_a_whole() {
+        let mut from = two_chunks();
+        let water = |edit: &mut Edit, x| edit.set_fluid(voxel(x, 0, 0), Some(WATER)).unwrap();
+        batch(&mut from, |edit| {
+            edit.set(voxel(1, 0, 0), OAK).unwrap();
+            edit.set_brick(voxel(2, 0, 0), OAK, half_oak()).unwrap();
+            water(edit, 2);
+            water(edit, 3);
+        });
+        let mut to = two_chunks();
+        batch(&mut to, |edit| {
+            water(edit, 4);
+            edit.set_brick(voxel(4, 0, 0), GRANITE, half_oak()).unwrap();
+        });
+        for is_new in [true, false] {
+            let ((), changes) = batch(&mut to, |edit| {
+                for x in 0..5 {
+                    let cell = from.cell(voxel(x, 0, 0)).unwrap();
+                    let changed = edit.copy(voxel(x, 0, 0), cell).unwrap();
+                    assert_eq!(changed, is_new && x > 0, "{x}");
+                }
+            });
+            assert_eq!(changes.len(), usize::from(is_new));
+        }
+        let at = chunk(0, 0, 0);
+        assert_eq!(to.chunk(at), from.chunk(at));
     }
 
     #[test]

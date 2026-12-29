@@ -269,6 +269,7 @@ fn nothing() -> Applied {
         changes: vec![],
         entered: vec![],
         answers: vec![],
+        corrected: None,
     }
 }
 

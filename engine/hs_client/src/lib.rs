@@ -1,12 +1,15 @@
 //! The client's side of the game.
 //!
-//! For now, this is a copy of the world that follows the server, and the surfaces that show it.
+//! This is a copy of the world that follows the server, the own player, who does not wait for the
+//! server, and the surfaces that show it all.
 
+mod predict;
 pub mod surfaces;
 mod unpack;
 
 use std::collections::VecDeque;
 
+use glam::DVec3;
 use hs_core::{
     hash::FixedHashMap,
     id::{Name, PlayerId},
@@ -17,28 +20,40 @@ use hs_core::{
 use hs_net::{
     connection::{Closed, Connection, Kind, SendError},
     message::{
-        self, Answer, BadMessage, ChunkBytes, MAX_COMMAND, ToClient, ToServer, VERSION, View,
+        self, Answer, BadMessage, ChunkBytes, MAX_AHEAD, MAX_COMMAND, ToClient, ToServer, VERSION,
+        You,
     },
 };
+use hs_sim::movement::{Input, Mover, Target};
 use hs_world::{
     encode::{BadData, Codec},
-    grid::{ChunkChange, Grid},
+    grid::{ChunkChange, EditError, Grid},
 };
 
-use crate::unpack::{Incoming, Unpacker};
+pub use crate::predict::Change;
+use crate::{
+    predict::Prediction,
+    unpack::{Incoming, Unpacker},
+};
 
 /// How many updates can wait until their chunks are unpacked. The others wait in the connection.
 const MAX_WAITING: usize = 8;
 
 /// Follows a server and holds a copy of the part of the world that it can see.
+///
+/// The own player moves at once, and commands can show at once what they are expected to do. When
+/// the server decides differently, both are corrected.
 pub struct Client {
     connection: Box<dyn Connection>,
     /// `None` until the server has welcomed the client.
     welcome: Option<Welcome>,
+    /// What the server has confirmed, together with all guesses.
     grid: Grid,
+    /// `None` until the first update.
+    prediction: Option<Prediction>,
     time: WorldTime,
-    /// What the server should send, if it does not know yet.
-    new_view: Option<View>,
+    /// How far the player wants to see, if the server does not know yet.
+    new_sight: Option<(u8, u8)>,
     last_number: u64,
     /// Updates that have arrived but are not part of the copy yet.
     waiting: VecDeque<Incoming>,
@@ -52,6 +67,8 @@ pub struct Client {
 struct Welcome {
     commands: FixedHashMap<Name, u16>,
     codec: Codec,
+    /// The part of the world that the client knows, exactly as it is on the server.
+    confirmed: Grid,
 }
 
 /// What one update from the server has done to the copy.
@@ -61,12 +78,24 @@ pub struct Applied {
     pub time: WorldTime,
     /// Chunks that are gone. This comes first: a chunk can leave and enter in one update.
     pub left: Vec<InSpace<ChunkPos>>,
-    /// Changes to chunks that the client already had.
+    /// What looks different now, except for what is new. Whatever a command has already shown is
+    /// not listed again.
     pub changes: Vec<ChunkChange>,
     /// Chunks that are new, or have been replaced.
     pub entered: Vec<InSpace<ChunkPos>>,
     /// What became of earlier commands. Their effects are part of this update.
     pub answers: Vec<Answer>,
+    /// Where the player was thought to be, if that was not exactly right.
+    pub corrected: Option<InSpace<DVec3>>,
+}
+
+/// A command that is on its way.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sent {
+    /// The answer will have the same.
+    pub number: u64,
+    /// What looks different now, because the command is expected to do it.
+    pub changes: Vec<ChunkChange>,
 }
 
 /// Why the client is not connected any more.
@@ -109,11 +138,12 @@ impl Client {
         Self {
             connection,
             welcome: None,
-            // The server makes sure that there are not too many refined voxels. While an update is
-            // being applied, there can be more for a moment.
+            // The server makes sure that there are not too many refined voxels. While guesses
+            // change, there can be more for a moment.
             grid: Grid::new(LocalPos::COUNT),
+            prediction: None,
             time: WorldTime::default(),
-            new_view: None,
+            new_sight: None,
             last_number: 0,
             waiting: VecDeque::new(),
             last_words: None,
@@ -138,26 +168,71 @@ impl Client {
         self.welcome.is_some()
     }
 
-    /// The part of the world that the client knows, as it was at [`Self::time`].
+    /// The part of the world that the client knows, with everything that its own commands are
+    /// expected to change.
     pub fn grid(&self) -> &Grid {
         &self.grid
+    }
+
+    /// The part of the world that the client knows, exactly as it was at [`Self::time`]. `None`
+    /// before the server has welcomed the client.
+    pub fn confirmed(&self) -> Option<&Grid> {
+        self.welcome.as_ref().map(|welcome| &welcome.confirmed)
+    }
+
+    /// The own player after the last step. `None` until the server has said where they are.
+    pub fn player(&self) -> Option<&Mover> {
+        self.prediction.as_ref().map(Prediction::player)
+    }
+
+    /// How many steps the server has not confirmed yet.
+    pub fn unconfirmed(&self) -> usize {
+        self.prediction.as_ref().map_or(0, Prediction::unconfirmed)
     }
 
     pub fn time(&self) -> WorldTime {
         self.time
     }
 
-    /// Asks for the chunks around a place. The server may send fewer than that.
-    pub fn look(&mut self, view: View) {
-        self.new_view = Some(view);
-        self.send_view();
+    /// Asks for the chunks around the player, this many in every direction, and up and down. The
+    /// server may send fewer than that.
+    pub fn look(&mut self, radius: u8, height: u8) {
+        self.new_sight = Some((radius, height));
+        self.send_sight();
     }
 
-    /// Asks the server to do something. Returns the number that the answer will have.
+    /// Moves the player for one [`STEP`](hs_sim::movement::STEP).
     ///
-    /// Nothing happens here until the server has decided.
-    pub fn command(&mut self, name: &Name, content: Vec<u8>) -> Result<u64, CommandError> {
-        let welcome = self.welcome.as_ref().ok_or(CommandError::TooEarly)?;
+    /// Returns `false` if nobody knows yet where they are, or if the server is so far behind that
+    /// they have to wait.
+    pub fn step(&mut self, input: Input) -> bool {
+        let Some(prediction) = &mut self.prediction else {
+            return false;
+        };
+        if prediction.unconfirmed() >= MAX_AHEAD {
+            return false;
+        }
+        prediction.step(&self.grid, input, self.last_number);
+        // If this gets lost, the next message has the same steps.
+        let steps = message::write(&prediction.message());
+        let _ = self.connection.send(Kind::Quick, steps);
+        true
+    }
+
+    /// Asks the server to do something, right after the last step.
+    ///
+    /// `target` is the place that this is about, and has to be within the player's reach.
+    /// `guess` is what the server will probably change, in the same order. It shows at once, but
+    /// not if it is more than all open commands together may guess. If the server decides
+    /// something else, that replaces the guess together with the answer.
+    pub fn command(
+        &mut self,
+        name: &Name,
+        target: Option<Target>,
+        content: Vec<u8>,
+        guess: &[Change],
+    ) -> Result<Sent, CommandError> {
+        let welcome = self.welcome.as_mut().ok_or(CommandError::TooEarly)?;
         let kind = welcome.commands.get(name).ok_or(CommandError::Unknown)?;
         if content.len() > MAX_COMMAND {
             return Err(CommandError::TooLarge);
@@ -165,12 +240,20 @@ impl Client {
         let number = self.last_number + 1;
         let command = message::write(&ToServer::Command {
             number,
+            after: self.prediction.as_ref().map_or(0, Prediction::last_step),
             kind: *kind,
+            target,
             content,
         });
         self.connection.send(Kind::Reliable, command)?;
         self.last_number = number;
-        Ok(number)
+        let mut changes = vec![];
+        if let Some(prediction) = &mut self.prediction
+            && prediction.guess(number, target, guess)
+        {
+            changes = prediction.replay(&mut welcome.confirmed, &mut self.grid, vec![]);
+        }
+        Ok(Sent { number, changes })
     }
 
     /// Applies the next update that has arrived, if any. Call this until it returns `None`.
@@ -190,17 +273,17 @@ impl Client {
     }
 
     /// Does nothing if the connection is full. Then the next call of `poll` tries again.
-    fn send_view(&mut self) {
-        if let Some(view) = self.new_view {
-            let look = message::write(&ToServer::Look(view));
+    fn send_sight(&mut self) {
+        if let Some((radius, height)) = self.new_sight {
+            let look = message::write(&ToServer::Look { radius, height });
             if self.connection.send(Kind::Reliable, look).is_ok() {
-                self.new_view = None;
+                self.new_sight = None;
             }
         }
     }
 
     fn next_update(&mut self) -> Result<Option<Applied>, Disconnected> {
-        self.send_view();
+        self.send_sight();
         if self.last_words.is_none()
             && let Err(end) = self.receive()
         {
@@ -239,7 +322,7 @@ impl Client {
                         return Err(Disconnected::Unexpected("an update before the welcome"));
                     };
                     let unpacker = self.unpacker.as_mut();
-                    let incoming = Incoming::new(update, unpacker, codec.max_refined());
+                    let incoming = Incoming::new(*update, unpacker, codec.max_refined());
                     self.waiting.push_back(incoming);
                 }
                 ToClient::Goodbye(reason) => return Err(Disconnected::Goodbye(reason)),
@@ -265,12 +348,16 @@ impl Client {
         self.welcome = Some(Welcome {
             commands: commands.into_iter().zip(0..=u16::MAX).collect(),
             codec: Codec::new(max_refined),
+            confirmed: Grid::new(max_refined),
         });
         Ok(())
     }
 
     fn apply(&mut self, incoming: Incoming) -> Result<Applied, Disconnected> {
-        let Some(Welcome { codec, .. }) = &mut self.welcome else {
+        let Some(Welcome {
+            codec, confirmed, ..
+        }) = &mut self.welcome
+        else {
             return Err(Disconnected::Unexpected("an update before the welcome"));
         };
         let (update, chunks) = incoming.unpack(codec)?;
@@ -281,26 +368,76 @@ impl Client {
 
         const MISSING: Disconnected = Disconnected::Unexpected("a change to a missing chunk");
         for at in &update.left {
-            self.grid.remove(*at).ok_or(MISSING)?;
+            confirmed.remove(*at).ok_or(MISSING)?;
+            self.grid.remove(*at);
         }
-        let mut edit = self.grid.edit();
+        let mut edit = confirmed.edit();
         for ChunkBytes { at, bytes } in &update.changed {
             let patch = codec.read_patch(bytes)?;
-            edit.apply(*at, &patch).map_err(|_| MISSING)?;
+            edit.apply(*at, &patch).map_err(|error| match error {
+                EditError::Unloaded { .. } => MISSING,
+                EditError::TooManyRefined { .. } => {
+                    Disconnected::Unexpected("too many refined voxels")
+                }
+            })?;
         }
-        let changes = edit.commit();
+        let mut changed = vec![];
+        for ChunkChange { at, voxels, .. } in edit.commit() {
+            let voxels = voxels.into_iter().map(|local| InSpace {
+                space: at.space,
+                pos: at.pos.voxel(local),
+            });
+            changed.extend(voxels);
+        }
         let mut entered = Vec::with_capacity(chunks.len());
         for (at, chunk) in chunks {
+            confirmed.insert(at, chunk.clone());
             self.grid.insert(at, chunk);
             entered.push(at);
         }
+
+        let before = self.prediction.as_ref().map(|old| *old.player());
+        let answered = update.answers.last().map(|answer| answer.number);
+        let prediction = confirm(&mut self.prediction, &update.you, answered)?;
+        let changes = prediction.replay(confirmed, &mut self.grid, changed);
+        let now = prediction.player();
+        let corrected = before
+            .filter(|before| (before.space(), before.body()) != (now.space(), now.body()))
+            .map(|before| InSpace {
+                space: before.space(),
+                pos: before.body().at,
+            });
         Ok(Applied {
             time: update.time,
             left: update.left,
             changes,
             entered,
             answers: update.answers,
+            corrected,
         })
+    }
+}
+
+/// Takes in what the server says about the player.
+fn confirm<'a>(
+    prediction: &'a mut Option<Prediction>,
+    you: &You,
+    answered: Option<u64>,
+) -> Result<&'a mut Prediction, Disconnected> {
+    let known = prediction.as_ref().map(|old| *old.known().abilities());
+    let abilities = you.abilities.or(known);
+    let abilities = abilities.ok_or(Disconnected::Unexpected("a player without abilities"))?;
+    let player = Mover::new(you.space, you.body, abilities)
+        .map_err(|_| Disconnected::Unexpected("an impossible player"))?;
+    match prediction {
+        Some(old) if you.step < old.confirmed() => {
+            Err(Disconnected::Unexpected("a step from the past"))
+        }
+        Some(old) => {
+            old.confirm(player, you.step, answered);
+            Ok(old)
+        }
+        None => Ok(prediction.insert(Prediction::new(player, you.step))),
     }
 }
 
@@ -318,8 +455,9 @@ mod tests {
     use hs_net::{
         clock::Clock,
         memory::{Link, MemoryConnection, pair},
-        message::Update,
+        message::{Step, Update},
     };
+    use hs_sim::movement::{Abilities, Body};
     use hs_world::{
         chunk::{Brick, Chunk},
         material::MaterialId,
@@ -337,12 +475,50 @@ mod tests {
         }
     }
 
-    fn view(x: i64) -> View {
-        View {
-            center: at(x),
-            radius: 1,
-            height: 1,
+    const ABILITIES: Abilities = Abilities {
+        width: 0.5,
+        height: 1.75,
+        crouched_height: 1.0,
+        eyes: 1.5,
+        speed: 5.0,
+        sprint_speed: 8.0,
+        crouch_speed: 2.0,
+        ground_acceleration: 60.0,
+        air_acceleration: 12.0,
+        gravity: 28.0,
+        jump_speed: 8.0,
+        max_fall: 60.0,
+        step: 0.5,
+        mantle: 1.5,
+        mantle_speed: 4.0,
+        reach: 5.0,
+        flying: None,
+    };
+
+    /// In a place where nothing is loaded, so they stay there.
+    fn you(step: u64) -> You {
+        You {
+            step,
+            space: SpaceId(9),
+            body: Body::new(DVec3::new(0.5, 0.0, 0.5)),
+            abilities: Some(ABILITIES),
         }
+    }
+
+    /// An update without any news.
+    fn empty(time: u64) -> Update {
+        Update {
+            time: WorldTime(time),
+            you: you(0),
+            left: vec![],
+            changed: vec![],
+            entered: vec![],
+            answers: vec![],
+        }
+    }
+
+    fn tell(update: Update) -> ToClient {
+        ToClient::Update(Box::new(update))
     }
 
     /// The other end of the connection.
@@ -414,25 +590,34 @@ mod tests {
         assert_eq!(client.time(), WorldTime(5));
     }
 
+    /// Sends a command without a guess, and returns its number.
+    fn send(client: &mut Client, name: &Name, content: Vec<u8>) -> Result<u64, CommandError> {
+        let sent = client.command(name, None, content, &[])?;
+        assert_eq!(sent.changes, []);
+        Ok(sent.number)
+    }
+
     #[test]
     fn commands_are_numbered_and_checked_before_they_are_sent() {
         let (mut client, mut server) = connected(Link::default());
         let [a, b, c] = ["test:a", "test:b", "test:c"].map(|name| name.parse().unwrap());
-        assert_eq!(client.command(&a, vec![]), Err(CommandError::TooEarly));
+        assert_eq!(send(&mut client, &a, vec![]), Err(CommandError::TooEarly));
         server.say(&welcome());
         client.poll().unwrap();
         server.hear();
-        assert_eq!(client.command(&c, vec![]), Err(CommandError::Unknown));
+        assert_eq!(send(&mut client, &c, vec![]), Err(CommandError::Unknown));
         assert_eq!(
-            client.command(&a, vec![0; MAX_COMMAND + 1]),
+            send(&mut client, &a, vec![0; MAX_COMMAND + 1]),
             Err(CommandError::TooLarge)
         );
-        assert_eq!(client.command(&b, vec![3]), Ok(1));
-        assert_eq!(client.command(&a, vec![0; MAX_COMMAND]), Ok(2));
+        assert_eq!(send(&mut client, &b, vec![3]), Ok(1));
+        assert_eq!(send(&mut client, &a, vec![0; MAX_COMMAND]), Ok(2));
         for (expected, kind, content) in [(1, 1, vec![3]), (2, 0, vec![0; MAX_COMMAND])] {
             let command = ToServer::Command {
                 number: expected,
+                after: 0,
                 kind,
+                target: None,
                 content,
             };
             assert_eq!(server.hear(), Some(command));
@@ -440,25 +625,25 @@ mod tests {
     }
 
     #[test]
-    fn a_full_connection_delays_the_view_but_refuses_commands() {
+    fn a_full_connection_delays_a_wish_but_refuses_commands() {
         let link = Link {
-            capacity: 80,
+            capacity: 60,
             ..Link::default()
         };
         let (mut client, mut server) = connected(link);
-        client.look(view(1));
-        client.look(view(2));
-        client.look(view(3));
+        (1..=20).for_each(|radius| client.look(radius, 3));
         server.say(&welcome());
         client.poll().unwrap();
-        let command = client.command(&"test:a".parse().unwrap(), vec![]);
+        let command = send(&mut client, &"test:a".parse().unwrap(), vec![]);
         assert_eq!(command, Err(CommandError::Send(SendError::Full)));
         server.hear().unwrap();
-        // There was room for one of them, and the last one is still waiting.
-        assert_eq!(server.hear(), Some(ToServer::Look(view(1))));
-        assert_eq!(server.hear(), None);
+        // There was room for some of them, and the last one is still waiting.
+        let look = |radius| ToServer::Look { radius, height: 3 };
+        let heard: Vec<_> = std::iter::from_fn(|| server.hear()).collect();
+        assert!((1..19).contains(&heard.len()), "{heard:?}");
+        assert_eq!(heard[0], look(1));
         client.poll().unwrap();
-        assert_eq!(server.hear(), Some(ToServer::Look(view(3))));
+        assert_eq!(server.hear(), Some(look(20)));
         client.poll().unwrap();
         assert_eq!(server.hear(), None);
     }
@@ -467,23 +652,22 @@ mod tests {
     fn an_update_is_applied_and_reported() {
         let (mut client, mut server) = welcomed();
         let first = Update {
-            time: WorldTime(6),
             entered: vec![whole(1), whole(2)],
-            ..Update::default()
+            ..empty(6)
         };
         let answer = Answer {
             number: 1,
             result: Ok(()),
         };
         let second = Update {
-            time: WorldTime(9),
             left: vec![at(1)],
             changed: vec![patch(2)],
             entered: vec![whole(1)],
             answers: vec![answer.clone()],
+            ..empty(9)
         };
-        server.say(&ToClient::Update(first));
-        server.say(&ToClient::Update(second));
+        server.say(&tell(first));
+        server.say(&tell(second));
         let applied = client.poll().unwrap().unwrap();
         assert_eq!(applied.entered, [at(1), at(2)]);
         assert_eq!(
@@ -504,6 +688,160 @@ mod tests {
         let cell = changed.cell(LocalPos::from_index(4).unwrap());
         assert_eq!(cell.solid.material(), MaterialId(2));
         assert_eq!(client.poll(), Ok(None));
+    }
+
+    #[test]
+    fn steps_are_repeated_until_the_server_has_confirmed_them() {
+        let (mut client, mut server) = welcomed();
+        let steps = |client: &mut Client, server: &mut Server| {
+            assert!(client.step(Input::default()));
+            let Some(ToServer::Steps {
+                first,
+                command,
+                steps,
+            }) = server.hear()
+            else {
+                panic!("these are not steps");
+            };
+            let commands: Vec<_> = steps.iter().map(|step: &Step| step.commands).collect();
+            (first, command, commands)
+        };
+        assert!(!client.step(Input::default()), "nobody knows where");
+        assert_eq!((client.player(), client.unconfirmed()), (None, 0));
+        let confirm = |client: &mut Client, server: &mut Server, time, step| {
+            let you = you(step);
+            server.say(&tell(Update { you, ..empty(time) }));
+            client.poll().unwrap().unwrap()
+        };
+        confirm(&mut client, &mut server, 6, 10);
+        assert_eq!(steps(&mut client, &mut server), (11, 0, vec![0]));
+        assert_eq!(steps(&mut client, &mut server), (11, 0, vec![0, 0]));
+        let a = "test:a".parse().unwrap();
+        for number in [1, 2] {
+            assert_eq!(send(&mut client, &a, vec![]), Ok(number));
+            let Some(ToServer::Command { after, .. }) = server.hear() else {
+                panic!("this is not a command");
+            };
+            assert_eq!(after, 12);
+        }
+        assert_eq!(steps(&mut client, &mut server), (11, 0, vec![0, 0, 2]));
+        assert_eq!(steps(&mut client, &mut server), (11, 0, vec![0, 0, 2, 0]));
+        assert_eq!(confirm(&mut client, &mut server, 7, 12).corrected, None);
+        assert_eq!(client.unconfirmed(), 2);
+        assert_eq!(steps(&mut client, &mut server), (13, 2, vec![0, 0, 0]));
+        // The server has gone on without the client.
+        confirm(&mut client, &mut server, 8, 30);
+        assert_eq!(client.unconfirmed(), 0);
+        assert_eq!(steps(&mut client, &mut server), (31, 2, vec![0]));
+        // Now it stops, so the player has to wait at some point.
+        let count = (0..500).filter(|_| client.step(Input::default())).count();
+        assert_eq!((count, client.unconfirmed()), (MAX_AHEAD - 1, MAX_AHEAD));
+        confirm(&mut client, &mut server, 9, 33);
+        let count = (0..500).filter(|_| client.step(Input::default())).count();
+        assert_eq!(count, 3);
+    }
+
+    #[test]
+    fn a_guess_shows_at_once_and_gives_way_to_the_answer() {
+        const WOOD: MaterialId = MaterialId(2);
+        const GLASS: MaterialId = MaterialId(3);
+        let voxel = |x, index| InSpace {
+            space: SpaceId::DEFAULT,
+            pos: at(x).pos.voxel(LocalPos::from_index(index).unwrap()),
+        };
+        let material = |grid: &Grid, at| grid.cell(at).unwrap().solid.material();
+        let a = "test:a".parse().unwrap();
+        let wood = [Change::Voxel(voxel(1, 4), WOOD)];
+        let elsewhere = Target {
+            at: voxel(1, 4),
+            micro: None,
+        };
+        let too_many = vec![wood[0]; 4097];
+        let half = [wood[0], Change::Voxel(voxel(7, 4), WOOD)];
+        let answer = |number| Answer {
+            number,
+            result: Ok(()),
+        };
+        for (target, guess, shows) in [
+            (None, &wood[..], true),
+            (None, &too_many[..4096], true),
+            (None, &too_many[..], false),
+            (None, &half[..], false),
+            (Some(elsewhere), &wood[..], false),
+        ] {
+            // The server does the same, nothing, or something else.
+            for result in [Some(WOOD), None, Some(GLASS)] {
+                let (mut client, mut server) = welcomed();
+                server.say(&update(6, vec![whole(1), whole(2)]));
+                client.poll().unwrap();
+                let before = client.grid().revision(at(1)).unwrap();
+                let sent = client.command(&a, target, vec![], guess).unwrap();
+                let shown = if shows { WOOD } else { STONE };
+                assert_eq!(material(client.grid(), voxel(1, 4)), shown);
+                assert_eq!(sent.changes.len(), usize::from(shows));
+                let confirmed = client.confirmed().unwrap();
+                assert_eq!(material(confirmed, voxel(1, 4)), STONE);
+                let now = client.grid().revision(at(1)).unwrap();
+                assert_eq!(now > before, shows);
+
+                // News about something else change nothing here.
+                server.say(&tell(Update {
+                    changed: vec![patch(2)],
+                    ..empty(7)
+                }));
+                let changes = client.poll().unwrap().unwrap().changes;
+                assert_eq!((changes.len(), changes[0].at), (1, at(2)));
+                assert_eq!(material(client.grid(), voxel(1, 4)), shown);
+                assert_eq!(client.grid().revision(at(1)), Some(now));
+
+                let end = result.unwrap_or(STONE);
+                let chunk = Chunk::uniform(end);
+                let bytes = Codec::new(10).write_patch(&chunk, &[LocalPos::from_index(4).unwrap()]);
+                let patch = result.map(|_| ChunkBytes { at: at(1), bytes });
+                server.say(&tell(Update {
+                    changed: patch.into_iter().collect(),
+                    answers: vec![answer(1)],
+                    ..empty(8)
+                }));
+                let changes = client.poll().unwrap().unwrap().changes;
+                assert_eq!(changes.len(), usize::from(end != shown));
+                assert_eq!(material(client.grid(), voxel(1, 4)), end);
+                let same = client.grid().revision(at(1)) == Some(now);
+                assert_eq!(same, end == shown);
+            }
+        }
+    }
+
+    #[test]
+    fn guesses_survive_when_their_chunk_is_sent_again_and_end_when_it_leaves() {
+        const WOOD: MaterialId = MaterialId(2);
+        let (mut client, mut server) = welcomed();
+        server.say(&update(6, vec![whole(1)]));
+        client.poll().unwrap();
+        let place = InSpace {
+            space: SpaceId::DEFAULT,
+            pos: at(1).pos.voxel(LocalPos::from_index(4).unwrap()),
+        };
+        let guess = [Change::Voxel(place, WOOD)];
+        let a = "test:a".parse().unwrap();
+        client.command(&a, None, vec![], &guess).unwrap();
+        for (time, news) in [
+            update(7, vec![whole(1)]),
+            tell(Update {
+                left: vec![at(1)],
+                ..empty(8)
+            }),
+            update(9, vec![whole(1)]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            server.say(&news);
+            client.poll().unwrap().unwrap();
+            let cell = client.grid().cell(place);
+            let found = cell.map(|cell| cell.solid.material());
+            assert_eq!(found, (time != 1).then_some(WOOD));
+        }
     }
 
     /// A pool with one thread that does nothing until told.
@@ -528,10 +866,9 @@ mod tests {
     }
 
     fn update(time: u64, entered: Vec<ChunkBytes>) -> ToClient {
-        ToClient::Update(Update {
-            time: WorldTime(time),
+        tell(Update {
             entered,
-            ..Update::default()
+            ..empty(time)
         })
     }
 
@@ -554,11 +891,10 @@ mod tests {
         client.unpack_with(&asleep.pool);
         server.say(&update(6, vec![]));
         server.say(&update(7, vec![whole(1), whole(2)]));
-        server.say(&ToClient::Update(Update {
-            time: WorldTime(8),
+        server.say(&tell(Update {
             left: vec![at(2)],
             changed: vec![patch(1)],
-            ..Update::default()
+            ..empty(8)
         }));
         server.say(&ToClient::Goodbye("maintenance".to_owned()));
         server.0.close();
@@ -687,21 +1023,13 @@ mod tests {
         let reason = Err(Disconnected::Goodbye("maintenance".to_owned()));
         assert_eq!(client.poll(), reason);
         assert_eq!(client.poll(), reason);
-        let command = client.command(&"test:a".parse().unwrap(), vec![]);
+        let command = send(&mut client, &"test:a".parse().unwrap(), vec![]);
         assert_eq!(command, Err(CommandError::Send(SendError::Closed(Closed))));
-        client.look(view(1));
+        client.look(1, 1);
     }
 
     #[test]
     fn a_server_that_talks_nonsense_is_left() {
-        let update = |update| {
-            let time = WorldTime(6);
-            ToClient::Update(Update { time, ..update })
-        };
-        let old = Update {
-            time: WorldTime(5),
-            ..Update::default()
-        };
         let damaged = || ChunkBytes {
             at: at(1),
             bytes: vec![1, 2, 3],
@@ -711,41 +1039,42 @@ mod tests {
             commands: vec![],
             max_refined: 1 << 30,
         };
-        let cases = [
-            (false, update(Update::default())),
-            (false, endless),
-            (true, welcome()),
-            (true, ToClient::Update(old)),
-            (
-                true,
-                update(Update {
-                    left: vec![at(1)],
-                    ..Update::default()
-                }),
-            ),
-            (
-                true,
-                update(Update {
-                    changed: vec![patch(1)],
-                    ..Update::default()
-                }),
-            ),
-            (
-                true,
-                update(Update {
-                    entered: vec![whole(1), damaged()],
-                    ..Update::default()
-                }),
-            ),
-            (
-                true,
-                update(Update {
-                    entered: vec![whole(1)],
-                    changed: vec![damaged()],
-                    ..Update::default()
-                }),
-            ),
+        let after_welcome = [
+            empty(5),
+            Update {
+                left: vec![at(1)],
+                ..empty(6)
+            },
+            Update {
+                changed: vec![patch(1)],
+                ..empty(6)
+            },
+            Update {
+                entered: vec![whole(1), damaged()],
+                ..empty(6)
+            },
+            Update {
+                entered: vec![whole(1)],
+                changed: vec![damaged()],
+                ..empty(6)
+            },
+            Update {
+                you: You {
+                    abilities: None,
+                    ..you(0)
+                },
+                ..empty(6)
+            },
+            Update {
+                you: You {
+                    body: Body::new(DVec3::NAN),
+                    ..you(0)
+                },
+                ..empty(6)
+            },
         ];
+        let mut cases = vec![(false, tell(empty(6))), (false, endless), (true, welcome())];
+        cases.extend(after_welcome.map(|update| (true, tell(update))));
         for (greeted, message) in cases {
             let (mut client, mut server) = connected(Link::default());
             if greeted {

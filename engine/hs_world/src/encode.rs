@@ -10,7 +10,7 @@ use hs_core::{
 use zstd::bulk::{Compressor, Decompressor};
 
 use crate::{
-    chunk::{Brick, Chunk, Fluid, Solid},
+    chunk::{Brick, Cell, Chunk, Fluid, Solid},
     grid::{Edit, EditError},
     material::MaterialId,
     packed::PackedGrid,
@@ -137,16 +137,23 @@ impl Codec {
 impl Edit<'_> {
     /// Gives every voxel in the patch the content that it has there.
     pub fn apply(&mut self, at: InSpace<ChunkPos>, patch: &Patch) -> Result<(), EditError> {
-        for cell in &patch.cells {
+        // Whole voxels come first, so that there are never more refined ones than in the end.
+        let whole = patch.cells.iter().filter(|cell| cell.brick.is_none());
+        let refined = patch.cells.iter().filter(|cell| cell.brick.is_some());
+        for cell in whole.chain(refined) {
             let pos = InSpace {
                 space: at.space,
                 pos: at.pos.voxel(cell.pos),
             };
-            match &cell.brick {
-                Some(brick) => self.set_brick(pos, cell.material, brick.clone())?,
-                None => self.set(pos, cell.material)?,
+            let solid = match &cell.brick {
+                Some(brick) => Solid::Refined {
+                    parent: cell.material,
+                    brick,
+                },
+                None => Solid::Whole(cell.material),
             };
-            self.set_fluid(pos, cell.fluid)?;
+            let fluid = cell.fluid;
+            self.copy(pos, Cell { solid, fluid })?;
         }
         Ok(())
     }
@@ -575,6 +582,37 @@ mod tests {
     }
 
     #[test]
+    fn a_patch_never_exceeds_the_limit_on_the_way() {
+        let mut codec = Codec::new(1);
+        let mut brick = Brick::filled(MaterialId(1));
+        brick.set(MicroPos::from_index(0).unwrap(), MaterialId(2));
+        let voxel = |index| InSpace {
+            space: SpaceId::DEFAULT,
+            pos: at().pos.voxel(local(index)),
+        };
+        // The only refined voxel moves to a place before or after its old one.
+        for (from, to) in [(5, 3), (3, 5)] {
+            let mut grid = Grid::new(1);
+            grid.insert(at(), Chunk::uniform(MaterialId(1)));
+            let refine = |edit: &mut Edit, index| {
+                edit.set_brick(voxel(index), MaterialId(1), brick.clone())
+                    .unwrap();
+            };
+            batch(&mut grid, |edit| refine(edit, from));
+            let mut copy = Grid::new(1);
+            copy.insert(at(), grid.chunk(at()).unwrap().clone());
+            batch(&mut grid, |edit| {
+                edit.set(voxel(from), MaterialId(1)).unwrap();
+                refine(edit, to);
+            });
+            let bytes = codec.write_patch(grid.chunk(at()).unwrap(), &[local(3), local(5)]);
+            let patch = codec.read_patch(&bytes).unwrap();
+            batch(&mut copy, |edit| edit.apply(at(), &patch).unwrap());
+            assert_eq!(grid.chunk(at()), copy.chunk(at()));
+        }
+    }
+
+    #[test]
     fn a_patch_for_an_unloaded_chunk_fails() {
         let mut codec = Codec::new(MAX_REFINED);
         let bytes = codec.write_patch(&Chunk::uniform(MaterialId(1)), &[local(0)]);
@@ -608,9 +646,9 @@ mod tests {
         fn a_patch_brings_an_old_copy_up_to_date(seed: u64) {
             let mut codec = Codec::new(MAX_REFINED);
             let mut grid = random_grid(seed);
-            // Voxels can be refined and others unrefined at once, and the patch applies them in
-            // another order, so the copy may exceed the limit on the way.
-            let mut copy = Grid::new(LocalPos::COUNT);
+            // Voxels can be refined and others unrefined at once. The copy must not exceed the
+            // limit on the way.
+            let mut copy = Grid::new(MAX_REFINED);
             copy.insert(at(), grid.chunk(at()).unwrap().clone());
             let mut rng = Rng::new(Seed(seed ^ 1));
             let (_, changes) = batch(&mut grid, |edit| scribble(edit, &mut rng, 7, 60));

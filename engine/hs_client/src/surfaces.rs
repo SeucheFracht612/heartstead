@@ -25,7 +25,7 @@ use hs_core::{
 use hs_render::{
     Around, Detail, Mesh, MeshAt, MeshChanges, MeshId, Mesher, Refused, RenderError, Renderer,
 };
-use hs_world::grid::{Grid, LocalBox};
+use hs_world::grid::{ChunkChange, Grid, LocalBox};
 
 use crate::Applied;
 
@@ -202,11 +202,16 @@ impl Surfaces {
         }
     }
 
-    /// Has to be told about everything that happens to the grid.
+    /// Has to be told about everything that happens to the grid, here or with
+    /// [`Self::note_changes`].
     pub fn note(&mut self, applied: &Applied) {
         self.moved.extend(&applied.left);
         self.moved.extend(&applied.entered);
-        for change in &applied.changes {
+        self.note_changes(&applied.changes);
+    }
+
+    pub fn note_changes(&mut self, changes: &[ChunkChange]) {
+        for change in changes {
             if let Some(solids) = change.solids {
                 self.changed.push((change.at, solids));
                 self.changed_since.get_or_insert_with(Instant::now);

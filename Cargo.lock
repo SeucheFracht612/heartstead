@@ -819,6 +819,7 @@ dependencies = [
  "hs_render",
  "hs_render_headless",
  "hs_server",
+ "hs_sim",
  "hs_world",
  "thiserror 2.0.27",
  "tracing",

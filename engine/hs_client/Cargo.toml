@@ -6,15 +6,16 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+glam.workspace = true
 hs_core.workspace = true
 hs_net.workspace = true
 hs_render.workspace = true
+hs_sim.workspace = true
 hs_world.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
-glam.workspace = true
 hs_render_headless.workspace = true
 hs_server.workspace = true
 

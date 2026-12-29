@@ -8,6 +8,7 @@ use std::{
     time::Duration,
 };
 
+use glam::DVec3;
 use hs_client::{Applied, Client};
 use hs_core::{
     id::{Name, PlayerId, Revision},
@@ -19,9 +20,10 @@ use hs_core::{
 use hs_net::{
     clock::Clock,
     memory::{Link, pair},
-    message::{Refusal, View},
+    message::Refusal,
 };
 use hs_server::{Caller, Failure, Server, Settings, Transaction, World};
+use hs_sim::movement::{Abilities, Body, Flight, Mover};
 use hs_world::{
     chunk::{Brick, Chunk, Fluid},
     grid::{Grid, Snapshot},
@@ -38,7 +40,41 @@ const MAX_REFINED: usize = 6;
 const SIZE: i64 = 3;
 const HEIGHT: i64 = 1;
 
+/// Everybody flies, so that they stay where they are.
+const ABILITIES: Abilities = Abilities {
+    width: 0.625,
+    height: 1.75,
+    crouched_height: 1.25,
+    eyes: 1.625,
+    speed: 5.0,
+    sprint_speed: 8.0,
+    crouch_speed: 2.0,
+    ground_acceleration: 60.0,
+    air_acceleration: 12.0,
+    gravity: 28.0,
+    jump_speed: 8.4,
+    max_fall: 60.0,
+    step: 0.5625,
+    mantle: 1.6875,
+    mantle_speed: 4.5,
+    reach: 5.0,
+    flying: Some(Flight {
+        speed: 10.0,
+        sprint_speed: 50.0,
+    }),
+};
+
 type At = InSpace<ChunkPos>;
+
+/// The place in the middle of a chunk.
+fn middle(at: At) -> InSpace<DVec3> {
+    let voxel = at.pos.voxel(LocalPos::new(16, 16, 16).unwrap());
+    let pos = [voxel.x(), voxel.y(), voxel.z()].map(|n| n as f64);
+    InSpace {
+        space: at.space,
+        pos: pos.into(),
+    }
+}
 
 fn random_chunk_pos(rng: &mut Rng) -> At {
     let mut pick = |limit: i64| i64::from(rng.below(2 * limit as u32 + 1)) - limit;
@@ -88,6 +124,27 @@ fn random_chunk(rng: &mut Rng) -> Chunk {
             Chunk::from_solids(&solids)
         }
     }
+}
+
+/// What a client has asked to see.
+#[derive(Clone, Copy)]
+struct View {
+    center: At,
+    radius: u8,
+    height: u8,
+}
+
+/// Brings the player to the chunk that the end of the content names.
+fn go(change: &mut Transaction, caller: &Caller, content: &[u8]) -> Result<(), Failure> {
+    let Some((_, [space, x, y, z])) = content.split_first_chunk::<8>() else {
+        return Err("no place".into());
+    };
+    let [x, y, z] = [x, y, z].map(|n| i64::from(*n as i8));
+    let at = InSpace {
+        space: SpaceId((*space).into()),
+        pos: ChunkPos::new(x, y, z)?,
+    };
+    Ok(change.move_player(caller.player, middle(at))?)
 }
 
 /// What a command asks for: random changes around a chunk.
@@ -203,17 +260,26 @@ impl Tester {
                     radius: rng.below(4) as u8,
                     height: rng.below(2) as u8,
                 };
-                self.client.look(view);
-                *self.view.insert(view)
+                let content = request(rng, view.center);
+                match self
+                    .client
+                    .command(&"test:go".parse().unwrap(), None, content, &[])
+                {
+                    Ok(sent) => {
+                        self.waiting.push_back(sent.number);
+                        self.client.look(view.radius, view.height);
+                        *self.view.insert(view)
+                    }
+                    // It is too early, or the connection is full.
+                    Err(_) => return,
+                }
             }
         };
-        if self.client.is_welcome() {
-            for _ in 0..rng.below(4) {
-                // A full connection refuses some, which is fine.
-                let content = request(rng, view.center);
-                if let Ok(number) = self.client.command(name, content) {
-                    self.waiting.push_back(number);
-                }
+        for _ in 0..rng.below(4) {
+            // A full connection refuses some, which is fine.
+            let content = request(rng, view.center);
+            if let Ok(sent) = self.client.command(name, None, content, &[]) {
+                self.waiting.push_back(sent.number);
             }
         }
         if rng.below(300) == 0 {
@@ -239,6 +305,7 @@ impl Tester {
 
     fn check(&mut self, applied: Applied, moment: &Moment) {
         let grid = self.client.grid();
+        let confirmed = self.client.confirmed().unwrap();
         for at in &applied.left {
             assert!(
                 self.chunks.remove(at),
@@ -264,10 +331,10 @@ impl Tester {
             let original = original.unwrap_or_else(|| panic!("the server had unloaded {at}"));
             let before = self.same.insert(at, (copy, original.revision()));
             if before != Some((copy, original.revision())) {
-                assert!(
-                    grid.chunk(at).unwrap() == original.chunk(),
-                    "{at} is different"
-                );
+                for grid in [grid, confirmed] {
+                    let copy = grid.chunk(at).unwrap();
+                    assert!(copy == original.chunk(), "{at} is different");
+                }
                 // The original can also have changed and changed back. Then the copy stays as it is.
                 let changed = before.is_none_or(|(before, _)| before != copy);
                 assert_eq!(changed, reported(&at), "wrong report about {at}");
@@ -336,9 +403,17 @@ fn run(seed: u64, steps: u32, link: Link) {
         grid: Grid::new(MAX_REFINED),
         ..World::default()
     };
-    let mut server = Server::new(world, settings);
+    let start = InSpace {
+        space: SpaceId(0),
+        pos: ChunkPos::new(0, 0, 0).unwrap(),
+    };
+    let mut server = Server::new(world, settings, move |_| {
+        let InSpace { space, pos } = middle(start);
+        Mover::new(space, Body::new(pos), ABILITIES).unwrap()
+    });
     let name: Name = "test:scribble".parse().unwrap();
     server.register(name.clone(), scribble);
+    server.register("test:go".parse().unwrap(), go);
     for at in all_chunk_pos() {
         server.insert_chunk(at, random_chunk(&mut rng));
     }
