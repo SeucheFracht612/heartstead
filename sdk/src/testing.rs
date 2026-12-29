@@ -112,7 +112,7 @@ impl<M: Mod> Game<M> {
     /// # Panics
     /// If there is none with this name, or if `mod.toml` does not list the mod.
     pub fn material(&self, name: &str) -> Material {
-        let material = self.access.material(name);
+        let material = self.access.lookup.material(name);
         host::from_id(material.unwrap_or_else(|problem| panic!("{problem}")))
     }
 

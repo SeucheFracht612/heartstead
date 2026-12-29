@@ -140,7 +140,7 @@ reach = 5.0
 |---|---|
 | Terrain or features of one chunk, per mod | 2 billion instructions, about 0.1 s |
 | One cell of a plan | 25 billion instructions, about 1 s, and 1 MiB |
-| Memory per copy of a generator | 64 MiB. There is one copy per thread, and another one while a thread makes a plan |
+| Memory per copy of a generator | 64 MiB. There is one copy per thread |
 | Plans and terrain kept for neighbours | 64 MiB each |
 
 A plan that takes long keeps one thread busy, and only the chunks that need it wait.

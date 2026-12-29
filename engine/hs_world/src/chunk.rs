@@ -165,6 +165,23 @@ impl Chunk {
         }
     }
 
+    /// The same with bricks. Each of them takes the place of a voxel in `solids`, which has its
+    /// parent.
+    ///
+    /// # Panics
+    /// If there are not exactly [`LocalPos::COUNT`] materials, in index order.
+    pub fn from_parts(
+        solids: &[MaterialId],
+        bricks: impl IntoIterator<Item = (LocalPos, Brick)>,
+    ) -> Self {
+        let mut chunk = Self::from_solids(solids);
+        for (pos, brick) in bricks {
+            let set = chunk.set_brick(pos, solids[pos.index()], brick, LocalPos::COUNT);
+            set.expect("there cannot be more than that");
+        }
+        chunk
+    }
+
     pub fn cell(&self, pos: LocalPos) -> Cell<'_> {
         let material = self.solids.get(pos.index());
         let solid = match self.brick(pos) {

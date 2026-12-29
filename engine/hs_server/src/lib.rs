@@ -17,7 +17,7 @@ mod walk;
 #[cfg(feature = "wasm")]
 mod wasm;
 
-pub use access::{Access, Person, Plain, PlainKind, Shape, voxel};
+pub use access::{Access, Person, Shape, voxel};
 pub use memory::{FieldId, Memory, MemoryError};
 pub use mods::{Call, Change, Code, Fault, Handlers, ModStatus, Mods};
 pub use pace::{Due, MAX_CATCH_UP, Pace};

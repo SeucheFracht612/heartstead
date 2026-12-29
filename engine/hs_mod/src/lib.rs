@@ -3,6 +3,7 @@
 //! Everything except [`read`] works on texts in memory. Whatever is wrong with a mod becomes a
 //! [`Problem`] that names the file, the line, and the field. The engine knows no mod by name.
 
+mod access;
 mod content;
 mod fields;
 mod manifest;
@@ -17,7 +18,9 @@ mod source;
 mod state;
 mod value;
 mod watch;
+pub mod worldgen;
 
+pub use access::{Lookup, Plain, PlainKind};
 pub use content::{Content, Field, Mod, Origin, Setting};
 pub use order::Reason;
 pub use problem::{Problem, Problems};

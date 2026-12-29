@@ -8,7 +8,8 @@ use hs_core::{
     pos::{InSpace, MicroPos, VoxelPos},
     time::WorldTime,
 };
-use hs_server::{Access, FieldId, Person, Plain, PlainKind, Shape, Transaction, voxel};
+use hs_mod::{Plain, PlainKind};
+use hs_server::{Access, FieldId, Person, Shape, Transaction, voxel};
 use hs_world::material::MaterialId;
 
 use crate::{
@@ -85,15 +86,15 @@ fn write<R>(write: impl FnOnce(&Access, &mut Transaction) -> R) -> R {
 // What a mod calls
 
 pub fn material(name: &str) -> Result<Material, String> {
-    ask(|access| access.material(name)).map(from_id)
+    ask(|access| access.lookup.material(name)).map(from_id)
 }
 
 pub fn has(id: &str) -> Result<bool, String> {
-    ask(|access| access.has(id))
+    ask(|access| access.lookup.has(id))
 }
 
 pub fn property(name: &str, kind: Kind) -> Result<Vec<Option<Any>>, String> {
-    let values = ask(|access| access.property(name, plain_kind(kind)))?;
+    let values = ask(|access| access.lookup.property(name, plain_kind(kind)))?;
     Ok(values.into_iter().map(|value| value.map(any)).collect())
 }
 

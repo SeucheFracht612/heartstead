@@ -7,7 +7,7 @@ use hs_core::{
     pos::{InSpace, MicroPos, VoxelPos},
 };
 use hs_mod::{
-    Content, Module, Problem, Problems,
+    Content, Module, Plain, PlainKind, Problem, Problems,
     sandbox::{Inside, Interface, Limits, Runtime, Stopped, charge},
 };
 use hs_world::material::MaterialId;
@@ -17,7 +17,7 @@ use wasmtime::{
 };
 
 use crate::{
-    access::{Access, Person, Plain, PlainKind, Shape, voxel},
+    access::{Access, Person, Shape, voxel},
     memory::FieldId,
     mods::{Call, Code, Fault, Handlers, Mods},
     transaction::Transaction,
@@ -281,11 +281,15 @@ fn link(linker: &mut Linker<InMod>) -> wasmtime::Result<()> {
     let to = &mut content;
     offer(to, "find-material", 0, |guest, (name,): (String,)| {
         guest.owe_bytes(name.len());
-        Ok(guest.access.material(&name).map(|material| material.0))
+        Ok(guest
+            .access
+            .lookup
+            .material(&name)
+            .map(|material| material.0))
     })?;
     offer(to, "has-mod", 0, |guest, (id,): (String,)| {
         guest.owe_bytes(id.len());
-        Ok(guest.access.has(&id))
+        Ok(guest.access.lookup.has(&id))
     })?;
     offer(
         to,
@@ -293,7 +297,7 @@ fn link(linker: &mut Linker<InMod>) -> wasmtime::Result<()> {
         0,
         |guest, (name, kind): (String, types::Kind)| {
             guest.owe_bytes(name.len());
-            let values = guest.access.property(&name, plain_kind(kind));
+            let values = guest.access.lookup.property(&name, plain_kind(kind));
             Ok(values.map(|values| {
                 let values: Vec<_> = values
                     .into_iter()
