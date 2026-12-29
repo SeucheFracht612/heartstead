@@ -14,6 +14,7 @@ use hs_world::material::MaterialId;
 
 use crate::{
     camera::Look,
+    edge::Edge,
     game::Game,
     inspector,
     overlay::{self, View},
@@ -104,6 +105,7 @@ pub struct Client {
     held: BTreeSet<Hold>,
     /// Everything that was pressed since the last step, so that even the shortest press counts.
     pressed: BTreeSet<Hold>,
+    edge: Edge,
     dig: Trigger,
     place: Trigger,
     pick: bool,
@@ -190,6 +192,7 @@ impl Client {
             outlines: VecDeque::new(),
             held: BTreeSet::new(),
             pressed: BTreeSet::new(),
+            edge: Edge::default(),
             dig: Trigger::default(),
             place: Trigger::default(),
             pick: false,
@@ -207,11 +210,15 @@ impl Client {
 
     pub fn input(&mut self, input: Input) {
         match input {
-            Input::Hold(key, true) => {
-                self.held.insert(key);
-                self.pressed.insert(key);
+            Input::Hold(key, held) => {
+                self.edge.hold(key, held);
+                if held {
+                    self.held.insert(key);
+                    self.pressed.insert(key);
+                } else {
+                    self.held.remove(&key);
+                }
             }
-            Input::Hold(key, false) => _ = self.held.remove(&key),
             Input::ToggleFlight => self.fly(match self.view.flying {
                 Some(_) => None,
                 None => Some(self.view.flying_speed),
@@ -399,6 +406,9 @@ impl Client {
         if steps > 0 {
             self.pressed.clear();
         }
+        let player = self.game.player();
+        self.edge
+            .pass(seconds, player.is_some_and(|player| player.body().at_edge));
         if let Some(site) = self.view.go.take() {
             self.request(Request::Go(site));
         }
@@ -433,6 +443,7 @@ impl Client {
             jump: on(Hold::Jump),
             crouch: on(Hold::Crouch),
             sprint: on(Hold::Sprint),
+            drop: self.edge.drops(),
         }
     }
 

@@ -225,6 +225,8 @@ struct Stats {
     jumps: usize,
     mantled: usize,
     crouched: usize,
+    /// By an edge.
+    stopped: usize,
     /// Steps that ended in a bush.
     in_bushes: usize,
     commands: usize,
@@ -347,7 +349,8 @@ impl Player {
             let mut toward = || rng.below(255) as i8;
             self.input.toward = [toward(), toward()];
             self.input.sprint = rng.below(3) == 0;
-            self.input.crouch = rng.below(4) == 0;
+            self.input.crouch = rng.below(3) == 0;
+            self.input.drop = rng.below(4) == 0;
         }
         if rng.below(15) == 0 {
             let mut turn = || f64::from(rng.unit_f32()) * 2.0 - 1.0;
@@ -355,7 +358,8 @@ impl Player {
         }
         // Often held for a while, and often pressed again in the air.
         if rng.below(6) == 0 {
-            self.input.jump = rng.below(2) == 0;
+            // Whoever crouches mostly stays on the ground, and gets to its edges.
+            self.input.jump = rng.below(if self.input.crouch { 40 } else { 2 }) == 0;
         }
         if rng.below(8) == 0 {
             self.work();
@@ -369,6 +373,7 @@ impl Player {
         let climbs = after.velocity.y == 0.0 && after.at.y > before.at.y && !before.on_ground;
         self.did.mantled += usize::from(climbs);
         self.did.crouched += usize::from(after.crouched);
+        self.did.stopped += usize::from(after.at_edge);
         let feet = self.client.player().unwrap().voxel();
         let feet = self.client.grid().cell(feet).unwrap().solid;
         self.did.in_bushes += usize::from(matches!(feet, Solid::Whole(BUSH)));
@@ -536,6 +541,7 @@ fn whoever_is_alone_is_never_corrected() {
         ];
         assert_eq!(did.steps, 3600, "nobody ever has to wait");
         assert!(counts.iter().all(|count| *count > 20), "{did:?}");
+        assert!(did.stopped > 5, "{did:?}");
         assert!((10..60).contains(&did.highest_unconfirmed), "{did:?}");
     }
 }

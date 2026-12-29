@@ -1163,6 +1163,46 @@ fn no_input_ever_leads_to_a_refused_frame() {
 }
 
 #[test]
+fn an_edge_stops_whoever_crouches_until_they_press_again() {
+    let mut game = Tester::new();
+    game.land();
+    game.arrive();
+    game.capture();
+    let top = game.feet();
+    // A hole of 3 m right in front of them, where the ground is neither much higher nor lower.
+    game.client.view.size = Size::Hole;
+    let mut lines = |yaw: u8, pitch: f32| {
+        let look = &mut game.client.view.look;
+        (look.yaw, look.pitch) = (f32::from(yaw) * 0.4, pitch);
+        game.frame().lines.len()
+    };
+    let is_flat = |yaw: &u8| lines(*yaw, -0.3) == 0 && lines(*yaw, -0.45) == 12;
+    (0..16).find(is_flat).expect("it is flat somewhere");
+    let digs = |client: &Client| client.game().surfaces().stats().rounds;
+    let before = digs(&game.client);
+    game.click(Button::Left);
+    game.play_until("the hole is there", |client| digs(client) > before);
+    let at_edge = |client: &Client| client.game().player().unwrap().body().at_edge;
+    let falls = |client: &Client| feet(client).y < top.y - 0.9;
+
+    game.hold(Hold::Crouch, true);
+    game.hold(Hold::Forward, true);
+    game.play_until("the edge stops them", at_edge);
+    game.live_for(0.5);
+    // Too late.
+    game.hold(Hold::Forward, false);
+    game.live_for(0.6);
+    game.hold(Hold::Forward, true);
+    game.live_for(0.5);
+    assert!(at_edge(&game.client) && !falls(&game.client));
+    // Quickly enough. The game may be slow, but no time passes without a frame.
+    game.hold(Hold::Forward, false);
+    game.frame();
+    game.hold(Hold::Forward, true);
+    game.play_until("they drop", falls);
+}
+
+#[test]
 fn a_hole_is_still_there_after_a_long_flight() {
     let mut game = Tester::with_view(4, 2);
     game.land();

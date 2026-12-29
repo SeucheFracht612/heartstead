@@ -244,13 +244,13 @@ pub fn show(ui: &mut egui::Ui, view: &mut View) {
                 "Click beside this window to play, Escape to get the mouse back.\n\
                  W A S D to walk, Ctrl to sprint, Shift to crouch, Space to jump.\n\
                  Jump against a wall and press Space again to climb it.\n\
+                 Crouching stops at edges. Quickly press again to drop.\n\
                  Left digs, right places, the middle button picks a material.\n\
                  The mouse wheel changes the size, or the speed while flying.\n\
                  F starts and stops flying: Space goes up, Shift goes down.\n\
                  F3 hides this window, F4 changes the borders, F5 switches vsync.\n\
-                 F6 outlines chunks that have just changed.\n\
                  I shows where the properties of a material come from.\n\
-                 1 to 8 go to another place.",
+                 F6 outlines changed chunks, 1 to 8 go to another place.",
             );
         });
 }

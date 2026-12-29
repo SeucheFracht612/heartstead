@@ -174,7 +174,7 @@ mod tests {
                     sprint: true,
                     // Crouching moves the eyes, too.
                     crouch: picture % 600 > 500,
-                    jump: false,
+                    ..Input::default()
                 };
                 let before = player.eyes();
                 player.step(&grid, input);

@@ -45,6 +45,7 @@ const STAY: Input = Input {
     jump: false,
     crouch: false,
     sprint: false,
+    drop: false,
 };
 /// Along x.
 const WALK: Input = Input {
@@ -52,6 +53,10 @@ const WALK: Input = Input {
     ..STAY
 };
 const JUMP: Input = Input { jump: true, ..WALK };
+const SNEAK: Input = Input {
+    crouch: true,
+    ..WALK
+};
 
 fn here<T>(pos: T) -> InSpace<T> {
     InSpace { space: SPACE, pos }
@@ -561,6 +566,168 @@ fn crouching_fits_into_lower_gaps_and_ends_where_there_is_room() {
     assert!(player.body().at.x > 5.0);
 }
 
+#[test]
+fn an_edge_stops_whoever_crouches() {
+    let mut grid = flat();
+    put(&mut grid, [-3.0, 0.0, -60.0], [3.0, 1.0, 60.0]);
+    let on_top = with(dvec3(0.5, 1.0, 0.5), ABILITIES);
+    let mut player = on_top;
+    player.step(&grid, STAY);
+    steps(&mut player, &grid, SNEAK, 60);
+    assert!(!player.body().at_edge);
+    steps(&mut player, &grid, SNEAK, 200);
+    let stopped = *player.body();
+    // They can look down, but still stand on some of the ground.
+    let left = 3.0 - player.bounds().min.x;
+    assert!(left > 0.25 && left <= 0.25 + 2.0 * STEP, "{left}");
+    assert!(stopped.on_ground && stopped.at_edge && stopped.at.y == 1.0);
+    // That stays so while they stand there, but not when they go.
+    steps(&mut player, &grid, STAY, 100);
+    assert!(player.body().at_edge);
+    let away = Input {
+        toward: [-127, 0],
+        ..SNEAK
+    };
+    player.step(&grid, away);
+    assert!(!player.body().at_edge);
+
+    // Along the edge, they get on as fast as always.
+    let along = Input {
+        toward: [90, 90],
+        ..SNEAK
+    };
+    player = Mover::new(SPACE, stopped, ABILITIES).unwrap();
+    steps(&mut player, &grid, along, 20);
+    let from = player.body().at;
+    steps(&mut player, &grid, along, 60);
+    let way = player.body().at - from;
+    assert_near(way.z, 2.0 / 2f64.sqrt(), 0.01);
+    assert!(way.x.abs() <= STEP && player.body().at_edge);
+
+    // Someone who wants to leave can do that, and so can everybody else.
+    let drop = Input {
+        drop: true,
+        ..SNEAK
+    };
+    for input in [
+        drop,
+        WALK,
+        Input {
+            jump: true,
+            ..SNEAK
+        },
+    ] {
+        let mut player = Mover::new(SPACE, stopped, ABILITIES).unwrap();
+        steps(&mut player, &grid, input, 60);
+        let has_left = player.bounds().min.x > 3.0 && !player.body().at_edge;
+        assert!(has_left, "{input:?} {:?}", player.body());
+    }
+    // Being crouched only because of a roof is not enough.
+    put(&mut grid, [-5.0, 2.25, -5.0], [5.0, 3.0, 5.0]);
+    let mut player = Mover::new(SPACE, stopped, ABILITIES).unwrap();
+    player.step(&grid, WALK);
+    assert!(player.body().crouched);
+    steps(&mut player, &grid, WALK, 60);
+    assert_eq!(player.body().at.y, 0.0);
+    // Nobody stays in the air when the ground is gone.
+    let mut player = Mover::new(SPACE, stopped, ABILITIES).unwrap();
+    player.step(&flat(), SNEAK);
+    assert!(!player.body().at_edge);
+    steps(&mut player, &flat(), SNEAK, 60);
+    assert_eq!(player.body().at.y, 0.0);
+}
+
+#[test]
+fn whoever_crouches_goes_around_a_corner_on_the_side_they_walk_to() {
+    // Only the ground where both x and z are large is missing.
+    let mut grid = flat();
+    put(&mut grid, [-9.0, 0.0, -9.0], [2.0, 1.0, 9.0]);
+    put(&mut grid, [-9.0, 0.0, -9.0], [9.0, 1.0, 2.0]);
+    for toward in [[40, 120], [120, 40]] {
+        let mut player = with(dvec3(2.25, 1.0, 2.25), ABILITIES);
+        player.step(&grid, STAY);
+        steps(&mut player, &grid, Input { toward, ..SNEAK }, 60);
+        let way = player.body().at - dvec3(2.25, 1.0, 2.25);
+        let [short, long] = if toward[0] < toward[1] {
+            [way.x, way.z]
+        } else {
+            [way.z, way.x]
+        };
+        assert!(short < 0.1 && long > 0.5 && way.y == 0.0, "{way}");
+    }
+}
+
+#[test]
+fn a_steep_slope_is_an_edge() {
+    let mut grid = flat();
+    put(&mut grid, [-3.0, 0.0, -3.0], [2.0, 3.0, 4.0]);
+    // Like the rim of a round hole. No single step is too high to be walked down.
+    for column in 0..6 {
+        let from = 2.0 + f64::from(column) / 16.0;
+        let height = 3.0 - 0.4375 * f64::from(column + 1);
+        put(
+            &mut grid,
+            [from, 0.0, -3.0],
+            [from + 1.0 / 16.0, height, 4.0],
+        );
+    }
+    let mut player = with(dvec3(0.5, 3.0, 0.5), ABILITIES);
+    player.step(&grid, STAY);
+    steps(&mut player, &grid, SNEAK, 200);
+    let body = player.body();
+    assert!(body.at_edge && body.at.y == 3.0, "{body:?}");
+}
+
+#[test]
+fn low_steps_are_no_edges() {
+    let mut grid = flat();
+    for step in 0..5 {
+        let end = 5.0 - f64::from(step);
+        put(
+            &mut grid,
+            [-3.0, 0.0, -3.0],
+            [end, 0.5 * f64::from(step + 1), 4.0],
+        );
+    }
+    let mut player = with(dvec3(0.5, 2.5, 0.5), ABILITIES);
+    player.step(&grid, STAY);
+    for _ in 0..300 {
+        player.step(&grid, SNEAK);
+        assert!(player.body().on_ground && !player.body().at_edge);
+    }
+    assert_eq!(player.body().at.y, 0.0);
+}
+
+#[test]
+fn whoever_crouches_never_loses_the_ground() {
+    let (mut held, mut steps, mut dropped) = (0, 0, 0);
+    for (round, middle) in (0..20).flat_map(|round| middles().map(|middle| (round, middle))) {
+        let mut rng = Rng::new(Seed(round).derive(&format!("edge {middle:?}")));
+        let grid = chaos(middle, &mut rng);
+        let start = DVec3::from(middle.map(|n| n as f64)) + dvec3(0.5, 3.0, 0.5);
+        let mut player = with(start, ABILITIES);
+        let mut input = STAY;
+        for step in 0..600 {
+            next_input(&mut input, &mut rng);
+            input.crouch = step % 200 > 20;
+            let before = *player.body();
+            player.step(&grid, input);
+            let body = player.body();
+            if before.on_ground && input.crouch && !input.jump {
+                let lost = !body.on_ground || before.at.y - body.at.y > 0.5625 + 2e-3;
+                assert!(!lost || input.drop, "{round} {middle:?} {step}: {body:?}");
+                dropped += u32::from(lost);
+                held += u32::from(body.at_edge);
+                steps += 1;
+            }
+        }
+    }
+    assert!(
+        held > 300 && steps > 10_000 && dropped > 10,
+        "{held} {steps} {dropped}"
+    );
+}
+
 /// A wall in front of the player, of some height.
 fn wall(top: f64) -> Grid {
     let mut grid = flat();
@@ -611,6 +778,7 @@ fn pressing_jump_again_in_the_air_climbs_two_voxels_and_never_three() {
     assert_eq!(jump_twice(&wall(2.0625), 15, 12), 2.0625);
 }
 
+/// It would take longer than the jump that the player wants.
 #[test]
 fn whatever_a_jump_reaches_is_not_climbed() {
     let mut grid = flat();
@@ -996,6 +1164,7 @@ fn flying_goes_through_everything_up_to_the_edge_of_the_world() {
             jump: up,
             crouch: !up,
             sprint: true,
+            drop: false,
         };
         steps(&mut player, &grid, input, 1_200_000);
         let (bounds, limit) = (player.bounds(), WORLD_LIMIT as f64);
@@ -1264,6 +1433,7 @@ fn next_input(input: &mut Input, rng: &mut Rng) {
         input.toward = [0; 2].map(|_| [-127, -90, -20, 0, 20, 90, 127][rng.below(7) as usize]);
         input.crouch = rng.below(4) == 0;
         input.sprint = rng.below(2) == 0;
+        input.drop = rng.below(4) == 0;
     }
     let change = if input.jump { 5 } else { 15 };
     if rng.below(change) == 0 {
@@ -1413,5 +1583,5 @@ fn every_machine_calculates_the_same() {
     }
     // This number changes whenever players move differently. All that matters is that it is the
     // same on every machine.
-    assert_eq!(sum, 10_697_255_931_247_969_155);
+    assert_eq!(sum, 16_766_893_297_736_128_931);
 }

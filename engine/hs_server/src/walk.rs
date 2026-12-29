@@ -182,6 +182,7 @@ mod tests {
         jump: false,
         crouch: false,
         sprint: false,
+        drop: false,
     };
 
     /// Different for every number, so that mistakes show up.

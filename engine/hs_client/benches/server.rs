@@ -144,7 +144,7 @@ fn walk(player: usize, step: u32) -> Input {
         toward: [toward.0, toward.1],
         jump: step % 40 < 5,
         sprint: true,
-        crouch: false,
+        ..Input::default()
     }
 }
 

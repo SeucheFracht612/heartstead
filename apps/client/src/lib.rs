@@ -2,6 +2,7 @@
 
 pub mod camera;
 mod client;
+mod edge;
 pub mod game;
 pub mod inspector;
 pub mod keys;

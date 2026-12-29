@@ -30,7 +30,7 @@ const MAX_SPEED: f64 = 100.0;
 /// How long a direction is that means full speed.
 const FULL: f64 = 127.0;
 /// How deep a step has to be, in metres. Otherwise, players could walk up any wall that is not
-/// completely smooth.
+/// completely smooth, and no steep slope would be an edge.
 const TREAD: f64 = 0.25;
 const SIDEWAYS: [usize; 2] = [0, 2];
 
@@ -44,6 +44,8 @@ pub struct Input {
     /// Or down, while flying.
     pub crouch: bool,
     pub sprint: bool,
+    /// Whether to go over edges, too. Otherwise, they stop everyone who wants to crouch.
+    pub drop: bool,
 }
 
 /// What a player can do. All of it is up to the server. Lengths are in metres.
@@ -91,6 +93,8 @@ pub struct Body {
     pub velocity: DVec3,
     pub on_ground: bool,
     pub crouched: bool,
+    /// An edge has stopped the player, and they have not moved since then.
+    pub at_edge: bool,
     pub(crate) button: Button,
     pub(crate) climb: Option<Climb>,
 }
@@ -192,6 +196,7 @@ impl Body {
             velocity: DVec3::ZERO,
             on_ground: false,
             crouched: false,
+            at_edge: false,
             button: Button::Free,
             climb: None,
         }
@@ -360,6 +365,7 @@ impl Mover {
 
     fn walk(&mut self, grid: &Grid, input: Input) {
         let Abilities { gravity, .. } = self.abilities;
+        let start = self.body.at;
         let was_on_ground = self.body.on_ground;
         let jumps = was_on_ground && input.jump && self.body.button != Button::Used;
         self.accelerate(input);
@@ -375,13 +381,55 @@ impl Mover {
         self.body.on_ground = blocked && way < 0.0;
 
         let walks = !jumps && (was_on_ground || self.body.on_ground);
+        let unmoved = self.body;
+        self.go_along(grid, walks);
+        self.body.at_edge &= self.body.on_ground && self.body.at == start;
+        if walks && input.crouch && !input.drop && !self.has_ground_ahead(grid) {
+            self.stay_on_ground(grid, unmoved);
+        }
+    }
+
+    /// Whether the player stands on ground that does not end where they go.
+    fn has_ground_ahead(&self, grid: &Grid) -> bool {
+        let velocity = DVec2::new(self.body.velocity.x, self.body.velocity.z);
+        let way = velocity.normalize_or_zero() * TREAD;
+        let mut ahead = *self;
+        ahead.slide(grid, way.to_array());
+        let lowest = self.body.at.y - self.abilities.step - UNIT;
+        self.body.on_ground && ahead.go_to(grid, 1, lowest)
+    }
+
+    /// Repeats the way along x and z, but only as far as there is ground.
+    fn stay_on_ground(&mut self, grid: &Grid, unmoved: Body) {
+        let over = self.body;
+        let [x, _, z] = unmoved.velocity.to_array();
+        let mut along = [DVec3::X * x, DVec3::Z * z];
+        if z.abs() > x.abs() {
+            along.swap(0, 1);
+        }
+        for velocity in [along[0], along[1], DVec3::ZERO] {
+            self.body = Body {
+                velocity,
+                at_edge: true,
+                ..unmoved
+            };
+            self.go_along(grid, true);
+            if self.has_ground_ahead(grid) {
+                return;
+            }
+        }
+        // It has disappeared from below them.
+        self.body = over;
+    }
+
+    /// Moves along x and z. Whoever walks also follows the ground up and down.
+    fn go_along(&mut self, grid: &Grid, walks: bool) {
         for (axis, blocked) in SIDEWAYS.into_iter().zip(self.go_sideways(grid, walks)) {
             if blocked {
                 self.body.velocity[axis] = 0.0;
             }
         }
 
-        // Follows the ground down.
         if walks {
             let here = self.body.at.y;
             // Ground that is exactly at the end would not be in the way.

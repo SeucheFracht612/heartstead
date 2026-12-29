@@ -36,6 +36,7 @@ const WALK: Input = Input {
     jump: false,
     crouch: false,
     sprint: false,
+    drop: false,
 };
 
 fn here<T>(pos: T) -> InSpace<T> {

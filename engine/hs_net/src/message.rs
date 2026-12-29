@@ -224,6 +224,7 @@ mod tests {
             jump: true,
             crouch: true,
             sprint: true,
+            drop: true,
         };
         ToServer::Steps {
             first: u64::MAX,
