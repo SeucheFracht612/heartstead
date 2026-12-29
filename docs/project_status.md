@@ -15,23 +15,26 @@ What is implemented, verified, and measured. The plan is in the [Roadmap](roadma
 | 6. Meshing and streaming | Done, 2026-12-29: [design](designs/06_meshing_and_streaming.md), [plan](plans/06_meshing_and_streaming.md) |
 | 7. Movement and editing | Done, 2026-12-29, except for how it feels: [design](designs/07_movement_and_editing.md), [plan](plans/07_movement_and_editing.md) |
 | 8. Content pipeline | Done, 2026-12-29: [design](designs/08_content_pipeline.md), [plan](plans/08_content_pipeline.md) |
+| 9. Wasm host and mod SDK | Done, 2026-12-29: [design](designs/09_wasm_host_and_sdk.md), [plan](plans/09_wasm_host_and_sdk.md) |
 
 The engine code so far:
 
 - `hs_core`: positions, IDs, time, randomness, the job pool, and budgets
 - `hs_world`: chunks, microvoxels, fluid storage, batched edits, raycasts, sweeping boxes, and chunks as bytes
-- `hs_mod`: reads mods, sorts them, and works out what they define together, with a record of who set what
+- `hs_mod`: reads mods, sorts them, works out what they define together, with a record of who set what, and runs their code in a sandbox with limits
 - `hs_sim`: how players move, the same for client and server
 - `hs_net`: messages, and connections inside one program that can imitate a bad network
-- `hs_server`: the world, players, commands, updates to clients, and loading chunks around players
+- `hs_server`: the world, players, commands, updates to clients, loading chunks around players, and what the code of mods can see and change
 - `hs_client`: a copy of the world that follows the server, the player's own steps and edits ahead of it, and which surfaces to redo
 - `hs_render`: what to draw, as plain data, the checks that every frame has to pass, and turning chunks into surfaces
 - `hs_render_vk`: draws it with Vulkan, into a window or an image
 - `hs_render_headless`: draws nothing, for tests of the client
 - `apps/client`: a window in which you walk, dig, and build in a small test world, with a server of its own and the debug overlay
-- `mods/sandbox`: the materials of that test world
+- `wit`: the interface between the engine and mods
+- `sdk`: the crate `heartstead`, with which mods are written and tested in Rust
+- `mods/sandbox`: the materials of that test world, and code that lets gravel fall and blasts holes
 
-Start the client with `cargo run --release -p client`. The overlay lists the controls, and `-- --help` the options. `-- --delay 100` shows how it plays on a slow connection. It loads the mods in `mods` in the current folder, or in the folders given with `--mods`. Nothing is saved yet, so every start begins with the same terrain.
+Play with `cargo xtask play`. It builds the mods, starts the client, and builds the mods again whenever their code is saved. The overlay lists the controls, and `cargo xtask play --help` the options. `cargo xtask play --delay 100` shows how it plays on a slow connection. The client loads the mods in `mods` in the current folder, or in the folders given with `--mods`. It does not start if their code has never been built, which `cargo xtask mods` does without playing. Nothing is saved yet, so every start begins with the same terrain.
 
 Run `cargo xtask check` before pushing. GitHub runs the same command on Windows and Linux. The tests of the renderer need the Vulkan SDK. Without it, they are skipped and say so.
 
@@ -39,25 +42,55 @@ After changes to the renderer or the window, also run `pwsh tools/window_test.ps
 
 ## The reference laptop
 
-Measured for the first time on 2026-12-29, after chunk 8: Core Ultra 7 258V, Arc 140V, 32 GB, Debian 13 with KDE on Wayland, kernel 7.3, Mesa 25.0, plugged in, with the "balanced" power profile. `pwsh tools/laptop.ps1` copies the working tree there and runs any command in it.
+Measured on 2026-12-29, after chunk 9: Core Ultra 7 258V, Arc 140V, 32 GB, Debian 13 with KDE on Wayland, kernel 7.3, Mesa 25.0, plugged in, with the "balanced" power profile. `pwsh tools/laptop.ps1` copies the working tree there and runs any command in it.
 
 - **Tests:** all of them pass there, as do the dependency rules, formatting, and lints.
 - **Window:** it opens on Wayland and draws 1920x1080 at the full 120 fps of the screen, or about 470 without vsync. The validation layers found nothing. This was only standing still: nobody has tried resizing, minimizing, or the controls there yet, and `tools/window_test.ps1` only works on Windows.
 
 | Per picture at 1920x1080, of 16.7 ms | Processor, median (99%) | Graphics, median (99%) |
 |---|---:|---:|
-| Full view, looking around | 0.43 ms (0.75) | 2.50 ms (5.42) |
-| Flying at 50 m/s | 0.30 ms (2.08) | 1.94 ms (2.60) |
-| Flying at 200 m/s | 0.58 ms (4.23) | 1.75 ms (5.31) |
-| While holes appear | 0.35 ms (2.25) | 2.01 ms (3.86) |
-| Most boxes and lines allowed, and overlay | 0.58 ms (0.73) | 0.57 ms (0.61) |
+| Full view, looking around | 0.33 ms (0.65) | 2.27 ms (5.85) |
+| Flying at 50 m/s | 0.39 ms (2.40) | 2.08 ms (2.73) |
+| Flying at 200 m/s | 0.59 ms (4.28) | 2.01 ms (7.48) |
+| While holes appear | 0.40 ms (2.19) | 2.89 ms (5.30) |
+| Most boxes and lines allowed, and overlay | 0.57 ms | 0.57 ms |
 
 | Other | Result |
 |---|---:|
-| Full view appears, first chunk / all | 0.25 / 5.5 s |
-| Catching up after flying at 200 m/s | 2.0 s |
+| Full view appears, first chunk / all | 0.38 / 5.8 s |
+| Catching up after flying at 200 m/s | 1.8 s |
+| A dug voxel is on the screen | 43 ms |
+| A rough hole of 3 m is on the screen | 63 ms (longest 92) |
 | Tick with 8 clients that walk and dig | 1.1 ms |
 | The same, and all in a new chunk on every tick | 22 ms |
+| Merging 1,000 / 65,530 materials | 3.2 / 239 ms |
+
+## Chunk 9: Wasm host and mod SDK
+
+- **Gravel falls** when it is placed in the air or loses its ground, and the rough hole now comes from the mod. A player without a window did both, and I looked at pictures of them.
+- **Bad mods are stopped:** a test mod runs forever, crashes, calls itself without end, takes all memory, floods the log, changes too much, and hands over nonsense. Each time, the world was exactly as before, and the message named the function, file, and line. 40 calls that were stopped at random places changed either everything or nothing.
+- **Switched off:** a handler that fails 10 times in a row no longer runs until the mod is loaded again. F3 lists all mods, their time per tick, and their failures.
+- **Editing while playing:** with `cargo xtask play`, saved code ran after 1.0 to 1.4 s, building included. Code that does not compile and data with mistakes changed nothing, and the game shows what is wrong with the data.
+- **The same everywhere:** random actions of a mod had the same result in the SDK's small world for tests and on a real server.
+- **Merged materials** are the same as in a second, much simpler program, in 3,000 random sets of mods.
+- **Window:** 142 to 145 fps while walking, flying, digging, and dragging, and the same 1.2 GiB of memory as before this chunk. The longest gap between two pictures was 64 ms, while flying.
+- **Deliberate bugs:** 105 were planted, and 24 went unnoticed at first. Three of those showed code that was not needed, which is gone, and one makes no difference with this version of Wasmtime. For the other 20 there are tests now, and each one was planted again and caught.
+
+Two mistakes were only found by measuring on the laptop. Setting all microvoxels of a voxel counted as too few instructions, so a mod could take twice as long as intended. And the mod offered holes of up to 8 m, which always needed more instructions than one call has. The limit is 4 m now, and a test tries every size with the real limits.
+
+Not possible yet: mods cannot see or change fluids, and a hole appears only when the server has answered, because the client cannot run the code of mods before chunk 17. Digging and building single voxels are still shown at once.
+
+| Measured on the laptop | Time |
+|---|---:|
+| A call that does nothing (limit 1 us) | 0.31 us |
+| A hole of 3 m (limit 10 ms) | 4.6 ms |
+| Telling a mod about its 251 changes | 0.1 ms |
+| Everything that one call may use up, 500 million instructions | 7 to 24 ms |
+| Loading the sandbox, including its code | 22 to 30 ms |
+| Building the sandbox after an edit | 0.4 s |
+| Building all mods for the first time, including what they need | 27 s |
+
+The first two come from `cargo bench -p hs_server` and `cargo bench -p client`, which fail above these limits.
 
 ## Chunk 8: content pipeline
 
@@ -84,7 +117,6 @@ Client and server together settle at 1.0 to 1.2 GiB of memory after about five f
 **For later:**
 
 - All mods in the folder are loaded. Choosing some of them needs a menu or a world to choose them for (chunks 11 and 17).
-- Schemas for state are read and checked, but nothing stores such state yet (chunk 9).
 - Inside a bush, the ground next to it has holes, because it is drawn as if the bush hid it. That needs transparency (chunk 16 or 20).
 - Client and server do not compare their mods yet (chunk 23). If they differ, the client leaves at the first material that it does not know.
 
