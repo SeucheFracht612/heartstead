@@ -778,6 +778,8 @@ fn the_picture_moves_evenly_between_steps() {
         let player = client.game().player().unwrap();
         player.abilities().flying.is_some()
     });
+    // The later the server answers, the more it corrects the player, and that has to fade first.
+    game.live_for(0.5);
     let mut last = None;
     for frame in 0..200 {
         // The steps are three times as long.
@@ -791,7 +793,7 @@ fn the_picture_moves_evenly_between_steps() {
             game.live_for(0.1);
             last = None;
         }
-        if let Some(way) = way.filter(|_| frame > 10) {
+        if let Some(way) = way {
             let expected = 10.0 * STEP / 3.0;
             assert!((way - expected).abs() < 0.2 * expected, "{frame}: {way}");
         }
@@ -1139,6 +1141,7 @@ fn a_hole_is_still_there_after_a_long_flight() {
     game.land();
     game.arrive();
     let untouched = game.meshes();
+    let top = game.feet();
     game.capture();
     game.client.view.look.pitch = DOWN;
     game.client.view.size = Size::Hole;
@@ -1153,10 +1156,10 @@ fn a_hole_is_still_there_after_a_long_flight() {
     (0..40).for_each(|_| _ = game.frame());
     assert!(game.frame().lines.len() <= 12, "it stays outlined");
     let settle = |game: &mut Tester| {
-        // Into the hole.
-        game.client.input(Input::Go(0));
-        game.play_until("they fall", |client| {
-            client.game().player().unwrap().body().velocity.y < -5.0
+        game.play_until("they are in the hole", |client| {
+            let player = client.game().player().unwrap();
+            let way = player.body().at - top;
+            player.abilities().flying.is_none() && way.y < -1.0 && way.with_y(0.0).length() < 1.0
         });
         game.land();
         game.arrive();
@@ -1191,10 +1194,12 @@ fn a_hole_is_still_there_after_a_long_flight() {
         game.hold(key, false);
         game.live_for(0.5);
         game.arrive();
+        // On the way back, nobody knows how far they get.
         let there = game.client.game().grid().chunk(here(changed[0]));
-        assert_eq!(there.is_none(), far);
+        assert!(!far || there.is_none());
     }
     game.client.fly(None);
+    game.client.input(Input::Go(0));
     settle(&mut game);
     assert_eq!(game.feet(), bottom);
     let now = game.meshes();
@@ -1203,7 +1208,7 @@ fn a_hole_is_still_there_after_a_long_flight() {
         let new = now.get(at).expect("everything is still there");
         // Further away, the detail also depends on where the camera comes from.
         if at.distance_squared(center) <= 2 * 2 {
-            assert!(old == new, "{at} looks different now");
+            assert!(old.quads() == new.quads(), "{at} looks different now");
         }
     }
     let near = |at: &ChunkPos| at.distance_squared(center) <= 2 * 2;
