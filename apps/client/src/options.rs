@@ -6,6 +6,7 @@ pub const HELP: &str = "\
 Usage: heartstead [options]
 
   --mods FOLDER   Load the mods in FOLDER instead of those in `mods`. Can be used several times
+  --check         Look for mistakes in the mods and for materials that exist twice, and end
   --gpu NAME      Use the graphics card whose name contains NAME
   --no-vsync      Draw as many frames as possible
   --report        Print measurements once per second
@@ -18,6 +19,7 @@ Usage: heartstead [options]
 pub struct Options {
     /// Each folder in one of these is a mod.
     pub mods: Vec<PathBuf>,
+    pub check: bool,
     pub gpu: Option<String>,
     pub vsync: bool,
     pub report: bool,
@@ -34,6 +36,7 @@ impl Options {
     pub fn read(words: impl IntoIterator<Item = String>) -> Result<Self, String> {
         let mut options = Self {
             mods: vec![],
+            check: false,
             gpu: None,
             vsync: true,
             report: false,
@@ -49,6 +52,7 @@ impl Options {
                     let folder = words.next().ok_or("--mods needs the name of a folder.")?;
                     options.mods.push(folder.into());
                 }
+                "--check" => options.check = true,
                 "--gpu" => {
                     let name = words.next();
                     options.gpu = Some(name.ok_or("--gpu needs the name of a graphics card.")?);
@@ -93,6 +97,7 @@ mod tests {
     fn everything_has_a_default() {
         let expected = Options {
             mods: vec!["mods".into()],
+            check: false,
             gpu: None,
             vsync: true,
             report: false,
@@ -108,6 +113,7 @@ mod tests {
     fn everything_can_be_set() {
         let expected = Options {
             mods: vec!["my mods".into(), "more".into()],
+            check: true,
             gpu: Some("Intel Arc".to_owned()),
             vsync: false,
             report: true,
@@ -120,6 +126,7 @@ mod tests {
             "--mods",
             "my mods",
             "--report",
+            "--check",
             "--gpu",
             "Intel Arc",
             "--no-vsync",

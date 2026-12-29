@@ -58,7 +58,7 @@ fn a_broken_file() {
     check(
         problems("[materials.x]\n[patch.block.x]\n[property.item.x]"),
         &[
-            "1: materials: there is no such field here, only `material`, `patch`, `property`, `state`",
+            "1: materials: there is no such field here, only `material`, `merge`, `patch`, `property`, `state`",
             "2: patch.block: there is no such field here, only `material`",
             "3: property.item: there is no such field here, only `material`",
         ],
@@ -345,9 +345,57 @@ fn a_broken_patch() {
 }
 
 #[test]
+fn a_broken_merge() {
+    let merge = |line: &str| {
+        problems(&format!(
+            "[material]\nx.color = \"#000000\"\ny.color = \"#000000\"\n[merge.material]\n{line}"
+        ))
+    };
+    check(
+        merge("\"a:x\" = \"base:stnoe\""),
+        &["5: merge.material.\"a:x\": there is no material `base:stnoe`"],
+    );
+    check(
+        merge("\"base:stnoe\" = \"a:x\""),
+        &["5: merge.material.\"base:stnoe\": there is no material `base:stnoe`"],
+    );
+    check(
+        merge("\"b:x\" = \"a:x\"\n\"a:x\" = \"b:x\""),
+        &[
+            "5: merge.material.\"b:x\": `b` is not one of the mods in `needs` or `optional`",
+            "6: merge.material.\"a:x\": `b` is not one of the mods in `needs` or `optional`",
+        ],
+    );
+    check(
+        merge("x = \"a:y\""),
+        &["5: merge.material.x: `x` has no namespace: write it like `heartstead:oak_log`"],
+    );
+    check(
+        merge("\"a:x\" = 1"),
+        &[
+            "5: merge.material.\"a:x\": expected the name of a material like \"some_mod:granite\", found 1",
+        ],
+    );
+    for line in ["\"engine:air\" = \"a:x\"", "\"a:x\" = \"engine:air\""] {
+        let field = line.split_once(" =").unwrap().0;
+        let expected = format!("5: merge.material.{field}: air cannot be merged");
+        check(merge(line), &[&expected]);
+    }
+    check(
+        merge("\"a:x\" = \"a:x\""),
+        &["5: merge.material.\"a:x\": this is merged into `a:x`, which leads back to it"],
+    );
+    // Once for the circle, and not for what only leads into it.
+    check(
+        merge("\"base:stone\" = \"a:x\"\n\"a:y\" = \"a:x\"\n\"a:x\" = \"a:y\""),
+        &["7: merge.material.\"a:x\": this is merged into `a:y`, which leads back to it"],
+    );
+}
+
+#[test]
 fn the_same_thing_twice() {
-    let first = "[material.x]\ncolor = \"#000000\"\n[property.material.p]\ntype = \"bool\"\n[state.voxel.s]\nversion = 1\n[patch.material.\"base:stone\"]\nsolid = false\n\"base:burns\" = true";
-    let second = "[patch.material.\"base:stone\"]\n\"base:level\" = 3\n\"base:burns\" = true\n[state.item.s]\nversion = 1\n[state.voxel.s]\nversion = 1\n[property.material.p]\ntype = \"bool\"\n[material.x]\ncolor = \"#000000\"";
+    let first = "[material.x]\ncolor = \"#000000\"\n[property.material.p]\ntype = \"bool\"\n[state.voxel.s]\nversion = 1\n[patch.material.\"base:stone\"]\nsolid = false\n\"base:burns\" = true\n[merge.material]\n\"a:x\" = \"base:stone\"";
+    let second = "[patch.material.\"base:stone\"]\n\"base:level\" = 3\n\"base:burns\" = true\n[state.item.s]\nversion = 1\n[state.voxel.s]\nversion = 1\n[property.material.p]\ntype = \"bool\"\n[material.x]\ncolor = \"#000000\"\n[merge.material]\n\"a:x\" = \"base:stone\"";
     let mut one = source("a", "[needs]\nbase = \"1\"", first);
     one.files.insert("data/y.toml".into(), second.into());
     let problems = Content::resolve(vec![source("base", "", BASE), one]).unwrap_err();
@@ -356,6 +404,7 @@ fn the_same_thing_twice() {
         "mods/a/data/y.toml:6: state.voxel.s: this is already defined in mods/a/data/x.toml:5",
         "mods/a/data/y.toml:8: property.material.p: this is already defined in mods/a/data/x.toml:3",
         "mods/a/data/y.toml:10: material.x: this is already defined in mods/a/data/x.toml:1",
+        "mods/a/data/y.toml:13: merge.material.\"a:x\": the same mod sets this in mods/a/data/x.toml:11",
     ];
     assert_eq!(problems.to_string().lines().collect::<Vec<_>>(), expected);
 }
@@ -499,6 +548,8 @@ lines"""
 "base:hardness" = 0x7
 [patch.material."magic:dust"]
 "magic:x" = [1, 2, { x = 1 }]
+[merge.material]
+"a:z" = "a:x/y"
 [state.voxel.heat]
 version = 1
 fields.value = { type = "integer", default = 0, visible = "everyone" }

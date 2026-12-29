@@ -483,6 +483,48 @@ fn the_inspector_says_who_won_and_why() {
 }
 
 #[test]
+fn the_inspector_explains_merged_materials() {
+    let source = |id: &str, uses: &str, data: &str| Source {
+        folder: id.into(),
+        files: [
+            (
+                "mod.toml".into(),
+                format!("id = \"{id}\"\nname = \"{id}\"\nversion = \"1.0.0\"\n{uses}"),
+            ),
+            ("data/x.toml".into(), data.into()),
+        ]
+        .into(),
+    };
+    let color = "[material]\ncopper.color = \"#ff8040\"";
+    let tools = "[property.material]\nlevel = { type = \"integer\" }\n[material.copper]\n\
+                 color = \"#ff8050\"\n\"tools:level\" = 3";
+    let pack = "[merge.material]\n\"tools:copper\" = \"base:copper\"";
+    let content = Content::resolve(vec![
+        source("base", "", color),
+        source("tools", "", tools),
+        source("pack", "[needs]\nbase = \"1\"\ntools = \"1\"", pack),
+    ]);
+    let content = content.unwrap();
+    let about = |text: &str| Line::About(text.into());
+    let value = |field: &str, value: &str| Line::Value(field.into(), value.into());
+    let expected = [
+        about("`tools:copper` is the same, because of `pack`, pack/data/x.toml:2"),
+        value("color", "\"#ff8040\""),
+        about("from `base`, base/data/x.toml:2"),
+        about(
+            "instead of \"#ff8050\" from `tools`, tools/data/x.toml:4, because that was about \
+             `tools:copper`",
+        ),
+        value("solid", "true"),
+        about("a default of the engine"),
+        value("tools:level", "3"),
+        about("from `tools`, tools/data/x.toml:5, about `tools:copper`"),
+    ];
+    let copper = content.find("tools:copper").unwrap();
+    assert_eq!(inspector::lines(&content, copper), expected);
+}
+
+#[test]
 fn the_inspector_never_shows_endless_lines() {
     let lines = |properties: usize| {
         let mod_toml = "id = \"a\"\nname = \"A\"\nversion = \"1.0.0\"";

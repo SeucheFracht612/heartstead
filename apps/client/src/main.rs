@@ -5,7 +5,7 @@ use std::{
 };
 
 use client::{
-    Button, Client, Input,
+    Button, Client, Input, check,
     game::{self, Game},
     keys,
     options::{HELP, Options},
@@ -53,7 +53,18 @@ fn run() -> Result<(), Error> {
         println!("{HELP}");
         return Ok(());
     }
-    let mut app = App::new(options)?;
+    let content = Content::load(&options.mods).map_err(|problems| {
+        format!("{problems}\n\nUse --mods to load mods from another folder.")
+    })?;
+    if options.check {
+        print!("{}", check::text(&content));
+        return Ok(());
+    }
+    match content.duplicates().len() {
+        0 => {}
+        count => tracing::info!("{count} materials probably exist twice. --check lists them"),
+    }
+    let mut app = App::new(options, content)?;
     EventLoop::new()?.run_app(&mut app)?;
     if let Some(error) = app.error {
         return Err(error);
@@ -86,15 +97,12 @@ struct Screen {
 }
 
 impl App {
-    fn new(options: Options) -> Result<Self, Error> {
+    fn new(options: Options, content: Content) -> Result<Self, Error> {
         let link = Link {
             delay: options.delay,
             loss: options.loss,
             ..Link::default()
         };
-        let content = Content::load(&options.mods).map_err(|problems| {
-            format!("{problems}\n\nUse --mods to load mods from another folder.")
-        })?;
         let settings = game::Settings {
             link,
             ..game::Settings::default()

@@ -15,7 +15,7 @@ use crate::{
     manifest::Manifest,
     order::{self, Reason},
     problem::{Problems, Report},
-    resolve::{self, AIR, COLOR, Property, SOLID, Settings},
+    resolve::{self, AIR, COLOR, Material, Property, SOLID},
     source::{self, Source},
     state::State,
     value::Value,
@@ -62,6 +62,8 @@ impl fmt::Display for Origin {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Setting {
     pub value: Value,
+    /// The merged material that it was about. `None` if it was the one that remains.
+    pub about: Option<Name>,
     /// `None` if it comes from the engine itself.
     pub origin: Option<Origin>,
 }
@@ -70,7 +72,9 @@ pub struct Setting {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Field<'a> {
     pub name: &'a str,
-    /// Everyone who set it, in the order in which their mods load. The last one wins.
+    /// Everyone who set it. The last one wins. First comes what is about merged materials, by the
+    /// order in which the mods of these materials load, and then by name. What is about the same
+    /// material is in the order in which the mods load that say it.
     pub settings: &'a [Setting],
     /// Counts if nobody set it.
     pub default: Option<&'a Setting>,
@@ -89,7 +93,9 @@ pub struct Content {
     mods: Vec<Mod>,
     properties: BTreeMap<Arc<str>, Property>,
     /// By number.
-    materials: Vec<(Name, Settings)>,
+    materials: Vec<(Name, Material)>,
+    /// Also of merged materials.
+    numbers: BTreeMap<Name, MaterialId>,
     states: Vec<State>,
 }
 
@@ -118,10 +124,17 @@ impl Content {
         // Everything else stays in the order of the names.
         let air = materials.iter().position(|(name, _)| name.as_str() == AIR);
         materials[..=air.expect("it is always there")].rotate_right(1);
+        let mut numbers = BTreeMap::new();
+        for (number, (name, material)) in materials.iter().enumerate() {
+            let number = MaterialId(number.try_into().expect("their number is limited"));
+            let others = material.merged.iter().map(|(name, _)| name);
+            numbers.extend(others.chain([name]).map(|name| (name.clone(), number)));
+        }
         Ok(Self {
             mods,
             properties: resolved.properties,
             materials,
+            numbers,
             states: resolved.states,
         })
     }
@@ -141,16 +154,9 @@ impl Content {
         self.materials.len()
     }
 
+    /// If it is merged into another one, it is that one.
     pub fn find(&self, name: &str) -> Option<MaterialId> {
-        if name == AIR {
-            return Some(MaterialId::AIR);
-        }
-        let others = &self.materials[1..];
-        let place = others.binary_search_by(|(other, _)| other.as_str().cmp(name));
-        let number = place.ok()? + 1;
-        Some(MaterialId(
-            number.try_into().expect("their number is limited"),
-        ))
+        self.numbers.get(&name.parse().ok()?).copied()
     }
 
     /// The material has to be one of this content, here and below.
@@ -158,9 +164,25 @@ impl Content {
         &self.materials[usize::from(material.0)].0
     }
 
+    /// Every other material that is merged into this one, and who said so.
+    pub fn merged(&self, material: MaterialId) -> &[(Name, Origin)] {
+        &self.materials[usize::from(material.0)].1.merged
+    }
+
+    /// Materials that are probably the same, because several mods have one with this name. The
+    /// first one of each pair could be merged into the second one.
+    pub fn duplicates(&self) -> Vec<(&Name, &Name)> {
+        let place = |name: &Name| self.mods.iter().position(|one| one.id == name.namespace());
+        let mut names: Vec<_> = self.materials[1..].iter().map(|(name, _)| name).collect();
+        names.sort_by_cached_key(|name| (name.path(), place(name)));
+        let groups = names.chunk_by(|a, b| a.path() == b.path());
+        let pairs = groups.flat_map(|group| group[1..].iter().map(|name| (*name, group[0])));
+        pairs.collect()
+    }
+
     /// All fields that somebody set or that have a default, by name.
     pub fn fields(&self, material: MaterialId) -> impl Iterator<Item = Field<'_>> {
-        let (_, settings) = &self.materials[usize::from(material.0)];
+        let settings = &self.materials[usize::from(material.0)].1.settings;
         let fields = self.properties.iter().map(|(name, property)| Field {
             name,
             settings: settings.get(name).map_or(&[], Vec::as_slice),
@@ -171,7 +193,7 @@ impl Content {
 
     /// `None` if there is no such field, or if nobody set it and it has no default.
     pub fn value(&self, material: MaterialId, field: &str) -> Option<&Value> {
-        let (_, settings) = &self.materials[usize::from(material.0)];
+        let settings = &self.materials[usize::from(material.0)].1.settings;
         let last = settings.get(field).and_then(|settings| settings.last());
         let setting = last.or_else(|| self.properties.get(field)?.default.as_ref());
         setting.map(|setting| &setting.value)

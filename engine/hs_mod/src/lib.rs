@@ -6,6 +6,7 @@
 mod content;
 mod fields;
 mod manifest;
+mod merge;
 mod order;
 mod problem;
 mod resolve;

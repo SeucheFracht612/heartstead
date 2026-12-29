@@ -12,6 +12,7 @@ use crate::{
     content::{Mod, Origin, Setting},
     fields::{Fields, File, Node},
     manifest::ENGINE,
+    merge::{self, Merge, Merged},
     problem::Report,
     source::{MANIFEST, Source},
     state::{Owner, State},
@@ -38,11 +39,18 @@ pub(crate) struct Property {
 /// By field, everything that was set, in the order in which mods load.
 pub(crate) type Settings = BTreeMap<Arc<str>, Vec<Setting>>;
 
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(crate) struct Material {
+    pub settings: Settings,
+    /// What else it is called, and who said so.
+    pub merged: Vec<(Name, Origin)>,
+}
+
 /// What all mods define together.
 pub(crate) struct Resolved {
     pub properties: BTreeMap<Arc<str>, Property>,
-    /// Also air.
-    pub materials: BTreeMap<Name, Settings>,
+    /// Also air, but not those that are merged into others.
+    pub materials: BTreeMap<Name, Material>,
     pub states: Vec<State>,
 }
 
@@ -70,6 +78,7 @@ pub(crate) fn resolve(mods: &[Mod], sources: &[Source], report: &Report) -> Opti
         seen: BTreeMap::new(),
         properties: BTreeMap::new(),
         materials: BTreeMap::new(),
+        merged: BTreeMap::new(),
     };
     let resolved = resolver.run(tables);
     let count = resolved.materials.len() - 1;
@@ -90,6 +99,7 @@ struct Tables<'t> {
     properties: Vec<Entry<'t>>,
     materials: Vec<Entry<'t>>,
     patches: Vec<Entry<'t>>,
+    merges: Vec<Entry<'t>>,
     states: Vec<(Owner, Entry<'t>)>,
 }
 
@@ -97,7 +107,7 @@ impl<'t> Tables<'t> {
     /// Adds one more file.
     fn read(&mut self, by: usize, mut file: Fields<'t>) {
         let table = |node: Option<Node<'t>>| node.and_then(|node| node.table());
-        // So far, only materials have properties and can be changed.
+        // So far, only materials have properties, and can be changed and merged.
         let of_materials = |node| {
             let mut kinds = table(node)?;
             let materials = table(kinds.get("material"));
@@ -109,6 +119,7 @@ impl<'t> Tables<'t> {
             entries.map(|(name, node)| (by, name, node)).collect()
         };
         (self.materials).extend(entries(table(file.get("material"))));
+        (self.merges).extend(entries(of_materials(file.get("merge"))));
         (self.patches).extend(entries(of_materials(file.get("patch"))));
         (self.properties).extend(entries(of_materials(file.get("property"))));
         if let Some(mut owners) = table(file.get("state")) {
@@ -129,7 +140,8 @@ pub(crate) struct Resolver<'t> {
     /// Where each mod defines what, by the path of the field.
     seen: BTreeMap<(usize, String), Origin>,
     properties: BTreeMap<Arc<str>, Option<Property>>,
-    materials: BTreeMap<Name, Option<Settings>>,
+    materials: BTreeMap<Name, Option<Material>>,
+    merged: Merged,
 }
 
 impl Resolver<'_> {
@@ -143,6 +155,7 @@ impl Resolver<'_> {
                 materials.push((by, name, node));
             }
         }
+        self.merged = self.merges(tables.merges);
         for (by, path, node) in tables.properties {
             if let Some(name) = self.define(by, path, &node) {
                 let property = node.table().and_then(|fields| self.property(by, fields));
@@ -161,12 +174,16 @@ impl Resolver<'_> {
                 fields.need(COLOR);
                 let mut settings = Settings::new();
                 self.set(by, &fields, Some(&mut settings));
-                self.materials.insert(name, Some(settings));
+                let merged = vec![];
+                (self.materials).insert(name, Some(Material { settings, merged }));
             }
         }
         for (by, name, node) in tables.patches {
             self.patch(by, name, &node);
         }
+        let places = self.mods.iter().enumerate();
+        let places: BTreeMap<_, _> = places.map(|(at, one)| (one.id.as_str(), at)).collect();
+        merge::apply(self.merged, &mut self.materials, |id| places[id]);
         let properties = self.properties.into_iter();
         let materials = self.materials.into_iter();
         Resolved {
@@ -184,6 +201,7 @@ impl Resolver<'_> {
     fn add_engine(&mut self) {
         let setting = |value| Setting {
             value,
+            about: None,
             origin: None,
         };
         for (name, kind, default) in [
@@ -195,7 +213,42 @@ impl Resolver<'_> {
         }
         let air = [(SOLID.into(), vec![setting(Value::Bool(false))])];
         let name = Name::from_str(AIR).expect("it is a name");
-        self.materials.insert(name, Some(air.into()));
+        let air = Material {
+            settings: air.into(),
+            merged: vec![],
+        };
+        self.materials.insert(name, Some(air));
+    }
+
+    /// Everything that the mods merge. If several of them say something about the same material,
+    /// the last one is right.
+    fn merges(&self, entries: Vec<Entry<'_>>) -> Merged {
+        let mut merges: BTreeMap<Name, Merge<'_>> = BTreeMap::new();
+        for (by, name, node) in entries {
+            let name = match Name::from_str(name) {
+                Ok(name) => name,
+                Err(error) => {
+                    node.report(error.to_string());
+                    continue;
+                }
+            };
+            let Some(Value::Material(into)) = Kind::Material.value(&node) else {
+                continue;
+            };
+            if [&name, &into].iter().any(|name| name.as_str() == AIR) {
+                node.report("air cannot be merged");
+                continue;
+            }
+            let there = |name| self.find(by, name, &node).is_some();
+            if !there(&name) || !there(&into) {
+                continue;
+            }
+            if let Some(last) = merges.get(&name).filter(|last| last.by == by) {
+                node.report(set_twice(&last.node.origin(by)));
+            }
+            merges.insert(name, Merge { by, into, node });
+        }
+        merge::follow(merges)
     }
 
     /// The whole name of something that a mod defines.
@@ -218,6 +271,7 @@ impl Resolver<'_> {
         let default = match default {
             Some(node) => Some(Setting {
                 value: self.default(by, &kind, &node)?,
+                about: None,
                 origin: Some(node.origin(by)),
             }),
             None => None,
@@ -235,7 +289,18 @@ impl Resolver<'_> {
             }
             self.find(by, name, node)?;
         }
-        Some(value)
+        Some(self.remaining(value))
+    }
+
+    /// The same value, but never a material that is merged into another one.
+    fn remaining(&self, value: Value) -> Value {
+        match &value {
+            Value::Material(name) => match self.merged.get(name) {
+                Some((into, _)) => Value::Material(into.clone()),
+                None => value,
+            },
+            _ => value,
+        }
     }
 
     /// `None` if there is no such material, which is only fine if its mod is optional.
@@ -281,11 +346,12 @@ impl Resolver<'_> {
         }
         let found = self.find(by, &name, node);
         // Taken out for a moment, so that the others can be looked at meanwhile.
-        let mut settings = found.and_then(|()| self.materials.get_mut(&name)?.take());
+        let mut material = found.and_then(|()| self.materials.get_mut(&name)?.take());
         // A mistake is a mistake, whether the other mod is there or not.
-        self.set(by, &fields, settings.as_mut());
-        if settings.is_some() {
-            self.materials.insert(name, settings);
+        let settings = material.as_mut().map(|material| &mut material.settings);
+        self.set(by, &fields, settings);
+        if material.is_some() {
+            self.materials.insert(name, material);
         }
     }
 
@@ -325,10 +391,17 @@ impl Resolver<'_> {
                 .last()
                 .and_then(|setting: &Setting| setting.origin.as_ref());
             if let Some(last) = last.filter(|last| last.by == by) {
-                node.report(format!("the same mod sets this in {last}"));
+                node.report(set_twice(last));
             }
-            let origin = Some(node.origin(by));
-            all.push(Setting { value, origin });
+            all.push(Setting {
+                value: self.remaining(value),
+                about: None,
+                origin: Some(node.origin(by)),
+            });
         }
     }
+}
+
+fn set_twice(other: &Origin) -> String {
+    format!("the same mod sets this in {other}")
 }

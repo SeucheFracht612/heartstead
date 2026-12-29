@@ -1,6 +1,7 @@
 //! The client without its window, so that all of it can run in tests.
 
 pub mod camera;
+pub mod check;
 mod client;
 mod edge;
 pub mod game;
