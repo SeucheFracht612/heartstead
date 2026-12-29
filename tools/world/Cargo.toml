@@ -1,0 +1,19 @@
+[package]
+name = "world_tool"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+hs_core.workspace = true
+hs_mod = { workspace = true, features = ["wasm"] }
+hs_server.workspace = true
+hs_world.workspace = true
+png.workspace = true
+
+[dev-dependencies]
+xtask = { path = "../../xtask" }
+
+[lints]
+workspace = true

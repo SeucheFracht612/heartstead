@@ -12,6 +12,7 @@ pub struct Noise {
 impl Noise {
     /// Hills are about `period` metres apart. It has to be at least 2, because there is nothing
     /// between two neighbours.
+    #[track_caller]
     pub fn new(seed: Seed, period: u32) -> Self {
         assert!(period >= 2, "a period of {period} m is too short for noise");
         let period = period.into();

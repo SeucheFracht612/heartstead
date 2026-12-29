@@ -18,13 +18,16 @@ fn main() -> ExitCode {
         Some("check") => check(),
         Some("play") => play(&args[1..]),
         Some("mods") => mods(),
+        Some("world") => world(&args[1..]),
         _ => {
             eprintln!(
                 "usage: cargo xtask <command>\n\n\
                  check   run every check\n\
                  play    build the mods, start the game, and build them again whenever their code\n        \
                  changes; the game gets all other arguments, such as --help\n\
-                 mods    build the code of the mods in `mods`"
+                 mods    build the code of the mods in `mods`\n\
+                 world   build the mods, and draw or check the world that they make; `--help`\n        \
+                 lists what it can do"
             );
             ExitCode::FAILURE
         }
@@ -38,6 +41,26 @@ fn mods() -> ExitCode {
             eprintln!("{error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// Draws or checks a world. The tool gets these arguments.
+fn world(args: &[String]) -> ExitCode {
+    if mods() != ExitCode::SUCCESS {
+        return ExitCode::FAILURE;
+    }
+    let args: Vec<_> = args.iter().map(String::as_str).collect();
+    let tool = [
+        "run",
+        "--quiet",
+        "--release",
+        "--package",
+        "world_tool",
+        "--",
+    ];
+    match cargo(&[&tool, &args[..]].concat()) {
+        true => ExitCode::SUCCESS,
+        false => ExitCode::FAILURE,
     }
 }
 

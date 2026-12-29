@@ -126,5 +126,36 @@ pub(crate) fn short_name<F>() -> String {
     let name = type_name::<F>();
     let start = name.rmatch_indices("::").nth(1);
     let name = start.map_or(name, |(place, _)| &name[place + 2..]);
+    // In another module than the type, it is `<impl a::Sandbox>::fall`.
+    let name = name.replace(">::", "::");
     name.replace("{{closure}}", "closure")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Thing;
+
+    impl Thing {
+        fn here() {}
+    }
+
+    mod elsewhere {
+        impl super::Thing {
+            pub fn there() {}
+        }
+    }
+
+    fn name_of<F>(_: F) -> String {
+        short_name::<F>()
+    }
+
+    #[test]
+    fn functions_are_named_after_their_type_wherever_they_are() {
+        assert_eq!(name_of(Thing::here), "Thing::here");
+        assert_eq!(name_of(Thing::there), "Thing::there");
+        let closure = name_of(|| {});
+        assert!(closure.ends_with("_are::closure"), "{closure}");
+    }
 }

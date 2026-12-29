@@ -146,9 +146,11 @@ impl Lands {
                 return self.materials[3];
             }
             let (height, material) = *columns.at(x, z);
-            match y as f32 {
-                y if y > height || caves.at([x, y as i64, z]) > 0.35 => Material::AIR,
-                y if y > height - 3.0 => material,
+            // Far from the middle, a `f32` cannot tell a voxel from the next one.
+            let below = height - y as f32;
+            match below {
+                _ if below < 0.0 || caves.at([x, y, z]) > 0.35 => Material::AIR,
+                0.0..3.0 => material,
                 _ => self.materials[1],
             }
         });

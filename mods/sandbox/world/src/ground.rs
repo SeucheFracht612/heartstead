@@ -72,6 +72,7 @@ impl Sandbox {
         let [first, second] = &self.tunnels;
         let first = area.volume(4, |x, y, z| first.at_3d(x, in_layer(y), z));
         let second = area.volume(4, |x, y, z| second.at_3d(x, in_layer(y), z));
+        let step = area.step();
         area.fill(|[x, y, z], before| {
             let column = columns.at(x, z);
             let own = in_layer(y);
@@ -90,8 +91,12 @@ impl Sandbox {
                 }
             }
             match surface - 1 - own {
-                ..=0 => self.grass,
-                1..4 => self.dirt,
+                // From far away, one voxel stands for many, and the highest one is what they show.
+                depth if depth < step => match column.tops {
+                    Some(_) => self.gravel,
+                    None => self.grass,
+                },
+                ..4 => self.dirt,
                 _ => self.stone,
             }
         });

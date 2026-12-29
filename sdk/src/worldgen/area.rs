@@ -115,6 +115,10 @@ impl Terrain {
     }
 
     /// How far voxels are apart, in metres.
+    ///
+    /// In the world, that is always 1. On maps and far away, one voxel stands for many. The highest
+    /// one is what somebody sees of all of them, so it should look like the surface, such as grass,
+    /// even if there is only stone in that place.
     pub fn step(&self) -> i64 {
         self.0.step
     }
@@ -135,6 +139,7 @@ impl Terrain {
     /// It is only worked out at places whose coordinates are multiples of `every`, which has to be
     /// 1, 2, 4, 8, 16, or 32. In between, there are straight lines. With 4, that is many times
     /// faster, and hardly looks different.
+    #[track_caller]
     pub fn volume(&self, every: i64, mut value: impl FnMut(i64, i64, i64) -> f32) -> Volume {
         assert!(
             (1..=BLOCK).contains(&every) && every.count_ones() == 1,
@@ -217,6 +222,7 @@ pub struct Columns<T> {
 impl<T> Columns<T> {
     /// # Panics
     /// If the column is not in the area.
+    #[track_caller]
     pub fn at(&self, x: i64, z: i64) -> &T {
         let (x, z) = (self.area.sample(0, x))
             .zip(self.area.sample(2, z))
@@ -239,6 +245,7 @@ pub struct Volume {
 impl Volume {
     /// # Panics
     /// If the voxel is not in the area.
+    #[track_caller]
     pub fn at(&self, at: [i64; 3]) -> f32 {
         self.values[self.area.index(at).expect(NOT_HERE)]
     }
@@ -343,6 +350,7 @@ impl Features {
     ///
     /// It finds all of them that are not further away from the area than the function looks. Each
     /// purpose has its own places.
+    #[track_caller]
     pub fn scatter(
         &self,
         purpose: &str,
@@ -363,6 +371,7 @@ impl Features {
     }
 
     /// The same with one random voxel in each cube of `size` metres, for example for ores.
+    #[track_caller]
     pub fn scatter_3d(
         &self,
         purpose: &str,
@@ -384,6 +393,7 @@ impl Features {
     }
 
     /// The numbers of all squares that something can stand in, along each axis.
+    #[track_caller]
     fn squares(&self, size: i64) -> [std::ops::RangeInclusive<i64>; 3] {
         assert!(
             (1..=1 << 20).contains(&size),

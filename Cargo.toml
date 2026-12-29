@@ -8,6 +8,7 @@ members = [
     "sdk",
     "sdk/tests/mods/*/code",
     "sdk/tests/mods/*/world",
+    "tools/world",
     "xtask",
 ]
 
@@ -43,6 +44,7 @@ hs_world = { path = "engine/hs_world" }
 # Without features, it calculates the same on every computer.
 libm = { version = "0.2", default-features = false }
 naga = { version = "31", features = ["wgsl-in", "spv-out"] }
+png = "0.18"
 postcard = { version = "1", default-features = false, features = ["use-std"] }
 proptest = "1.12"
 raw-window-handle = "0.6"

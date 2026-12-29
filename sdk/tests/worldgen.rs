@@ -217,6 +217,7 @@ fn mistakes_at_the_start_are_explained() {
             "are 31 m large, but only 32 to 1048576 m are possible",
         ),
         ("far", "looks 33 m around, but features can only look 32 m"),
+        ("short noise", "a period of 1 m is too short for noise"),
         ("many", "it has more than 64 functions for terrain"),
     ];
     for (trouble, expected) in cases {
@@ -224,6 +225,7 @@ fn mistakes_at_the_start_are_explained() {
         let why = why.unwrap_err();
         assert!(why.starts_with("mods/lands/world: "), "{why}");
         assert!(why.contains(expected), "{trouble}: {why}");
+        assert!(!why.contains("sdk/src"), "{trouble}: {why}");
         assert_clean(&why);
     }
 }
@@ -298,6 +300,13 @@ fn mistakes_in_a_call_are_explained() {
             ground,
             "it makes more than 100 voxels with microvoxels in one chunk",
         ),
+        ("terrain: outside", ground, "this place is not in the area"),
+        (
+            "terrain: column outside",
+            ground,
+            "this place is not in the area",
+        ),
+        ("terrain: every third", ground, "not for every 3 m"),
         (
             "terrain: raw short",
             ground,
@@ -340,6 +349,11 @@ fn mistakes_in_a_call_are_explained() {
         ("terrain: raw property", ground, only_at_start),
         ("features: refuse", trees, refuse),
         (
+            "features: scatter",
+            trees,
+            "it is not possible to scatter something every 0 m",
+        ),
+        (
             "features: far",
             trees,
             "m that it has announced with `looks`",
@@ -362,6 +376,8 @@ fn mistakes_in_a_call_are_explained() {
         assert!(what.starts_with(function), "{trouble}: {what}");
         assert!(what.contains(expected), "{trouble}: {what}");
         assert_clean(what);
+        // Whatever a mod asks wrongly, it is told where in its own code.
+        assert!(!what.contains("sdk/src"), "{trouble}: {what}");
         match trouble.starts_with("plan") {
             true => assert!(place.starts_with("the cell "), "{place}"),
             false => assert_eq!(&place[..], "the chunk at 96, 0, -64"),

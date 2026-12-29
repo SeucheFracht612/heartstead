@@ -113,6 +113,7 @@ impl<G: Generator> Start<G> {
     }
 
     /// Noise with hills that are about `period` metres apart. Each purpose has its own.
+    #[track_caller]
     pub fn noise(&self, purpose: &str, period: u32) -> Noise {
         Noise::new(self.seed(purpose), period)
     }

@@ -26,6 +26,7 @@ impl Trouble {
             "start: other mod" => _ = start.material("other:sand")?,
             "start: look" => _ = start.plan(100, |_, _| Ok(0_u8)).at(0, 0),
             "start: small plan" => _ = start.plan(31, |_, _| Ok(0_u8)),
+            "start: short noise" => _ = start.noise("a", 1),
             "start: far" => start.features(|_, _| Ok(())).looks(33),
             "start: many" => (0..64).for_each(|_| start.terrain(|_, _| Ok(()))),
             _ => {}
@@ -94,6 +95,23 @@ impl Trouble {
                 let low = area.low();
                 area.fill(|at, before| if at == low { self.stone } else { before });
             }
+            "terrain: outside" => {
+                let [x, y, z] = area.low();
+                black_box(area.volume(4, |_, _, _| 0.0).at([x, y - 1, z]));
+            }
+            "terrain: column outside" => {
+                let [x, _, z] = area.low();
+                black_box(area.columns(|_, _| 0_u8).at(x - 1, z));
+            }
+            "terrain: every third" => drop(area.volume(3, |_, _, _| 0.0)),
+            // Every second copy that is used again does something else.
+            "terrain: remember" if self.calls.lock().unwrap().is_multiple_of(2) => {
+                area.fill(|at, before| self.or_stone(at, before));
+            }
+            // What the bits are is up to the processor.
+            "terrain: nan" if (black_box(0.0_f32) / black_box(0.0)).to_bits() >> 31 == 1 => {
+                area.fill(|at, before| self.or_stone(at, before));
+            }
             // Calls to the engine count, too.
             "terrain: wait" => loop {
                 area.fill(|_, before| before);
@@ -113,9 +131,21 @@ impl Trouble {
         }
     }
 
+    /// Replaces a few voxels that are the same ones in every area.
+    fn or_stone(&self, at: [i64; 3], before: Material) -> Material {
+        match at.iter().all(|n| n % 16 == 0) {
+            true => self.stone,
+            false => before,
+        }
+    }
+
     pub fn features(&self, area: &mut Features) -> Result {
         match &self.what[..] {
             "features: refuse" => Err("I would rather not".into()),
+            "features: scatter" => {
+                black_box(area.scatter("a", 0).count());
+                Ok(())
+            }
             "features: seam" => {
                 area.set(area.low(), self.stone);
                 Ok(())
