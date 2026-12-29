@@ -463,6 +463,9 @@ fn scribble(rng: &mut Rng, edit: &mut Edit, shape: Shape) {
 }
 
 /// Changes a closed world at random, and looks at every frame.
+///
+/// How many frames pass during a round depends on the computer. So this goes on until it has seen
+/// enough of both.
 fn play(seed: u64, frames: u32, shape: Shape, camera: impl Fn(&mut Rng) -> [i64; 3]) {
     let mut rng = Rng::new(Seed(seed));
     let pool = JobPool::new(3, 1000).unwrap();
@@ -480,8 +483,12 @@ fn play(seed: u64, frames: u32, shape: Shape, camera: impl Fn(&mut Rng) -> [i64;
 
     let inner: Vec<_> = inner().collect();
     let mut gone = BTreeMap::new();
-    let mut checked = 0;
-    for frame in 0..frames {
+    let (mut checked, mut frame) = (0, 0);
+    let start = Instant::now();
+    let enough = |checked, rounds| checked > frames / 4 && rounds > u64::from(frames) / 20;
+    while frame < frames || !enough(checked, stage.surfaces.stats().rounds) {
+        assert!(start.elapsed() < Duration::from_secs(60), "too few rounds");
+        frame += 1;
         if rng.below(2) == 0 {
             stage.edit(|edit| scribble(&mut rng, edit, shape));
         }
@@ -543,8 +550,7 @@ fn play(seed: u64, frames: u32, shape: Shape, camera: impl Fn(&mut Rng) -> [i64;
     assert!(stage.is_balanced());
     stage.check_complete();
     let rounds = stage.surfaces.stats().rounds;
-    println!("{checked} frames checked, {rounds} rounds");
-    assert!(checked > frames / 4 && rounds > u64::from(frames) / 20);
+    println!("{checked} of {frame} frames checked, {rounds} rounds");
 }
 
 #[test]
@@ -1180,4 +1186,30 @@ fn a_round_that_does_not_fit_beside_the_old_surfaces_ends_well() {
     assert_eq!(stage.surfaces.stats().rounds, 1);
     assert_eq!(stage.surfaces.shown().len(), 90);
     stage.check_complete();
+}
+
+#[test]
+fn a_new_chunk_appears_even_beside_one_that_never_stops_changing() {
+    let pool = JobPool::new(2, 1000).unwrap();
+    let mut stage = Stage::new(&pool);
+    bumpy_row(&mut stage, 1, 0);
+    stage.settle();
+    let (old, new) = (chunk(0, 0, 0), chunk(1, 0, 0));
+    assert!(stage.surfaces.is_shown(old) && !stage.surfaces.is_shown(new));
+    let start = Instant::now();
+    let mut material = 0;
+    while !stage.surfaces.is_shown(new) {
+        assert!(start.elapsed() < Duration::from_secs(5), "it never appears");
+        material = material % 7 + 1;
+        stage.edit(|edit| {
+            edit.set(voxel([5, 5, 5]), MaterialId(material)).unwrap();
+        });
+        // Now everything around the new one is known.
+        if material == 7 && !stage.grid.positions().any(|at| at == chunk(2, 0, 0)) {
+            for at in neighbours(new).filter(|at| *at != old) {
+                stage.insert(at, Chunk::uniform(AIR));
+            }
+        }
+        stage.frame();
+    }
 }
