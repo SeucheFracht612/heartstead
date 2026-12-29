@@ -116,7 +116,11 @@ fn whatever_cannot_be_read_is_explained() {
     expected.sort();
     assert_eq!(folder.read().unwrap_err(), expected);
 
-    let missing = folder.0.join("nothing");
+    // Somebody may type it like this.
+    let folder = PathBuf::from(format!("{}/", shown(&folder.0)));
+    let problems = read(std::slice::from_ref(&folder)).unwrap_err().to_string();
+    assert!(!problems.contains("//"), "{problems}");
+    let missing = folder.join("nothing");
     let problems = read(&[missing]).unwrap_err();
     assert_eq!(problems.list.len(), 1);
     assert!(
@@ -130,9 +134,45 @@ fn whatever_cannot_be_read_is_explained() {
 fn a_mod_cannot_have_endless_files() {
     let folder = Folder::new();
     folder.write("a/mod.toml", "");
-    (0..10_001).for_each(|n| folder.write(&format!("a/data/{n}.toml"), ""));
-    let expected = ["mods/a/data/9999.toml: the mod has more than 10000 files"];
+    (0..10_003).for_each(|n| folder.write(&format!("a/data/{n}.toml"), ""));
+    // It stops there, and says so once.
+    let expected = ["mods/a/data/9997.toml: the mod has more than 10000 files"];
     assert_eq!(folder.read().unwrap_err(), expected);
-    fs::remove_file(folder.0.join("a/data/9999.toml")).unwrap();
+    for n in 9997..10_000 {
+        fs::remove_file(folder.0.join(format!("a/data/{n}.toml"))).unwrap();
+    }
     assert_eq!(folder.read().unwrap()[0].files.len(), 10_001);
+}
+
+#[test]
+fn there_cannot_be_endless_mods() {
+    let folder = Folder::new();
+    (0..1001).for_each(|n| folder.write(&format!("m{n}/mod.toml"), ""));
+    assert_eq!(
+        folder.read().unwrap_err(),
+        ["mods: there are more than 1000 mods"]
+    );
+    fs::remove_dir_all(folder.0.join("m7")).unwrap();
+    assert_eq!(folder.read().unwrap().len(), 1000);
+}
+
+#[test]
+fn all_mods_together_have_a_limit() {
+    let folder = Folder::new();
+    // Nothing is written into these files, so they only take up room while they are read.
+    for number in 10..76 {
+        let path = format!("{}/data/x.toml", number % 2);
+        folder.write(&format!("{}/mod.toml", number % 2), "");
+        let path = path.replace('x', &number.to_string());
+        folder.write(&path, "");
+        let file = fs::File::create(folder.0.join(path)).unwrap();
+        file.set_len(4 << 20).unwrap();
+    }
+    // Nothing is read after that, so nothing else is reported.
+    let expected = ["mods/1/data/73.toml: all mods together have more than 256 MiB"];
+    assert_eq!(folder.read().unwrap_err(), expected);
+    for number in [73, 75] {
+        fs::remove_file(folder.0.join(format!("1/data/{number}.toml"))).unwrap();
+    }
+    assert_eq!(folder.read().unwrap().len(), 2);
 }

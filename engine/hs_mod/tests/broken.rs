@@ -261,6 +261,7 @@ fn a_broken_property() {
     for (list, found) in [
         ("[]", "a list"),
         ("[\"a\", \"a\"]", "a list"),
+        ("[\"a\", \"\"]", "a list"),
         ("[\"A\"]", "a list"),
         ("[1]", "a list"),
         ("\"a\"", "\"a\""),

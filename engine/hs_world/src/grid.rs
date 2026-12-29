@@ -540,6 +540,9 @@ mod tests {
         assert_eq!(rules.check(&Chunk::uniform(LAST)), Ok(()));
         let unknown = Err(BadChunk::UnknownMaterial(UNKNOWN));
         assert_eq!(rules.check(&Chunk::uniform(UNKNOWN)), unknown);
+        let mut wet = Chunk::uniform(AIR);
+        wet.set_fluid(at.pos.local(), fluid(UNKNOWN));
+        assert_eq!(rules.check(&wet), unknown);
         let strict = Rules {
             max_refined: 0,
             ..rules.clone()

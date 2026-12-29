@@ -358,6 +358,79 @@ color = "#0a0b0c"
 }
 
 #[test]
+fn values_can_be_as_large_as_their_limits() {
+    let long = format!("\"{}\"", "ä".repeat(1000));
+    let text = |text: &str| Value::Text(text.into());
+    for (field, value, expected) in [
+        ("whole", "-5", Value::Integer(-5)),
+        ("whole", "16", Value::Integer(16)),
+        ("whole", "+7", Value::Integer(7)),
+        ("whole", "1_0", Value::Integer(10)),
+        ("whole", "0x1_0", Value::Integer(16)),
+        ("whole", "0o17", Value::Integer(15)),
+        ("whole", "0b11", Value::Integer(3)),
+        ("part", "0.5", Value::Number(0.5)),
+        ("part", "2", Value::Number(2.0)),
+        ("one", "5e-1", Value::Number(0.5)),
+        ("text", &long, text(&"ä".repeat(1000))),
+        ("text", "\"\"", text("")),
+    ] {
+        let content = one_mod(&format!(
+            "[property.material]\n\
+             whole = {{ type = \"integer\", min = -5, max = 16 }}\n\
+             part = {{ type = \"number\", min = 0.5, max = 2 }}\n\
+             one = {{ type = \"number\", min = 0.5, max = 0.5 }}\n\
+             text = {{ type = \"text\" }}\n\
+             [material.x]\ncolor = \"#000000\"\n\"a:{field}\" = {value}"
+        ));
+        let found = content.value(MaterialId(1), &format!("a:{field}"));
+        assert_eq!(found, Some(&expected), "{value}");
+        // Whatever nobody has set is left out.
+        let fields = content.fields(MaterialId(1)).map(|field| field.name);
+        let expected = ["a", "color", "solid"].map(|name| match name {
+            "a" => format!("a:{field}"),
+            _ => name.to_owned(),
+        });
+        assert_eq!(fields.collect::<Vec<_>>(), expected);
+    }
+}
+
+#[test]
+fn state_is_sorted_by_owner_and_name() {
+    let source = |id: &str, states: &str| Source {
+        folder: id.into(),
+        files: [
+            (
+                "mod.toml".into(),
+                format!("id = \"{id}\"\nname = \"x\"\nversion = \"1.0.0\"\n"),
+            ),
+            ("data/x.toml".into(), states.into()),
+        ]
+        .into(),
+    };
+    let content = Content::resolve(vec![
+        source(
+            "a",
+            "[state.world.b]\nversion = 1\n[state.voxel.b]\nversion = 1",
+        ),
+        source(
+            "b",
+            "[state.world.a]\nversion = 1\n[state.voxel.a]\nversion = 1",
+        ),
+    ]);
+    let content = content.unwrap();
+    let states = content.states().iter();
+    let states: Vec<_> = states.map(|one| (one.owner, one.name.as_str())).collect();
+    let expected = [
+        (Owner::Voxel, "a:b"),
+        (Owner::Voxel, "b:a"),
+        (Owner::World, "a:b"),
+        (Owner::World, "b:a"),
+    ];
+    assert_eq!(states, expected);
+}
+
+#[test]
 fn state_is_described() {
     let content = one_mod(
         r#"
@@ -423,7 +496,7 @@ fn optional_mods_only_count_if_they_are_there() {
     let a = source(
         "a",
         "z = \"1\"",
-        "[material.x]\ncolor = \"#000000\"\n\"z:p\" = \"z:y\"\n[patch.material.\"z:y\"]\nsolid = false",
+        "[property.material.q]\ntype = \"material\"\n[material.x]\ncolor = \"#000000\"\n\"z:p\" = \"z:y\"\n\"a:q\" = \"z:y\"\n[patch.material.\"z:y\"]\nsolid = false",
     );
     let z = source(
         "z",
@@ -436,11 +509,13 @@ fn optional_mods_only_count_if_they_are_there() {
         alone.fields(x).map(|field| field.name).collect::<Vec<_>>(),
         ["color", "solid"]
     );
+    assert_eq!(alone.value(x, "a:q"), None, "there is no such material");
     let both = Content::resolve(vec![a, z]).unwrap();
     let [x, y] = ["a:x", "z:y"].map(|name| both.find(name).unwrap());
     assert_eq!(
         both.value(x, "z:p"),
         Some(&Value::Material("z:y".parse().unwrap()))
     );
+    assert_eq!(both.value(x, "a:q"), both.value(x, "z:p"));
     assert_eq!(both.value(y, "solid"), Some(&Value::Bool(false)));
 }

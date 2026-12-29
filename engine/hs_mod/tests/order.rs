@@ -65,34 +65,37 @@ fn check_reasons(content: &Content, mods: &[Simple]) {
         let one = mods.iter().find(|one| one.id == id).unwrap();
         one.uses.iter().map(|(id, ..)| id.as_str()).collect()
     };
-    // Whether one mod uses another one, no matter through how many others.
-    let reaches = |from: usize, to: usize| {
+    // Through how many others at least one mod uses another one, if it does.
+    let between = |from: usize, to: usize| {
         let mut found = uses(order[from]);
-        for _ in &order {
+        for count in 0..order.len() {
+            if found.contains(order[to]) {
+                return Some(count);
+            }
             let more: Vec<_> = found.iter().filter(|id| order.contains(id)).collect();
             let more: Vec<_> = more.into_iter().flat_map(|id| uses(id)).collect();
             found.extend(more);
         }
-        found.contains(order[to])
+        None
     };
     for later in 0..order.len() {
         for earlier in 0..later {
             let reason = content.reason(later, earlier);
             match &reason {
-                Reason::Uses(between) => {
-                    assert!(reaches(later, earlier));
+                Reason::Uses(others) => {
+                    assert_eq!(between(later, earlier), Some(others.len()));
                     let mut way = vec![order[later]];
-                    way.extend(between.iter().map(String::as_str));
+                    way.extend(others.iter().map(String::as_str));
                     way.push(order[earlier]);
                     assert!(way.windows(2).all(|two| uses(two[0]).contains(two[1])));
                 }
                 Reason::Waits(other) => {
                     let place = order.iter().position(|id| id == other).unwrap();
-                    assert!(!reaches(later, earlier) && place > earlier);
+                    assert!(between(later, earlier).is_none() && place > earlier);
                     assert!(uses(order[later]).contains(other.as_str()));
                 }
                 Reason::Id => {
-                    assert!(!reaches(later, earlier));
+                    assert!(between(later, earlier).is_none());
                     assert!(order[later] > order[earlier], "{reason:?} is not true");
                 }
             }
@@ -257,19 +260,49 @@ fn a_broken_manifest_is_explained() {
             &["mods/0/mod.toml:7: optional.b: a mod is either needed or optional, not both"],
         ),
         (with("id = \"b\""), &["mods/0/mod.toml:4: duplicate key"]),
+        (
+            format!(
+                "id = \"\"\nname = \"{}\"\nversion = \"1.0.0\"",
+                "ä".repeat(65)
+            ),
+            &[
+                "mods/0/mod.toml:1: id: expected an ID of 1 to 32 characters from a-z, 0-9, and _, found \"\"",
+                &format!(
+                    "mods/0/mod.toml:2: name: expected 1 to 64 characters, found \"{}...\"",
+                    "ä".repeat(40)
+                ),
+            ],
+        ),
+        (
+            format!(
+                "id = \"{}\"\nname = \"x\"\nversion = \"1.0.0\"",
+                "a".repeat(33)
+            ),
+            &[
+                "mods/0/mod.toml:1: id: expected an ID of 1 to 32 characters from a-z, 0-9, and _, found \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"",
+            ],
+        ),
     ] {
         assert_eq!(problems(&[&manifest]), expected, "{manifest}");
     }
+    let (id, name) = ("a".repeat(32), "ä".repeat(64));
+    let longest = format!("id = \"{id}\"\nname = \"{name}\"\nversion = \"1.0.0\"");
+    let content = Content::resolve(vec![source("x", &longest)]).unwrap();
+    assert_eq!(
+        (&content.mods()[0].id, &content.mods()[0].name),
+        (&id, &name)
+    );
 }
 
 #[test]
 fn mods_that_do_not_fit_together_are_explained() {
     let b = |text: &str| format!("{B}{text}");
     let c = "id = \"c\"\nname = \"C\"\nversion = \"3.0.0\"\n[needs]\na = \"1\"";
-    assert_eq!(
-        problems(&[A, A]),
-        ["mods/1/mod.toml: mods/0/mod.toml has the same ID `a`"]
-    );
+    let same = ["mods/1/mod.toml: mods/0/mod.toml has the same ID `a`"];
+    assert_eq!(problems(&[A, A]), same);
+    // In whatever order they are found.
+    let sources = vec![source("mods/1", A), source("mods/0", A)];
+    assert_eq!(Content::resolve(sources).unwrap_err().to_string(), same[0]);
     for list in ["needs", "optional"] {
         assert_eq!(
             problems(&[A, &b(&format!("[{list}]\na = \"1.3\""))]),
@@ -285,6 +318,15 @@ fn mods_that_do_not_fit_together_are_explained() {
             c
         ]),
         ["mods/0/mod.toml:5: needs.b: these mods use each other in a circle: `a`, `b`, `a`"]
+    );
+    // Whoever only leads into the circle is not blamed.
+    assert_eq!(
+        problems(&[
+            &format!("{A}[needs]\nb = \"1\""),
+            &b("[needs]\nc = \"3\""),
+            &c.replace("a = \"1\"", "b = \"1\""),
+        ]),
+        ["mods/1/mod.toml:5: needs.c: these mods use each other in a circle: `b`, `c`, `b`"]
     );
     // An optional mod that is missing is fine.
     let sources = vec![source("x", &format!("{A}[optional]\nb = \"1\""))];

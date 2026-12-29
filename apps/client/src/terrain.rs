@@ -71,8 +71,8 @@ impl Terrain {
                 // Without a look into the chunk below, nobody knows whether there is a cave.
                 let on_grass = y > 0 && solids[index - 1024] == self.grass;
                 let [i, k] = [origin.x() + x as i64, origin.z() + z as i64];
-                let grows = on_grass && Seed(9).at(i, low, k).below(120) == 0;
-                if grows && !ground.is_rough(x, z) {
+                // On rough ground, microvoxels take its place further below.
+                if on_grass && Seed(9).at(i, low, k).below(120) == 0 {
                     solids[index] = self.bush;
                 }
                 continue;

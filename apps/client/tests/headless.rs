@@ -21,7 +21,7 @@ use hs_core::{
     pos::{ChunkPos, InSpace, MicroPos, SpaceId, VoxelPos},
     rng::{Rng, Seed},
 };
-use hs_mod::Content;
+use hs_mod::{Content, Source};
 use hs_net::memory::Link;
 use hs_render::{Color, Drawn, Frame, Mesh, Overlay};
 use hs_render_headless::Headless;
@@ -483,6 +483,29 @@ fn the_inspector_says_who_won_and_why() {
 }
 
 #[test]
+fn the_inspector_never_shows_endless_lines() {
+    let lines = |properties: usize| {
+        let mod_toml = "id = \"a\"\nname = \"A\"\nversion = \"1.0.0\"";
+        let mut data = "[property.material]\n".to_owned();
+        for number in 0..properties {
+            data += &format!("p{number} = {{ type = \"bool\", default = true }}\n");
+        }
+        let files = [("mod.toml", mod_toml), ("data/x.toml", &data)];
+        let content = Content::resolve(vec![Source {
+            folder: "a".into(),
+            files: files.map(|(path, text)| (path.into(), text.into())).into(),
+        }]);
+        inspector::lines(&content.unwrap(), MaterialId::AIR)
+    };
+    // Two for each, and two about whether air is solid.
+    let more = Line::About("and more".into());
+    let fits = lines(149);
+    assert!(fits.len() == 300 && !fits.contains(&more));
+    let too_many = lines(150);
+    assert_eq!((too_many.len(), too_many.last()), (301, Some(&more)));
+}
+
+#[test]
 fn the_winner_is_what_everyone_sees() {
     let content = with_other_stones();
     let stone = content.find(STONE).unwrap();
@@ -514,9 +537,13 @@ fn the_winner_is_what_everyone_sees() {
     game.frame();
     let ground = game.material(game.feet() - DVec3::Y * 0.01);
     assert_eq!(game.client.view.aimed, Some(ground));
+    assert_ne!(ground, stone);
+    let about_ground = shown(&mut game);
     game.client.view.look.pitch = -DOWN;
     game.frame();
     assert_eq!(game.client.view.aimed, None);
+    // There is more to say about stone, because the mods do not agree about it.
+    assert!(shown(&mut game) > about_ground + 100);
     game.client.input(Input::ToggleInspector);
     assert_eq!(shown(&mut game), without);
 }

@@ -107,8 +107,8 @@ pub(crate) fn reason(mods: &[Mod], later: usize, earlier: usize) -> Reason {
     let mut open = VecDeque::from([later]);
     while let Some(at) = open.pop_front() {
         for next in mods[at].uses().filter_map(|id| place(id)) {
-            if next != later && !from.contains_key(&next) {
-                from.insert(next, at);
+            if let Entry::Vacant(entry) = from.entry(next) {
+                entry.insert(at);
                 open.push_back(next);
             }
         }
