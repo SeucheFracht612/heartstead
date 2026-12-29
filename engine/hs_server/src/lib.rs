@@ -5,12 +5,15 @@
 mod copy;
 mod loader;
 mod pace;
+mod players;
 mod server;
 mod session;
 mod thread;
 mod transaction;
+mod walk;
 
 pub use pace::{Due, MAX_CATCH_UP, Pace};
+pub use players::Players;
 pub use server::{Caller, Failure, Permission, Server, Settings};
 pub use thread::ServerThread;
 pub use transaction::{Transaction, World, WriteError};

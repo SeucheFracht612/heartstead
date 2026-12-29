@@ -250,6 +250,15 @@ impl Mover {
         &self.abilities
     }
 
+    /// The voxel that the player stands in.
+    pub fn voxel(&self) -> InSpace<VoxelPos> {
+        let end = WORLD_LIMIT - 1;
+        let [x, y, z] = (self.body.at.to_array()).map(|n| (n.floor() as i64).min(end));
+        let pos = VoxelPos::new(x, y, z).expect("nobody can be outside the world");
+        let space = self.space;
+        InSpace { space, pos }
+    }
+
     /// The space that the player takes up.
     pub fn bounds(&self) -> Aabb {
         self.bounds_at(self.body.at, self.height())

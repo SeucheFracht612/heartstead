@@ -1,5 +1,7 @@
 //! Talks to a server the way a client does, message by message.
 
+mod common;
+
 use std::{
     sync::{Arc, Mutex},
     time::Duration,
@@ -15,9 +17,12 @@ use hs_net::{
     clock::Clock,
     connection::{Closed, Connection, Kind},
     memory::{Link, MemoryConnection, pair},
-    message::{self, Answer, MAX_COMMAND, Refusal, ToClient, ToServer, Update, VERSION, View},
+    message::{
+        self, Answer, MAX_AHEAD, MAX_COMMAND, Refusal, Step, ToClient, ToServer, Update, VERSION,
+    },
 };
 use hs_server::{Server, ServerThread, Settings, Transaction, World, WriteError};
+use hs_sim::movement::Input;
 use hs_world::{
     chunk::{Brick, Chunk},
     encode::Codec,
@@ -25,10 +30,13 @@ use hs_world::{
     material::MaterialId,
 };
 
+use common::{middle, mover};
+
 const STONE: MaterialId = MaterialId(1);
 const WOOD: MaterialId = MaterialId(2);
 const ALICE: PlayerId = PlayerId(1);
 const BOB: PlayerId = PlayerId(2);
+const CAROL: PlayerId = PlayerId(3);
 
 fn chunk(x: i64) -> InSpace<ChunkPos> {
     InSpace {
@@ -70,7 +78,8 @@ fn server(chunks: std::ops::Range<i64>, settings: Settings) -> Server {
         allowed: Box::new(|player, name| name.as_str() != "test:secret" || player == BOB),
         ..settings
     };
-    let mut server = Server::new(World::default(), settings);
+    let spawn = |_| mover(middle(chunk(0)));
+    let mut server = Server::new(World::default(), settings, spawn);
     server.register("test:fill".parse().unwrap(), |transaction, _, content| {
         let [x, count] = *content else {
             return Err("two bytes are expected".into());
@@ -105,25 +114,31 @@ impl Client {
         client
     }
 
+    /// One who is already known to the server, and has heard everything so far.
+    fn joined(server: &mut Server, player: PlayerId) -> Self {
+        let mut client = Self::new(server, player);
+        server.tick();
+        client.updates();
+        client
+    }
+
     fn say(&mut self, message: &ToServer) {
         self.0
             .send(Kind::Reliable, message::write(message))
             .unwrap();
     }
 
-    fn look(&mut self, x: i64, radius: u8) {
-        self.say(&ToServer::Look(View {
-            center: chunk(x),
-            radius,
-            height: 0,
-        }));
+    fn look(&mut self, radius: u8) {
+        self.say(&ToServer::Look { radius, height: 0 });
     }
 
     fn command(&mut self, number: u64, kind: u16, content: &[u8]) {
         let content = content.to_vec();
         self.say(&ToServer::Command {
             number,
+            after: 0,
             kind,
+            target: None,
             content,
         });
     }
@@ -144,7 +159,7 @@ impl Client {
     fn updates(&mut self) -> Vec<Update> {
         let messages = std::iter::from_fn(|| self.hear());
         let updates = messages.filter_map(|message| match message {
-            ToClient::Update(update) => Some(update),
+            ToClient::Update(update) => Some(*update),
             ToClient::Welcome { .. } => None,
             ToClient::Goodbye(reason) => panic!("thrown out: {reason}"),
         });
@@ -163,6 +178,13 @@ impl Client {
             }
         }
     }
+}
+
+/// Puts Alice into another chunk.
+fn put(server: &mut Server, at: InSpace<ChunkPos>) {
+    server
+        .transact(|transaction| transaction.move_player(ALICE, middle(at)))
+        .unwrap();
 }
 
 fn hello(player: PlayerId) -> ToServer {
@@ -228,11 +250,10 @@ fn a_client_has_to_introduce_itself_properly() {
         version: VERSION - 1,
         player: ALICE,
     };
-    let look = ToServer::Look(View {
-        center: chunk(0),
+    let look = ToServer::Look {
         radius: 1,
         height: 1,
-    });
+    };
     for (message, expected) in [(old, "version"), (look, "introduce")] {
         let mut client = Client::silent(&mut server, Link::default());
         client.say(&message);
@@ -245,6 +266,19 @@ fn a_client_has_to_introduce_itself_properly() {
     server.tick();
     let reason = client.goodbye();
     assert!(reason.contains("twice"), "{reason}");
+
+    let mut client = Client::joined(&mut server, ALICE);
+    let mut other = Client::new(&mut server, ALICE);
+    server.tick();
+    let reason = other.goodbye();
+    assert!(reason.contains("already here"), "{reason}");
+    // The first one is still there, and can come back later.
+    server.tick();
+    assert_eq!(client.updates().len(), 2);
+    client.0.close();
+    server.tick();
+    assert_eq!(server.world().players.iter().count(), 0);
+    Client::joined(&mut server, ALICE);
 }
 
 #[test]
@@ -260,25 +294,63 @@ fn a_client_that_says_nothing_is_told_nothing() {
 fn nonsense_ends_the_connection_and_disturbs_nobody_else() {
     let mut server = server(0..1, Settings::default());
     let mut good = Client::new(&mut server, BOB);
-    let mut quick = Client::new(&mut server, ALICE);
-    quick
+    let mut others = (3..).map(PlayerId);
+    let mut other = || Client::new(&mut server, others.next().unwrap());
+    let mut quick = other();
+    let look = ToServer::Look {
+        radius: 1,
+        height: 1,
+    };
+    quick.0.send(Kind::Quick, message::write(&look)).unwrap();
+    let steps = |first| {
+        let step = Step {
+            input: Input::default(),
+            commands: 0,
+        };
+        let steps = vec![step; MAX_AHEAD];
+        ToServer::Steps {
+            first,
+            command: 0,
+            steps,
+        }
+    };
+    let mut slow = other();
+    slow.say(&steps(1));
+    let mut ahead = other();
+    ahead
         .0
-        .send(Kind::Quick, message::write(&hello(ALICE)))
+        .send(Kind::Quick, message::write(&steps(2)))
         .unwrap();
-    let mut damaged = Client::new(&mut server, ALICE);
+    let mut early = other();
+    early.say(&ToServer::Command {
+        number: 1,
+        after: 1 + MAX_AHEAD as u64,
+        kind: 0,
+        target: None,
+        content: vec![0, 1],
+    });
+    let mut damaged = other();
     damaged.0.send(Kind::Reliable, vec![200, 1, 2]).unwrap();
-    let mut backwards = Client::new(&mut server, ALICE);
-    backwards.command(5, 0, &[0, 1]);
-    backwards.command(5, 0, &[0, 1]);
-    let mut large = Client::new(&mut server, ALICE);
+    let mut backwards = other();
+    backwards.command(1, 0, &[0, 1]);
+    backwards.command(1, 0, &[0, 1]);
+    let mut skips = other();
+    skips.command(2, 0, &[0, 1]);
+    let mut large = other();
     large.command(1, 0, &vec![0; MAX_COMMAND + 1]);
-    let mut gone = Client::new(&mut server, ALICE);
+    let mut gone = other();
     gone.0.close();
+    // Quick messages can arrive before others, so the introductions come first.
+    server.tick();
     server.tick();
     for (client, expected) in [
-        (&mut quick, "expected"),
+        (&mut quick, "quick"),
+        (&mut slow, "quick"),
+        (&mut ahead, "no sense"),
+        (&mut early, "no sense"),
         (&mut damaged, "damaged"),
         (&mut backwards, "number"),
+        (&mut skips, "number"),
         (&mut large, "large"),
     ] {
         let reason = client.goodbye();
@@ -286,7 +358,9 @@ fn nonsense_ends_the_connection_and_disturbs_nobody_else() {
     }
     good.command(1, 0, &[0, 1]);
     server.tick();
-    assert_eq!(good.updates().len(), 2);
+    assert_eq!(good.updates().len(), 3);
+    let left: Vec<_> = server.world().players.iter().map(|(id, _)| id).collect();
+    assert_eq!(left, [BOB]);
 }
 
 // Commands
@@ -299,7 +373,7 @@ fn every_command_is_answered_and_only_the_good_ones_do_something() {
     client.command(2, 1, &[1]);
     client.command(3, 2, &[]);
     client.command(4, 3, &[]);
-    client.command(9, 0, &[99, 1]);
+    client.command(5, 0, &[99, 1]);
     server.tick();
     let unloaded = WriteError::Edit(EditError::Unloaded { chunk: chunk(99) });
     let expected = [
@@ -307,7 +381,7 @@ fn every_command_is_answered_and_only_the_good_ones_do_something() {
         (2, Err(Refusal::Failed("it was all in vain".to_owned()))),
         (3, Err(Refusal::Forbidden)),
         (4, Err(Refusal::Unknown)),
-        (9, Err(Refusal::Failed(unloaded.to_string()))),
+        (5, Err(Refusal::Failed(unloaded.to_string()))),
     ];
     let expected = expected.map(|(number, result)| Answer { number, result });
     assert_eq!(client.update().answers, expected);
@@ -370,7 +444,7 @@ fn a_flood_waits_and_everyone_gets_a_turn_to_be_first() {
     let mut clients = [ALICE, BOB].map(|player| Client::new(&mut server, player));
     server.tick();
     for client in &mut clients {
-        (0..100).for_each(|number| client.command(number, 3, &[]));
+        (1..=100).for_each(|number| client.command(number, 3, &[]));
     }
     let mut first = Vec::new();
     for _ in 0..4 {
@@ -398,8 +472,9 @@ fn chunks_arrive_nearest_first_and_only_those_in_view() {
         ..chunk(1)
     };
     server.insert_chunk(other_space, Chunk::uniform(STONE));
-    let mut client = Client::new(&mut server, ALICE);
-    client.look(1, 2);
+    let mut client = Client::joined(&mut server, ALICE);
+    put(&mut server, chunk(1));
+    client.look(2);
     (0..7).for_each(|_| server.tick());
     let arrived: Vec<_> = client.updates().iter().map(entered).collect();
     assert!(
@@ -427,8 +502,8 @@ fn new_chunks_stop_at_either_limit() {
     // A uniform chunk takes 12 bytes, so the fourth one crosses the limit.
     for (settings, expected) in [(no_time, 1), (few_bytes, 4)] {
         let mut server = server(-5..6, settings);
-        let mut client = Client::new(&mut server, ALICE);
-        client.look(0, 5);
+        let mut client = Client::joined(&mut server, ALICE);
+        client.look(5);
         server.tick();
         assert_eq!(client.update().entered.len(), expected);
     }
@@ -437,30 +512,36 @@ fn new_chunks_stop_at_either_limit() {
 #[test]
 fn moving_brings_new_chunks_and_drops_others() {
     let mut server = server(0..10, Settings::default());
-    let mut client = Client::new(&mut server, ALICE);
-    client.look(2, 1);
+    let mut client = Client::joined(&mut server, ALICE);
+    put(&mut server, chunk(2));
+    client.look(1);
     server.tick();
     assert_eq!(entered(&client.update()), [2, 1, 3]);
-    client.look(4, 1);
+    put(&mut server, chunk(4));
     server.tick();
     let update = client.update();
     assert_eq!((entered(&update), left(&update)), (vec![4, 5], vec![1, 2]));
-    // Only the last wish within a tick counts.
-    client.look(8, 1);
-    client.look(4, 1);
+    // Only where the player is at the end of a tick counts, and the last wish.
+    put(&mut server, chunk(8));
+    put(&mut server, chunk(4));
+    client.look(5);
+    client.look(1);
     server.tick();
     let update = client.update();
     assert_eq!((entered(&update), left(&update)), (vec![], vec![]));
+    client.look(0);
+    server.tick();
+    assert_eq!(left(&client.update()), [3, 5]);
 }
 
 #[test]
 fn chunks_leave_in_a_fixed_order() {
     let mut server = server(-12..13, Settings::default());
-    let mut client = Client::new(&mut server, ALICE);
-    client.look(0, 12);
+    let mut client = Client::joined(&mut server, ALICE);
+    client.look(12);
     server.tick();
     assert_eq!(client.update().entered.len(), 25);
-    client.look(100, 12);
+    put(&mut server, chunk(100));
     server.tick();
     assert_eq!(left(&client.update()), (-12..13).collect::<Vec<_>>());
 }
@@ -472,8 +553,8 @@ fn nobody_sees_further_than_allowed() {
         ..Settings::default()
     };
     let mut server = server(-9..10, settings);
-    let mut client = Client::new(&mut server, ALICE);
-    client.look(0, 255);
+    let mut client = Client::joined(&mut server, ALICE);
+    client.look(255);
     server.tick();
     assert_eq!(client.update().entered.len(), 5);
 }
@@ -486,12 +567,12 @@ fn the_edge_of_the_world_can_be_looked_at() {
     };
     let mut server = server(0..0, Settings::default());
     server.insert_chunk(edge, Chunk::uniform(STONE));
-    let mut client = Client::new(&mut server, ALICE);
-    client.say(&ToServer::Look(View {
-        center: edge,
+    let mut client = Client::joined(&mut server, ALICE);
+    put(&mut server, edge);
+    client.say(&ToServer::Look {
         radius: 255,
         height: 255,
-    }));
+    });
     server.tick();
     assert_eq!(client.update().entered[0].at, edge);
 }
@@ -499,8 +580,9 @@ fn the_edge_of_the_world_can_be_looked_at() {
 #[test]
 fn loading_and_unloading_is_visible() {
     let mut server = server(0..2, Settings::default());
-    let mut client = Client::new(&mut server, ALICE);
-    client.look(1, 1);
+    let mut client = Client::joined(&mut server, ALICE);
+    put(&mut server, chunk(1));
+    client.look(1);
     server.tick();
     client.update();
 
@@ -543,8 +625,8 @@ fn loading_and_unloading_is_visible() {
 #[test]
 fn changes_are_sent_once_and_in_the_same_update_as_the_answer() {
     let mut server = server(0..3, Settings::default());
-    let mut client = Client::new(&mut server, ALICE);
-    client.look(0, 1);
+    let mut client = Client::joined(&mut server, ALICE);
+    client.look(1);
     server.tick();
     client.update();
     client.command(1, 0, &[1, 1]);
@@ -574,8 +656,8 @@ fn changes_are_sent_once_and_in_the_same_update_as_the_answer() {
 #[test]
 fn a_chunk_with_many_changes_is_sent_whole() {
     let mut server = server(0..2, Settings::default());
-    let mut client = Client::new(&mut server, ALICE);
-    client.look(0, 1);
+    let mut client = Client::joined(&mut server, ALICE);
+    client.look(1);
     server.tick();
     client.update();
     server
@@ -613,8 +695,8 @@ fn an_update_with_too_many_changes_puts_some_off() {
         ..Settings::default()
     };
     let mut server = server(0..4, settings);
-    let mut client = Client::new(&mut server, ALICE);
-    client.look(0, 3);
+    let mut client = Client::joined(&mut server, ALICE);
+    client.look(3);
     (0..4).for_each(|_| server.tick());
     client.updates();
     let mut rng = Rng::new(Seed(1));
@@ -657,7 +739,7 @@ fn a_client_that_does_not_listen_gets_the_latest_state_later() {
     };
     let mut client = Client::silent(&mut server, link);
     client.say(&hello(ALICE));
-    client.look(0, 3);
+    client.look(3);
     (0..1000).for_each(|_| server.tick());
     // By now, the updates have filled the connection, so the server does not read this.
     client.command(1, 0, &[2, 200]);
@@ -695,7 +777,7 @@ fn a_server_in_its_own_thread_keeps_ticking() {
     let (ours, theirs) = pair(&Clock::real(), Link::default());
     thread.connect(Box::new(theirs));
     clients[1] = Client(ours);
-    clients[1].say(&hello(BOB));
+    clients[1].say(&hello(CAROL));
     std::thread::sleep(Duration::from_millis(400));
     let server = thread.stop();
     // Generous, because other programs may keep the computer busy.

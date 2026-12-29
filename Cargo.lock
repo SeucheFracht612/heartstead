@@ -840,7 +840,9 @@ dependencies = [
 name = "hs_net"
 version = "0.1.0"
 dependencies = [
+ "glam",
  "hs_core",
+ "hs_sim",
  "postcard",
  "proptest",
  "serde",
@@ -892,8 +894,10 @@ dependencies = [
 name = "hs_server"
 version = "0.1.0"
 dependencies = [
+ "glam",
  "hs_core",
  "hs_net",
+ "hs_sim",
  "hs_world",
  "thiserror 2.0.27",
  "tracing",

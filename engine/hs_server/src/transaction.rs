@@ -1,20 +1,26 @@
 //! Changes that happen as a whole or not at all.
 
+use glam::DVec3;
 use hs_core::{
+    id::PlayerId,
     pos::{InSpace, MicroPos, VoxelPos},
     time::WorldTime,
 };
+use hs_sim::movement::{Abilities, BadMover, Mover};
 use hs_world::{
     chunk::{Brick, Fluid},
     grid::{ChunkChange, Edit, EditError, Grid},
     material::MaterialId,
 };
 
+use crate::players::Players;
+
 /// Everything that the server owns.
 #[derive(Debug, Default)]
 pub struct World {
     pub grid: Grid,
     pub time: WorldTime,
+    pub players: Players,
 }
 
 /// Changes to the world by one handler.
@@ -24,6 +30,9 @@ pub struct World {
 #[derive(Debug)]
 pub struct Transaction<'a> {
     edit: Edit<'a>,
+    players: &'a mut Players,
+    /// What the players that have changed were like before.
+    before: Vec<(PlayerId, Mover)>,
     time: WorldTime,
     max_edits: usize,
     too_many: bool,
@@ -37,6 +46,10 @@ pub enum WriteError {
     /// Whatever the handler does now, the transaction will fail.
     #[error("a transaction can make at most {limit} changes")]
     TooMany { limit: usize },
+    #[error(transparent)]
+    Mover(#[from] BadMover),
+    #[error("this player is not here")]
+    NoPlayer,
 }
 
 impl World {
@@ -47,16 +60,30 @@ impl World {
     ) -> Result<(T, Vec<ChunkChange>), E> {
         let mut transaction = Transaction {
             edit: self.grid.edit(),
+            players: &mut self.players,
+            before: Vec::new(),
             time: self.time,
             max_edits,
             too_many: false,
         };
-        // Without a commit, dropping the transaction takes everything back.
-        let result = run(&mut transaction)?;
-        if transaction.too_many {
-            return Err(WriteError::TooMany { limit: max_edits }.into());
+        let result = run(&mut transaction).and_then(|result| match transaction.too_many {
+            true => Err(WriteError::TooMany { limit: max_edits }.into()),
+            false => Ok(result),
+        });
+        let Transaction {
+            edit,
+            players,
+            before,
+            ..
+        } = transaction;
+        match result {
+            Ok(result) => Ok((result, edit.commit())),
+            Err(error) => {
+                // Without a commit, dropping the edit takes its changes back.
+                (before.into_iter()).for_each(|(player, mover)| players.insert(player, mover));
+                Err(error)
+            }
         }
-        Ok((result, transaction.edit.commit()))
     }
 }
 
@@ -69,6 +96,39 @@ impl Transaction<'_> {
     /// The world, including the changes made so far.
     pub fn grid(&self) -> &Grid {
         self.edit.grid()
+    }
+
+    /// Everyone who is here, including the changes made so far.
+    pub fn players(&self) -> &Players {
+        self.players
+    }
+
+    /// Changes what a player can do.
+    pub fn set_abilities(
+        &mut self,
+        player: PlayerId,
+        abilities: Abilities,
+    ) -> Result<(), WriteError> {
+        self.change_player(player, |mover| mover.set_abilities(abilities))
+    }
+
+    /// Puts a player somewhere else.
+    pub fn move_player(&mut self, player: PlayerId, to: InSpace<DVec3>) -> Result<(), WriteError> {
+        self.change_player(player, |mover| mover.place(to))
+    }
+
+    fn change_player(
+        &mut self,
+        player: PlayerId,
+        change: impl FnOnce(&mut Mover) -> Result<(), BadMover>,
+    ) -> Result<(), WriteError> {
+        let mover = self.players.get_mut(player).ok_or(WriteError::NoPlayer)?;
+        let before = *mover;
+        change(mover)?;
+        if !self.before.iter().any(|(other, _)| *other == player) {
+            self.before.push((player, before));
+        }
+        Ok(())
     }
 
     /// See [`Edit::set`].

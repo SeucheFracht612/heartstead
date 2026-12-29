@@ -10,8 +10,9 @@ use hs_core::{
 };
 use hs_net::{
     connection::Connection,
-    message::{Answer, Refusal, ToClient, ToServer, View},
+    message::{Answer, Refusal, ToClient, ToServer},
 };
+use hs_sim::movement::{Mover, Target};
 use hs_world::{
     chunk::Chunk,
     encode::Codec,
@@ -20,8 +21,9 @@ use hs_world::{
 
 use crate::{
     loader::Loader,
-    session::Session,
+    session::{Command, End, Session},
     transaction::{Transaction, World, WriteError},
+    walk::Next,
 };
 
 /// Limits, and who may do what.
@@ -71,10 +73,12 @@ impl Default for Settings {
     }
 }
 
-/// Who sent a command.
+/// Who sent a command, and what it is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Caller {
     pub player: PlayerId,
+    /// The player can reach it.
+    pub target: Option<Target>,
 }
 
 /// Why a handler refused a command, in words for the player.
@@ -89,10 +93,13 @@ impl<T: fmt::Display> From<T> for Failure {
 
 type Handler = Box<dyn FnMut(&mut Transaction, &Caller, &[u8]) -> Result<(), Failure> + Send>;
 
+type Spawn = Box<dyn FnMut(PlayerId) -> Mover + Send>;
+
 /// Owns the world. Nothing else can change it.
 pub struct Server {
     world: World,
     settings: Settings,
+    spawn: Spawn,
     commands: Vec<(Name, Handler)>,
     sessions: Vec<Session>,
     /// Whose messages are read first in the next tick.
@@ -102,8 +109,14 @@ pub struct Server {
 }
 
 impl Server {
-    pub fn new(world: World, settings: Settings) -> Self {
+    /// `spawn` decides where new players appear and what they can do.
+    pub fn new(
+        world: World,
+        settings: Settings,
+        spawn: impl FnMut(PlayerId) -> Mover + Send + 'static,
+    ) -> Self {
         Self {
+            spawn: Box::new(spawn),
             codec: Codec::new(world.grid.max_refined()),
             world,
             settings,
@@ -159,7 +172,10 @@ impl Server {
 
     /// Moves the world ahead by one tick.
     pub fn tick(&mut self) {
-        self.read_messages();
+        self.play();
+        for session in &mut self.sessions {
+            session.look_around(&self.world);
+        }
         if let Some(loader) = &mut self.loader {
             let (world, sessions) = (&mut self.world, &mut self.sessions[..]);
             loader.step(world, sessions, &mut self.codec, &self.settings, self.first);
@@ -169,7 +185,7 @@ impl Server {
             let can_be_loaded = |at| !(self.loader.as_ref()).is_none_or(|l| l.is_hopeless(at));
             session.send_update(&self.world, &mut self.codec, &self.settings, can_be_loaded);
         }
-        self.sessions.retain(|session| !session.is_over());
+        self.forget_gone();
     }
 
     /// Changes the world, or leaves it alone if `run` fails. Clients hear of it in the next tick.
@@ -220,60 +236,116 @@ impl Server {
         }
     }
 
-    fn read_messages(&mut self) {
+    /// Every player does what they have sent. They take turns in being first.
+    fn play(&mut self) {
         let count = self.sessions.len();
         self.first += 1;
         for turn in 0..count {
             let who = (self.first + turn) % count;
-            for _ in 0..self.settings.messages_per_tick {
-                match self.sessions[who].receive() {
-                    Ok(None) => break,
-                    Ok(Some((player, message))) => self.handle(who, player, message),
-                    Err(end) => {
-                        self.sessions[who].end(end);
-                        break;
-                    }
-                }
-            }
+            self.read_messages(who);
+            self.act(who);
         }
-        self.sessions.retain(|session| !session.is_over());
+        self.forget_gone();
     }
 
-    fn handle(&mut self, who: usize, player: PlayerId, message: ToServer) {
+    fn read_messages(&mut self, who: usize) {
+        for _ in 0..self.settings.messages_per_tick {
+            let result = match self.sessions[who].receive() {
+                Ok(None) => break,
+                Ok(Some(message)) => self.handle(who, message),
+                Err(end) => Err(end),
+            };
+            if let Err(end) = result {
+                self.sessions[who].end(end);
+                break;
+            }
+        }
+    }
+
+    fn handle(&mut self, who: usize, message: ToServer) -> Result<(), End> {
+        let session = &mut self.sessions[who];
         match message {
-            ToServer::Hello { .. } => {
+            ToServer::Hello { player, .. } => {
+                if self.world.players.get(player).is_some() {
+                    return Err(End::Taken);
+                }
+                self.world.players.insert(player, (self.spawn)(player));
+                session.introduce(player);
                 let commands = self.commands.iter().map(|(name, _)| name.clone());
-                let welcome = ToClient::Welcome {
+                session.send(&ToClient::Welcome {
                     time: self.world.time,
                     commands: commands.collect(),
                     max_refined: self.world.grid.max_refined() as u32,
-                };
-                self.sessions[who].send(&welcome);
+                });
             }
-            ToServer::Look(view) => self.sessions[who].copy.look(View {
-                radius: view.radius.min(self.settings.max_radius),
-                height: view.height.min(self.settings.max_height),
-                ..view
-            }),
+            ToServer::Look { radius, height } => {
+                let Settings {
+                    max_radius,
+                    max_height,
+                    ..
+                } = self.settings;
+                session.sight = Some((radius.min(max_radius), height.min(max_height)));
+            }
+            ToServer::Steps {
+                first,
+                command,
+                steps,
+            } => session.walk.add_steps(first, command, &steps)?,
             ToServer::Command {
                 number,
+                after,
                 kind,
+                target,
                 content,
             } => {
-                let result = self.run(player, kind, &content);
-                self.sessions[who].answer(Answer { number, result });
+                let command = Command {
+                    number,
+                    kind,
+                    target,
+                    content,
+                };
+                session.walk.add_command(number, after, command)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The steps and commands of one player that can happen in this tick.
+    fn act(&mut self, who: usize) {
+        let session = &mut self.sessions[who];
+        let Some(player) = session.player().filter(|_| !session.is_over()) else {
+            return;
+        };
+        session.walk.begin_tick();
+        while let Some(next) = self.sessions[who].walk.next() {
+            match next {
+                Next::Command(command) => {
+                    let number = command.number;
+                    let result = self.run(player, &command);
+                    self.sessions[who].answer(Answer { number, result });
+                }
+                Next::Step(input) => {
+                    let World { grid, players, .. } = &mut self.world;
+                    let mover = players.get_mut(player).expect("they are connected");
+                    mover.step(grid, input);
+                }
             }
         }
     }
 
-    fn run(&mut self, player: PlayerId, kind: u16, content: &[u8]) -> Result<(), Refusal> {
-        let command = self.commands.get_mut(usize::from(kind));
-        let (name, handler) = command.ok_or(Refusal::Unknown)?;
+    fn run(&mut self, player: PlayerId, command: &Command) -> Result<(), Refusal> {
+        let kind = usize::from(command.kind);
+        let (name, handler) = self.commands.get_mut(kind).ok_or(Refusal::Unknown)?;
         if !(self.settings.allowed)(player, name) {
             return Err(Refusal::Forbidden);
         }
-        let caller = Caller { player };
-        let run = |transaction: &mut Transaction| handler(transaction, &caller, content);
+        let target = command.target;
+        let mover = self.world.players.get(player).expect("they are connected");
+        if target.is_some_and(|target| !mover.reaches(&target)) {
+            return Err(Refusal::OutOfReach);
+        }
+        let caller = Caller { player, target };
+        let run = |transaction: &mut Transaction| handler(transaction, &caller, &command.content);
         match self.world.transact(self.settings.max_edits, run) {
             Ok(((), changes)) => {
                 self.note(changes);
@@ -282,6 +354,14 @@ impl Server {
             Err(Failure(mut reason)) => {
                 reason.truncate(reason.floor_char_boundary(MAX_REASON));
                 Err(Refusal::Failed(reason))
+            }
+        }
+    }
+
+    fn forget_gone(&mut self) {
+        for session in self.sessions.extract_if(.., |session| session.is_over()) {
+            if let Some(player) = session.player() {
+                self.world.players.remove(player);
             }
         }
     }

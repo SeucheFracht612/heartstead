@@ -1,5 +1,7 @@
 //! Chunks appear around players, disappear behind them, and never lose a change.
 
+mod common;
+
 use std::{
     collections::BTreeMap,
     sync::{
@@ -19,7 +21,7 @@ use hs_net::{
     clock::Clock,
     connection::{Connection, Kind},
     memory::{Link, MemoryConnection, pair},
-    message::{self, ToServer, VERSION, View},
+    message::{self, ToServer, VERSION},
 };
 use hs_server::{Server, Settings, World, WriteError};
 use hs_world::{
@@ -27,6 +29,8 @@ use hs_world::{
     grid::Grid,
     material::MaterialId,
 };
+
+use common::{middle, mover};
 
 fn chunk(x: i64, y: i64, z: i64) -> InSpace<ChunkPos> {
     InSpace {
@@ -52,18 +56,42 @@ fn natural(at: InSpace<ChunkPos>) -> Chunk {
     Chunk::from_solids(&solids)
 }
 
-/// A server without any chunks, and with room for one refined voxel per chunk.
+/// What a player can see.
+#[derive(Clone, Copy)]
+struct View {
+    center: InSpace<ChunkPos>,
+    radius: u8,
+    height: u8,
+}
+
+/// A server without any chunks, and with room for one refined voxel per chunk. Its only command
+/// brings players to the middle of any chunk.
 fn server(settings: Settings) -> Server {
     let world = World {
         grid: Grid::new(1),
         ..World::default()
     };
-    Server::new(world, settings)
+    let mut server = Server::new(world, settings, |_| mover(middle(chunk(0, 0, 0))));
+    server.register("test:go".parse().unwrap(), |change, caller, content| {
+        let mut numbers = content.as_chunks().0.iter().map(|n| i64::from_le_bytes(*n));
+        let [space, x, y, z] = [(); 4].map(|()| numbers.next().unwrap());
+        let space = SpaceId(space as u32);
+        change.move_player(
+            caller.player,
+            middle(InSpace {
+                space,
+                ..chunk(x, y, z)
+            }),
+        )?;
+        Ok(())
+    });
+    server
 }
 
 struct Player {
     connection: MemoryConnection,
     view: View,
+    commands: u64,
 }
 
 impl Player {
@@ -73,6 +101,7 @@ impl Player {
         let mut player = Self {
             connection: ours,
             view,
+            commands: 0,
         };
         player.say(&ToServer::Hello {
             version: VERSION,
@@ -89,7 +118,20 @@ impl Player {
 
     fn look(&mut self, view: View) {
         self.view = view;
-        self.say(&ToServer::Look(view));
+        let InSpace { space, pos } = view.center;
+        let numbers = [space.0.into(), pos.x(), pos.y(), pos.z()];
+        self.commands += 1;
+        self.say(&ToServer::Command {
+            number: self.commands,
+            after: 0,
+            kind: 0,
+            target: None,
+            content: numbers.into_iter().flat_map(i64::to_le_bytes).collect(),
+        });
+        self.say(&ToServer::Look {
+            radius: view.radius,
+            height: view.height,
+        });
     }
 
     /// Throws away everything that the server has sent.

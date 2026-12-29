@@ -7,13 +7,23 @@ use hs_core::{
     hash::FixedHashMap,
     pos::{ChunkPos, InSpace, LocalPos},
 };
-use hs_net::message::{ChunkBytes, Update, View};
+use hs_net::message::{ChunkBytes, Update, You};
 use hs_world::{encode::Codec, grid::Grid};
 
 use crate::{server::Settings, transaction::World};
 
 /// With more outdated voxels than this, sending the whole chunk takes less space.
 const MAX_VOXELS: usize = 512;
+
+/// The part of the world that a client can see.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct View {
+    pub center: InSpace<ChunkPos>,
+    /// In chunks, to the north, south, east, and west.
+    pub radius: u8,
+    /// In chunks, up and down.
+    pub height: u8,
+}
 
 /// Remembers how the copy of one client differs from the world.
 ///
@@ -121,6 +131,7 @@ impl ClientCopy {
     /// `can_be_loaded` tells whether a chunk that is not loaded might be one day.
     pub fn update(
         &mut self,
+        you: You,
         world: &World,
         codec: &mut Codec,
         settings: &Settings,
@@ -128,7 +139,11 @@ impl ClientCopy {
     ) -> Update {
         let mut update = Update {
             time: world.time,
-            ..Update::default()
+            you,
+            left: vec![],
+            changed: vec![],
+            entered: vec![],
+            answers: vec![],
         };
         self.change_view(&world.grid, can_be_loaded);
         self.add_changes(&mut update, &world.grid, codec, settings.change_bytes);

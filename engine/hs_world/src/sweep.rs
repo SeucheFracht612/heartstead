@@ -18,6 +18,12 @@ pub struct Aabb {
     pub max: DVec3,
 }
 
+impl Aabb {
+    pub fn overlaps(&self, other: &Self) -> bool {
+        self.min.cmplt(other.max).all() && other.min.cmplt(self.max).all()
+    }
+}
+
 impl Grid {
     /// Moves one side of a box outwards until it reaches `end`, or something whose material
     /// `stops` it. Returns the exact coordinate at which it has to stop, or `None` if it gets to

@@ -7,12 +7,14 @@ publish.workspace = true
 
 [dependencies]
 hs_core.workspace = true
+hs_sim.workspace = true
 postcard.workspace = true
 serde.workspace = true
 serde_bytes.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+glam.workspace = true
 proptest.workspace = true
 
 [lints]
