@@ -328,13 +328,16 @@ fn whoever_comes_into_a_new_world_waits_until_it_is_there() {
         sleep(Duration::from_micros(200));
     }
     let players = server.world().players.iter();
-    let places: Vec<_> = players
-        .map(|(_, mover)| mover.body().at.to_array())
+    let mut places: Vec<_> = players
+        .map(|(_, mover)| {
+            let [x, y, z] = mover.body().at.to_array();
+            assert_eq!(y, 3.0);
+            ((x - 40.5).abs() + (z - 5.5).abs(), x, z)
+        })
         .collect();
-    assert_eq!(places[0], [40.5, 3.0, 5.5]);
-    for place in &places[1..] {
-        assert_eq!(place[1], 3.0);
-        assert_eq!((place[0] - 40.5).abs() + (place[2] - 5.5).abs(), 1.0);
-    }
+    // They take turns, so any of them can be the first.
+    places.sort_by(|one, other| one.partial_cmp(other).unwrap());
+    let distances: Vec<_> = places.iter().map(|(distance, ..)| *distance).collect();
+    assert_eq!(distances, [0.0, 1.0, 1.0]);
     assert_ne!(places[1], places[2]);
 }
