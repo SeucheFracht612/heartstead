@@ -5,6 +5,7 @@ use std::{
     env, fs, io,
     path::{Path, PathBuf},
     process::{self, Command},
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 use wit_component::ComponentEncoder;
@@ -109,9 +110,40 @@ fn pack(module: &Path, to: &Path) -> Result<(), String> {
     replace(to, &packed).map_err(|error| format!("cannot write {}: {error}", to.display()))
 }
 
-/// Nobody ever sees a file that is only half there, even if several programs do this at once.
+/// Nobody ever sees a file that is only half there, even if several programs, or several threads of
+/// one, do this at once.
 fn replace(to: &Path, content: &[u8]) -> io::Result<()> {
-    let new = to.with_extension(format!("wasm.{}", process::id()));
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    let count = COUNT.fetch_add(1, Ordering::Relaxed);
+    let new = to.with_extension(format!("wasm.{}.{count}", process::id()));
     fs::write(&new, content)?;
     fs::rename(new, to)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::thread;
+
+    use super::*;
+
+    #[test]
+    fn many_can_replace_the_same_file_at_once() {
+        let folder = env::temp_dir().join(format!("heartstead-replace-{}", process::id()));
+        fs::create_dir(&folder).unwrap();
+        let file = folder.join("world.wasm");
+        let content = vec![7; 100_000];
+        thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    for _ in 0..50 {
+                        replace(&file, &content).unwrap();
+                        assert!(fs::read(&file).unwrap() == content);
+                    }
+                });
+            }
+        });
+        let left = fs::read_dir(&folder).unwrap().count();
+        fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(left, 1, "something else was left behind");
+    }
 }
