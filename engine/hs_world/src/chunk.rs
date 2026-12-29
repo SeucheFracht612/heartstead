@@ -197,6 +197,14 @@ impl Chunk {
             .filter(|_| self.bricks.is_none())
     }
 
+    /// Whether both have the same solid voxels, refined or not. Ignores fluid.
+    pub fn same_solids(&self, other: &Self) -> bool {
+        match (self.uniform_solid(), other.uniform_solid()) {
+            (Some(own), Some(other)) => own == other,
+            _ => self.solids == other.solids && self.bricks == other.bricks,
+        }
+    }
+
     /// Uses as little memory as possible without changing the content.
     ///
     /// This takes a while. Do it in the background with a copy of the chunk.
@@ -408,6 +416,34 @@ mod tests {
         assert_eq!(read, solids);
         assert_eq!(chunk.cell(at(699)).solid.material(), MaterialId(699));
         assert_eq!(chunk.uniform_solid(), None);
+    }
+
+    #[test]
+    fn chunks_with_the_same_solids_can_differ_in_fluid_only() {
+        let mut solids = vec![GRANITE; LocalPos::COUNT];
+        let same = |a: &Chunk, b: &Chunk| {
+            assert_eq!(a.same_solids(b), b.same_solids(a));
+            a.same_solids(b)
+        };
+        let granite = Chunk::uniform(GRANITE);
+        assert!(same(&granite, &Chunk::from_solids(&solids)));
+        assert!(!same(&granite, &Chunk::uniform(OAK)));
+        solids[LocalPos::COUNT - 1] = OAK;
+        let mixed = Chunk::from_solids(&solids);
+        assert!(!same(&granite, &mixed));
+        assert!(same(&mixed, &Chunk::from_solids(&solids)));
+
+        let water = Fluid {
+            material: WATER,
+            state: 0,
+        };
+        let mut wet = granite.clone();
+        wet.set_fluid(at(3), Some(water));
+        assert!(same(&granite, &wet) && granite != wet);
+        let mut carved = granite.clone();
+        carved.set_micro(at(5), micro(7), AIR, NO_LIMIT).unwrap();
+        assert!(!same(&granite, &carved));
+        assert!(same(&carved, &carved.clone()));
     }
 
     #[test]

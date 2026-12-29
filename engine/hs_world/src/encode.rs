@@ -63,6 +63,10 @@ impl Codec {
         }
     }
 
+    pub fn max_refined(&self) -> usize {
+        self.max_refined
+    }
+
     pub fn write_chunk(&mut self, chunk: &Chunk) -> Vec<u8> {
         self.pack(|out| write_plain_chunk(chunk, out))
     }

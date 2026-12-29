@@ -123,16 +123,39 @@ pub struct Around {
 impl Around {
     /// `None` if one of the chunks is unknown. Without it, nobody can tell what is visible.
     pub fn of(grid: &Grid, at: InSpace<ChunkPos>) -> Option<Self> {
+        Self::or_else(grid, at, |_| None)
+    }
+
+    /// What is there now. Neighbours that have become unknown stay as they were. `None` if the
+    /// chunk itself is unknown.
+    pub fn again(&self, grid: &Grid, at: InSpace<ChunkPos>) -> Option<Self> {
+        Self::or_else(grid, at, |face| self.neighbour(face))
+    }
+
+    fn or_else<'a>(
+        grid: &'a Grid,
+        at: InSpace<ChunkPos>,
+        unknown: impl Fn(Face) -> Option<&'a Chunk>,
+    ) -> Option<Self> {
         let chunk = grid.chunk(at)?.clone();
         let mut neighbours = [const { None }; 6];
         for (face, neighbour) in Face::ALL.into_iter().zip(&mut neighbours) {
             let [x, y, z] = face.normal();
             if let Some(pos) = at.pos.offset(x, y, z) {
-                let space = at.space;
-                *neighbour = Some(grid.chunk(InSpace { space, pos })?.clone());
+                let known = grid.chunk(InSpace { pos, ..at });
+                *neighbour = Some(known.or_else(|| unknown(face))?.clone());
             }
         }
         Some(Self { chunk, neighbours })
+    }
+
+    pub fn chunk(&self) -> &Chunk {
+        &self.chunk
+    }
+
+    /// `None` if it would be beyond the edge of the world.
+    pub fn neighbour(&self, face: Face) -> Option<&Chunk> {
+        self.neighbours[face as usize].as_ref()
     }
 
     /// Whether it is quickly clear that the chunk has no visible sides. That is so for most of the

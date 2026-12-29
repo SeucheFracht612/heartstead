@@ -110,6 +110,49 @@ fn cells(solid: Solid<'_>, detail: usize) -> Vec<MaterialId> {
         .collect()
 }
 
+#[test]
+fn unknown_neighbours_are_remembered() {
+    let center = ChunkPos::new(5, 6, 7).unwrap();
+    let at = |face: Face| {
+        let [x, y, z] = face.normal();
+        here(center.offset(x, y, z).unwrap())
+    };
+    let mut grid = Grid::default();
+    grid.insert(here(center), Chunk::uniform(MaterialId(1)));
+    for (index, face) in Face::ALL.into_iter().enumerate() {
+        assert!(Around::of(&grid, here(center)).is_none());
+        grid.insert(at(face), Chunk::uniform(MaterialId(index as u16)));
+    }
+    let before = Around::of(&grid, here(center)).unwrap();
+    assert_eq!(before.chunk(), &Chunk::uniform(MaterialId(1)));
+    for (index, face) in Face::ALL.into_iter().enumerate() {
+        let expected = Chunk::uniform(MaterialId(index as u16));
+        assert_eq!(before.neighbour(face), Some(&expected));
+    }
+
+    grid.remove(at(Face::YPos)).unwrap();
+    grid.insert(at(Face::ZNeg), Chunk::uniform(MaterialId(9)));
+    grid.insert(here(center), Chunk::uniform(MaterialId(8)));
+    let after = before.again(&grid, here(center)).unwrap();
+    assert_eq!(after.chunk(), &Chunk::uniform(MaterialId(8)));
+    let neighbour = |face| after.neighbour(face).unwrap().uniform_solid().unwrap().0;
+    assert_eq!(Face::ALL.map(neighbour), [0, 1, 2, 3, 9, 5]);
+    grid.remove(here(center)).unwrap();
+    assert!(before.again(&grid, here(center)).is_none());
+
+    // Beyond the edge of the world, there is nothing to know.
+    let corner = here(ChunkPos::MAX);
+    grid.insert(corner, Chunk::uniform(MaterialId(1)));
+    for face in [Face::XNeg, Face::YNeg, Face::ZNeg] {
+        let [x, y, z] = face.normal();
+        let pos = ChunkPos::MAX.offset(x, y, z).unwrap();
+        grid.insert(here(pos), Chunk::uniform(MaterialId(1)));
+    }
+    let around = Around::of(&grid, corner).unwrap();
+    assert_eq!(around.neighbour(Face::YPos), None);
+    assert!(around.neighbour(Face::YNeg).is_some());
+}
+
 fn index([x, y, z]: [usize; 3]) -> usize {
     (y * 16 + z) * 16 + x
 }

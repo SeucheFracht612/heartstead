@@ -11,6 +11,7 @@ use std::{
 use hs_client::{Applied, Client};
 use hs_core::{
     id::{Name, PlayerId, Revision},
+    jobs::JobPool,
     pos::{ChunkPos, InSpace, LocalPos, MicroPos, SpaceId},
     rng::{Rng, Seed},
     time::WorldTime,
@@ -220,10 +221,14 @@ impl Tester {
         }
     }
 
-    fn listen(&mut self, history: &BTreeMap<WorldTime, Moment>) {
+    fn listen(&mut self, history: &BTreeMap<WorldTime, Moment>, patient: bool) {
         loop {
             let time = self.client.time();
             let Some(applied) = self.client.poll().unwrap() else {
+                if patient && self.client.waiting() > 0 {
+                    std::thread::yield_now();
+                    continue;
+                }
                 break;
             };
             assert!(applied.time > time, "time has to move on");
@@ -316,6 +321,7 @@ fn moment(grid: &Grid) -> Moment {
 }
 
 fn run(seed: u64, steps: u32, link: Link) {
+    let pool = JobPool::new(2, 1000).unwrap();
     let seed = Seed(seed);
     let mut rng = Rng::new(seed);
     let clock = Clock::manual();
@@ -338,7 +344,12 @@ fn run(seed: u64, steps: u32, link: Link) {
     }
     let mut testers = [1, 2].map(|player| {
         let seed = seed.derive(if player == 1 { "first" } else { "second" });
-        Tester::new(&mut server, &clock, Link { seed, ..link }, player)
+        let mut tester = Tester::new(&mut server, &clock, Link { seed, ..link }, player);
+        // The other one unpacks everything itself.
+        if player == 1 {
+            tester.client.unpack_with(&pool);
+        }
+        tester
     });
 
     let mut history = BTreeMap::new();
@@ -349,7 +360,8 @@ fn run(seed: u64, steps: u32, link: Link) {
                 tester.asleep -= 1;
                 continue;
             }
-            tester.listen(&history);
+            // Real time does not pass here, so the background work is slow in comparison.
+            tester.listen(&history, step % 4 == 0 || step >= steps);
             if step < steps {
                 tester.act(&name);
             }
