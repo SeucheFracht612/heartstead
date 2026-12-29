@@ -18,6 +18,7 @@ pub fn input(key: KeyCode, pressed: bool) -> Option<Input> {
         KeyCode::ShiftLeft => hold(Hold::Crouch),
         KeyCode::ControlLeft => hold(Hold::Sprint),
         KeyCode::KeyF => once(Input::ToggleFlight),
+        KeyCode::KeyI => once(Input::ToggleInspector),
         KeyCode::Escape => once(Input::Release),
         KeyCode::F3 => once(Input::ToggleOverlay),
         KeyCode::F4 => once(Input::NextBorders),
@@ -61,6 +62,7 @@ mod tests {
     fn other_keys_act_once() {
         for (key, action) in [
             (KeyCode::KeyF, Input::ToggleFlight),
+            (KeyCode::KeyI, Input::ToggleInspector),
             (KeyCode::Escape, Input::Release),
             (KeyCode::F3, Input::ToggleOverlay),
             (KeyCode::F4, Input::NextBorders),

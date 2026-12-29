@@ -3,6 +3,7 @@
 pub mod camera;
 mod client;
 pub mod game;
+pub mod inspector;
 pub mod keys;
 pub mod options;
 pub mod overlay;
@@ -10,6 +11,8 @@ pub mod report;
 pub mod sandbox;
 pub mod scene;
 pub mod terrain;
+#[cfg(test)]
+mod testing;
 pub mod times;
 pub mod tools;
 mod ui;

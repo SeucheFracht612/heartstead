@@ -9,7 +9,6 @@ use hs_world::{grid::Grid, material::MaterialId};
 
 use crate::{
     scene,
-    terrain::MATERIALS,
     tools::{self, Part, SIZES, Size},
 };
 
@@ -97,7 +96,8 @@ impl Request {
             Self::Dig(target, size) => (Part::of(&target, size)?, MaterialId::AIR),
             Self::Place(target, size, material) => {
                 let part = Part::of(&target, size)?;
-                if player.bounds().overlaps(&part.bounds()) {
+                let blocks = grid.rules().materials.is_solid(material);
+                if blocks && player.bounds().overlaps(&part.bounds()) {
                     return None;
                 }
                 (part, material)
@@ -145,15 +145,16 @@ fn place(change: &mut Transaction, caller: &Caller, content: &[u8]) -> Result<()
     let (&[number, low, high], Some(target)) = (content, caller.target) else {
         return Err(NONSENSE.into());
     };
-    let (size, material) = (size(number)?, u16::from_le_bytes([low, high]));
-    if material == MaterialId::AIR.0 || usize::from(material) >= MATERIALS.len() {
+    let (size, material) = (size(number)?, MaterialId(u16::from_le_bytes([low, high])));
+    let materials = &change.grid().rules().materials;
+    if material == MaterialId::AIR || !materials.knows(material) {
         return Err("there is no such material".into());
     }
     let part = Part::of(&target, size).ok_or(NONSENSE)?;
-    if (change.players()).are_in(target.at.space, &part.bounds()) {
+    if materials.is_solid(material) && (change.players()).are_in(target.at.space, &part.bounds()) {
         return Err("somebody is in the way".into());
     }
-    fill(change, &target, size, MaterialId(material))
+    fill(change, &target, size, material)
 }
 
 fn fill(
@@ -218,13 +219,23 @@ mod tests {
     };
 
     use super::*;
-    use crate::terrain::STONE;
+
+    const STONE: MaterialId = MaterialId(1);
+    /// Not solid.
+    const BUSH: MaterialId = MaterialId(2);
+
+    fn rules() -> Rules {
+        Rules {
+            max_refined: DEFAULT_MAX_REFINED,
+            materials: Arc::new(Materials::new([true, false])),
+        }
+    }
 
     const PLAYER: PlayerId = PlayerId(7);
 
     /// Around the first site, there is nothing but air. One player is there.
     fn server() -> Server {
-        let mut world = World::new(Grid::new(Rules::all_solid(DEFAULT_MAX_REFINED)));
+        let mut world = World::new(Grid::new(rules()));
         let InSpace { space, pos } = spawn().voxel();
         let middle = pos.chunk();
         for (x, y, z) in (0..27).map(|i| (i % 3 - 1, i / 3 % 3 - 1, i / 9 - 1)) {
@@ -238,8 +249,7 @@ mod tests {
         let mut server = Server::new(world, Settings::default(), |_| spawn());
         let (ours, theirs) = pair(&Clock::manual(), Link::default());
         server.connect(Box::new(theirs));
-        let _client =
-            hs_client::Client::connect(Box::new(ours), PLAYER, Arc::new(Materials::all_solid()));
+        let _client = hs_client::Client::connect(Box::new(ours), PLAYER, rules().materials);
         server.tick();
         server
     }
@@ -296,7 +306,7 @@ mod tests {
                 let guess = request.guess(&server.world().grid, &player);
                 let before = server.world().grid.chunk(chunk_of(&target)).unwrap();
                 let before = before.clone();
-                let mut expected = Grid::new(Rules::all_solid(DEFAULT_MAX_REFINED));
+                let mut expected = Grid::new(rules());
                 expected.insert(chunk_of(&target), before.clone());
                 let mut edit = expected.edit();
                 for change in guess.iter().flatten() {
@@ -353,6 +363,12 @@ mod tests {
             run(&mut server, &request).unwrap();
         }
         assert_eq!(solid(&server, near(0, -1, 0, None).at), STONE);
+        // Nobody is in the way of something that they can stand in.
+        let inside = near(0, 0, 0, None);
+        let request = Request::Place(inside, Size::Voxel, BUSH);
+        assert!(request.guess(&server.world().grid, &spawn()).is_some());
+        run(&mut server, &request).unwrap();
+        assert_eq!(solid(&server, inside.at), BUSH);
     }
 
     #[test]
@@ -373,7 +389,7 @@ mod tests {
             (dig(micro), vec![4]),
             (place(voxel), vec![4]),
             (place(voxel), vec![4, 0, 0]),
-            (place(voxel), vec![4, MATERIALS.len() as u8, 0]),
+            (place(voxel), vec![4, 3, 0]),
             (place(voxel), vec![4, 1, 1]),
             (place(voxel), vec![4, 1, 0, 0]),
             (place(voxel), vec![5, 1, 0]),

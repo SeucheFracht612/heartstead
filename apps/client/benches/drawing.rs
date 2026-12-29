@@ -5,14 +5,17 @@
 //! are recorded in `docs/project_status.md`.
 
 use std::{
+    error::Error,
+    path::Path,
     process::ExitCode,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
 use client::{
     Button, Client, Hold, Input,
     game::{self, Game},
-    terrain,
+    terrain::Terrain,
     tools::Size,
 };
 use glam::Vec3;
@@ -20,6 +23,7 @@ use hs_core::{
     pos::{ChunkPos, InSpace, SpaceId, VoxelPos},
     rng::{Rng, Seed},
 };
+use hs_mod::Content;
 use hs_render::{
     Around, Box3, Color, Detail, Frame, ImageChanges, Line, Mesher, Point, RenderError, Renderer,
     limits,
@@ -81,12 +85,18 @@ fn ms(time: Duration) -> f64 {
 }
 
 /// How long one thread needs for the surfaces of some kinds of chunks.
-fn make_meshes() {
+fn make_meshes() -> Result<(), Box<dyn Error>> {
     let here = |x: i64, y: i64, z: i64| InSpace {
         space: SpaceId::DEFAULT,
         pos: ChunkPos::new(x, y, z).expect("it is close to the origin"),
     };
-    let from_terrain = |at: InSpace<ChunkPos>| terrain::generate(at).expect("there is terrain");
+    let content = content()?;
+    let rules = Rules {
+        max_refined: DEFAULT_MAX_REFINED,
+        materials: content.materials().into(),
+    };
+    let terrain = Terrain::new(&content, rules)?;
+    let from_terrain = |at: InSpace<ChunkPos>| terrain.generate(at).expect("there is terrain");
     let checkered = |_: InSpace<ChunkPos>| {
         let solids: Vec<_> = (0..32_768)
             .map(|i| MaterialId(((i + i / 32 + i / 1024) % 2) as u16))
@@ -94,8 +104,8 @@ fn make_meshes() {
         Chunk::from_solids(&solids)
     };
     let columns = 24;
-    type Content<'a> = &'a dyn Fn(InSpace<ChunkPos>) -> Chunk;
-    let kinds: [(&str, i64, Content, Detail); 4] = [
+    type Fill<'a> = &'a dyn Fn(InSpace<ChunkPos>) -> Chunk;
+    let kinds: [(&str, i64, Fill, Detail); 4] = [
         (
             "hills, and caves close to them",
             0,
@@ -147,14 +157,15 @@ fn make_meshes() {
             (bytes / all.len()) >> 10,
         );
     }
+    Ok(())
 }
 
 /// Plays like a real player: loads everything in view, looks around, flies, and digs.
-fn play() -> Result<bool, Box<dyn std::error::Error>> {
+fn play() -> Result<bool, Box<dyn Error>> {
     let mut renderer = Offscreen::new(SIZE, &Settings::default())?;
     let settings = game::Settings::default();
     let start = Instant::now();
-    let mut client = Client::new(Game::start(settings)?);
+    let mut client = Client::new(Game::start(content()?, settings)?);
     client.input(Input::ToggleOverlay);
     // So that they stay in the air until the ground is there.
     client.fly(Some(1.0));
@@ -341,7 +352,7 @@ fn full() -> (Vec<Box3>, Vec<Line>) {
     (boxes, lines.collect())
 }
 
-fn run() -> Result<bool, Box<dyn std::error::Error>> {
+fn run() -> Result<bool, Box<dyn Error>> {
     let mut renderer = Offscreen::new(SIZE, &Settings::default())?;
     let Stats { gpu_name, .. } = renderer.stats();
     println!("{}x{} on {gpu_name}", SIZE[0], SIZE[1]);
@@ -383,20 +394,26 @@ fn run() -> Result<bool, Box<dyn std::error::Error>> {
         &mut renderer,
         |r| r.draw(&frame).map(drop),
     )?;
-    make_meshes();
+    make_meshes()?;
     fine &= play()?;
     Ok(fine)
 }
 
+/// What the client loads when it is started normally.
+fn content() -> Result<Arc<Content>, Box<dyn Error>> {
+    let mods = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mods");
+    Ok(Arc::new(Content::load(&[mods])?))
+}
+
 /// Sees almost nothing of the world.
-fn small_client() -> std::io::Result<Client> {
+fn small_client() -> Result<Client, Box<dyn Error>> {
     let settings = game::Settings {
         threads: 1,
         radius: 1,
         height: 1,
         ..game::Settings::default()
     };
-    Ok(Client::new(Game::start(settings)?))
+    Ok(Client::new(Game::start(content()?, settings)?))
 }
 
 fn stand_ins(frame: &Frame) -> ImageChanges {

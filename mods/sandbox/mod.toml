@@ -1,0 +1,4 @@
+# Only for trying out the engine. The game itself will be the mod `base`.
+id = "sandbox"
+name = "Sandbox"
+version = "0.1.0"

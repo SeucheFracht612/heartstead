@@ -303,6 +303,7 @@ dependencies = [
  "glam",
  "hs_client",
  "hs_core",
+ "hs_mod",
  "hs_net",
  "hs_render",
  "hs_render_headless",

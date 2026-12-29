@@ -6,17 +6,20 @@ use std::{
 
 use egui::{Event, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2, TouchPhase};
 use hs_core::pos::{ChunkPos, InSpace, VoxelPos};
+use hs_mod::Content;
 use hs_render::{Color, Drawn, Frame, RenderError, Renderer};
 use hs_render_vk::Stats;
 use hs_sim::movement::Input as Movement;
+use hs_world::material::MaterialId;
 
 use crate::{
     camera::Look,
     game::Game,
+    inspector,
     overlay::{self, View},
     sandbox::{FLYING, Request},
     scene::{self, Borders},
-    terrain::{self, MATERIALS},
+    terrain::STONE,
     times::Times,
     tools::{self, Aim, Part, SIZES, Size},
     ui::Ui,
@@ -57,6 +60,8 @@ pub enum Input {
     ToggleVsync,
     /// Shows or hides lines around chunks that have just changed.
     ToggleOutlines,
+    /// Shows or hides where the fields of a material come from.
+    ToggleInspector,
     /// The mouse moved by some pixels, even if the pointer is hidden or at the edge of the screen.
     MouseMoved {
         right: f64,
@@ -112,6 +117,14 @@ pub struct Client {
     scale: f32,
 }
 
+/// The colour of each material, by number.
+fn colors(content: &Content) -> Vec<Color> {
+    let numbers = (0..content.material_count()).map(|number| MaterialId(number as u16));
+    // Nobody can see air, but it has a number, too.
+    let colors = numbers.map(|number| content.color(number).unwrap_or_default());
+    colors.map(Color).collect()
+}
+
 /// The button of a tool.
 #[derive(Debug, Clone, Copy, Default)]
 struct Trigger {
@@ -142,6 +155,7 @@ impl Trigger {
 
 impl Client {
     pub fn new(game: Game) -> Self {
+        let content = game.content().clone();
         Self {
             view: View {
                 eyes: scene::site(0).expect("there is a first site"),
@@ -151,7 +165,8 @@ impl Client {
                 flying: None,
                 flying_speed: FLYING_SPEED,
                 size: Size::Voxel,
-                material: terrain::STONE,
+                material: content.find(STONE).expect("the terrain consists of it"),
+                aimed: None,
                 behind: 0,
                 corrections: game.corrections(),
                 refusal: None,
@@ -163,6 +178,8 @@ impl Client {
                 work_times: Times::default(),
                 stats: None,
                 outlines: false,
+                inspector: false,
+                content,
                 surfaces: game.surfaces().stats(),
                 shown: 0,
                 end: None,
@@ -204,6 +221,7 @@ impl Client {
             Input::NextBorders => self.view.borders = self.view.borders.next(),
             Input::ToggleVsync => self.view.vsync = !self.view.vsync,
             Input::ToggleOutlines => self.view.outlines = !self.view.outlines,
+            Input::ToggleInspector => self.view.inspector = !self.view.inspector,
             Input::MouseMoved { right, down } => {
                 if self.captured {
                     let [right, up] = [right, -down].map(|n| (n * MOUSE_SPEED) as f32);
@@ -344,6 +362,10 @@ impl Client {
             if self.view.overlay {
                 overlay::show(ui, &mut self.view);
             }
+            if self.view.inspector {
+                let material = self.view.aimed.unwrap_or(self.view.material);
+                inspector::show(ui, &self.view.content, material);
+            }
         });
         renderer.change_images(&layout.before)?;
         let mut lines = scene::borders(camera.at.voxel, self.view.borders);
@@ -396,7 +418,9 @@ impl Client {
         self.view.corrections = self.game.corrections();
         self.view.refusal = self.game.refusal().map(str::to_owned);
         self.view.end = self.game.end().map(ToString::to_string);
-        self.aim()
+        let aim = self.aim();
+        self.view.aimed = aim.map(|aim| aim.material);
+        aim
     }
 
     fn movement(&self) -> Movement {
@@ -424,7 +448,6 @@ impl Client {
         let size = self.view.size;
         if take(&mut self.pick)
             && let Some(aim) = self.aim()
-            && usize::from(aim.material.0) < MATERIALS.len()
         {
             self.view.material = aim.material;
         }
@@ -448,7 +471,7 @@ impl Client {
         renderer: &mut dyn Renderer,
     ) -> Result<(), RenderError> {
         if !self.colored {
-            renderer.set_materials(&MATERIALS.map(|(_, color)| color))?;
+            renderer.set_materials(&colors(&self.view.content))?;
             self.colored = true;
         }
         self.game.show(camera, renderer)?;
@@ -479,16 +502,19 @@ mod tests {
     use hs_render_headless::Headless;
 
     use super::*;
-    use crate::{game::Settings, scene::SITES};
+    use crate::{game::Settings, scene::SITES, testing};
 
     #[test]
     fn the_overlay_says_why_the_game_has_ended() {
-        let game = Game::start(Settings {
-            threads: 1,
-            radius: 1,
-            height: 1,
-            ..Settings::default()
-        });
+        let game = Game::start(
+            testing::sandbox(),
+            Settings {
+                threads: 1,
+                radius: 1,
+                height: 1,
+                ..Settings::default()
+            },
+        );
         let mut client = Client::new(game.unwrap());
         let mut renderer = Headless::new([800, 600]);
         let mut frame = |client: &mut Client| {
@@ -520,16 +546,19 @@ mod tests {
 
     #[test]
     fn a_request_waits_while_the_connection_is_full() {
-        let game = Game::start(Settings {
-            threads: 1,
-            radius: 1,
-            height: 1,
-            link: Link {
-                delay: Duration::from_millis(100),
-                capacity: 1000,
-                ..Link::default()
+        let game = Game::start(
+            testing::sandbox(),
+            Settings {
+                threads: 1,
+                radius: 1,
+                height: 1,
+                link: Link {
+                    delay: Duration::from_millis(100),
+                    capacity: 1000,
+                    ..Link::default()
+                },
             },
-        });
+        );
         let mut client = Client::new(game.unwrap());
         let mut renderer = Headless::new([800, 600]);
         let start = Instant::now();
@@ -557,12 +586,15 @@ mod tests {
 
     #[test]
     fn only_the_last_request_of_each_kind_waits() {
-        let game = Game::start(Settings {
-            threads: 1,
-            radius: 1,
-            height: 1,
-            ..Settings::default()
-        });
+        let game = Game::start(
+            testing::sandbox(),
+            Settings {
+                threads: 1,
+                radius: 1,
+                height: 1,
+                ..Settings::default()
+            },
+        );
         let mut client = Client::new(game.unwrap());
         client.input(Input::ToggleFlight);
         for steps in 1..=100 {
@@ -599,12 +631,15 @@ mod tests {
 
     #[test]
     fn the_overlay_says_why_something_was_refused() {
-        let game = Game::start(Settings {
-            threads: 1,
-            radius: 1,
-            height: 1,
-            ..Settings::default()
-        });
+        let game = Game::start(
+            testing::sandbox(),
+            Settings {
+                threads: 1,
+                radius: 1,
+                height: 1,
+                ..Settings::default()
+            },
+        );
         let mut client = Client::new(game.unwrap());
         let mut renderer = Headless::new([800, 600]);
         let start = Instant::now();

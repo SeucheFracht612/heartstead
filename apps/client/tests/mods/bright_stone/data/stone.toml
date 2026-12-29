@@ -1,0 +1,8 @@
+[property.material.hardness]
+type = "number"
+min = 0
+default = 1
+
+[patch.material."sandbox:stone"]
+color = "#d0d0d8"
+"bright_stone:hardness" = 7.5

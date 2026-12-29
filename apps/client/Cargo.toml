@@ -14,6 +14,7 @@ egui.workspace = true
 glam.workspace = true
 hs_client.workspace = true
 hs_core.workspace = true
+hs_mod.workspace = true
 hs_net.workspace = true
 hs_render.workspace = true
 hs_render_vk.workspace = true

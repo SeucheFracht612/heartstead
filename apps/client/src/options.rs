@@ -1,10 +1,11 @@
 //! What can be set when starting the client.
 
-use std::time::Duration;
+use std::{path::PathBuf, time::Duration};
 
 pub const HELP: &str = "\
 Usage: heartstead [options]
 
+  --mods FOLDER   Load the mods in FOLDER instead of those in `mods`. Can be used several times
   --gpu NAME      Use the graphics card whose name contains NAME
   --no-vsync      Draw as many frames as possible
   --report        Print measurements once per second
@@ -15,6 +16,8 @@ Usage: heartstead [options]
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Options {
+    /// Each folder in one of these is a mod.
+    pub mods: Vec<PathBuf>,
     pub gpu: Option<String>,
     pub vsync: bool,
     pub report: bool,
@@ -30,6 +33,7 @@ impl Options {
     /// Reads the words after the name of the program. The error is meant for the player.
     pub fn read(words: impl IntoIterator<Item = String>) -> Result<Self, String> {
         let mut options = Self {
+            mods: vec![],
             gpu: None,
             vsync: true,
             report: false,
@@ -41,6 +45,10 @@ impl Options {
         let mut words = words.into_iter();
         while let Some(word) = words.next() {
             match word.as_str() {
+                "--mods" => {
+                    let folder = words.next().ok_or("--mods needs the name of a folder.")?;
+                    options.mods.push(folder.into());
+                }
                 "--gpu" => {
                     let name = words.next();
                     options.gpu = Some(name.ok_or("--gpu needs the name of a graphics card.")?);
@@ -62,6 +70,9 @@ impl Options {
                 _ => return Err(format!("There is no option \"{word}\".\n\n{HELP}")),
             }
         }
+        if options.mods.is_empty() {
+            options.mods.push("mods".into());
+        }
         Ok(options)
     }
 }
@@ -81,6 +92,7 @@ mod tests {
     #[test]
     fn everything_has_a_default() {
         let expected = Options {
+            mods: vec!["mods".into()],
             gpu: None,
             vsync: true,
             report: false,
@@ -95,6 +107,7 @@ mod tests {
     #[test]
     fn everything_can_be_set() {
         let expected = Options {
+            mods: vec!["my mods".into(), "more".into()],
             gpu: Some("Intel Arc".to_owned()),
             vsync: false,
             report: true,
@@ -104,6 +117,8 @@ mod tests {
             help: true,
         };
         let words = [
+            "--mods",
+            "my mods",
             "--report",
             "--gpu",
             "Intel Arc",
@@ -114,6 +129,8 @@ mod tests {
             "100",
             "--loss",
             "3",
+            "--mods",
+            "more",
         ];
         assert_eq!(read(&words), Ok(expected));
         for word in words.iter().filter(|word| word.starts_with("--")) {
@@ -126,6 +143,7 @@ mod tests {
         assert!(read(&["--vsync"]).unwrap_err().contains("--vsync"));
         assert!(read(&["fast"]).unwrap_err().contains("fast"));
         assert!(read(&["--report", "--gpu"]).unwrap_err().contains("--gpu"));
+        assert!(read(&["--mods"]).unwrap_err().contains("--mods"));
         for (option, most) in [("--delay", "10000"), ("--loss", "90")] {
             assert!(read(&[option, most]).is_ok());
             for wrong in ["-1", "91000", "a", "3.5"] {

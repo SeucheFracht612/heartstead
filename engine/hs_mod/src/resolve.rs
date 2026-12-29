@@ -19,8 +19,8 @@ use crate::{
 };
 
 pub(crate) const AIR: &str = "engine:air";
-const COLOR: &str = "color";
-const SOLID: &str = "solid";
+pub(crate) const COLOR: &str = "color";
+pub(crate) const SOLID: &str = "solid";
 /// Materials besides air. Their numbers have 16 bits.
 const MAX_MATERIALS: usize = u16::MAX as usize;
 

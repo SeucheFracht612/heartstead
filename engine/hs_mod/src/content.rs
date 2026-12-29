@@ -8,14 +8,14 @@ use std::{
 };
 
 use hs_core::id::Name;
-use hs_world::material::MaterialId;
+use hs_world::material::{MaterialId, Materials};
 use semver::Version;
 
 use crate::{
     manifest::Manifest,
     order::{self, Reason},
     problem::{Problems, Report},
-    resolve::{self, AIR, Property, Settings},
+    resolve::{self, AIR, COLOR, Property, SOLID, Settings},
     source::{self, Source},
     state::State,
     value::Value,
@@ -175,6 +175,21 @@ impl Content {
         let last = settings.get(field).and_then(|settings| settings.last());
         let setting = last.or_else(|| self.properties.get(field)?.default.as_ref());
         setting.map(|setting| &setting.value)
+    }
+
+    /// What the world has to know about them.
+    pub fn materials(&self) -> Materials {
+        // Air is not one of them.
+        let numbers = (1..self.materials.len()).map(|number| MaterialId(number as u16));
+        Materials::new(numbers.map(|number| self.value(number, SOLID) == Some(&Value::Bool(true))))
+    }
+
+    /// Red, green, and blue, in sRGB. `None` for air, which nobody can see.
+    pub fn color(&self, material: MaterialId) -> Option<[u8; 3]> {
+        match self.value(material, COLOR)? {
+            Value::Color(color) => Some(*color),
+            other => unreachable!("`{COLOR}` is a colour, not {other}"),
+        }
     }
 
     /// By owner and name.

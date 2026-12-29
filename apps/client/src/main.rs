@@ -11,6 +11,7 @@ use client::{
     options::{HELP, Options},
     report::Report,
 };
+use hs_mod::Content;
 use hs_net::memory::Link;
 use hs_render::Drawn;
 use hs_render_vk::{Problems, Settings, WindowRenderer};
@@ -91,10 +92,14 @@ impl App {
             loss: options.loss,
             ..Link::default()
         };
-        let mut client = Client::new(Game::start(game::Settings {
+        let content = Content::load(&options.mods).map_err(|problems| {
+            format!("{problems}\n\nUse --mods to load mods from another folder.")
+        })?;
+        let settings = game::Settings {
             link,
             ..game::Settings::default()
-        })?);
+        };
+        let mut client = Client::new(Game::start(Arc::new(content), settings)?);
         client.view.vsync = options.vsync;
         Ok(Self {
             options,

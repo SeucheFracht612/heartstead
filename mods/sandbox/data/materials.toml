@@ -1,0 +1,19 @@
+[material.grass]
+color = "#6a964a"
+
+[material.dirt]
+color = "#806244"
+
+[material.stone]
+color = "#808084"
+
+[material.ore]
+color = "#c88232"
+
+[material.gravel]
+color = "#a09687"
+
+# Players walk through it.
+[material.bush]
+color = "#3f7a34"
+solid = false

@@ -1,7 +1,7 @@
 //! A game for one player: a server in its own thread, and a client that is connected to it.
 
 use std::{
-    io,
+    error::Error,
     sync::Arc,
     thread,
     time::{Duration, Instant},
@@ -18,6 +18,7 @@ use hs_core::{
     jobs::JobPool,
     pos::{InSpace, VoxelPos},
 };
+use hs_mod::Content;
 use hs_net::{
     clock::Clock,
     memory::{Link, pair},
@@ -25,14 +26,11 @@ use hs_net::{
 use hs_render::{RenderError, Renderer};
 use hs_server::{Server, ServerThread, World};
 use hs_sim::movement::{Input, Mover, STEP};
-use hs_world::{
-    grid::{DEFAULT_MAX_REFINED, Grid, Rules},
-    material::Materials,
-};
+use hs_world::grid::{DEFAULT_MAX_REFINED, Grid, Rules};
 
 use crate::{
     sandbox::{self, Request},
-    terrain,
+    terrain::Terrain,
 };
 
 /// Jobs that can wait at once, from the server and the client together.
@@ -69,6 +67,7 @@ impl Default for Settings {
 }
 
 pub struct Game {
+    content: Arc<Content>,
     settings: Settings,
     client: Client,
     surfaces: Surfaces,
@@ -95,23 +94,25 @@ pub struct Corrections {
 }
 
 impl Game {
-    pub fn start(settings: Settings) -> io::Result<Self> {
+    pub fn start(content: Arc<Content>, settings: Settings) -> Result<Self, Box<dyn Error>> {
+        let rules = Rules {
+            max_refined: DEFAULT_MAX_REFINED,
+            materials: Arc::new(content.materials()),
+        };
+        let terrain = Terrain::new(&content, rules.clone())?;
         let pool = JobPool::new(settings.threads, MAX_WAITING)?;
-        let world = World::new(Grid::new(Rules::all_solid(DEFAULT_MAX_REFINED)));
+        let world = World::new(Grid::new(rules.clone()));
         let mut server = Server::new(world, hs_server::Settings::default(), |_| sandbox::spawn());
         sandbox::register(&mut server);
-        server.load_with(&pool, terrain::generate);
+        server.load_with(&pool, move |at| terrain.generate(at));
         let server = ServerThread::start(server);
         let (ours, theirs) = pair(&Clock::real(), settings.link);
         server.connect(Box::new(theirs));
-        let mut client = Client::connect(
-            Box::new(ours),
-            PlayerId(1),
-            Arc::new(Materials::all_solid()),
-        );
+        let mut client = Client::connect(Box::new(ours), PlayerId(1), rules.materials);
         client.unpack_with(&pool);
         client.look(settings.radius, settings.height);
         Ok(Self {
+            content,
             settings,
             client,
             surfaces: Surfaces::new(&pool, surfaces::Settings::default()),
@@ -216,6 +217,11 @@ impl Game {
         self.surfaces.update(self.client.grid(), camera, renderer)
     }
 
+    /// Everything that the mods define.
+    pub fn content(&self) -> &Arc<Content> {
+        &self.content
+    }
+
     pub fn settings(&self) -> &Settings {
         &self.settings
     }
@@ -260,7 +266,7 @@ impl Game {
     pub fn stop_server(&mut self) {
         let settings = hs_server::Settings::default();
         let other = Server::new(
-            World::new(Grid::new(Rules::all_solid(DEFAULT_MAX_REFINED))),
+            World::new(Grid::new(self.client.grid().rules().clone())),
             settings,
             |_| sandbox::spawn(),
         );

@@ -1,0 +1,6 @@
+id = "bright_stone"
+name = "Bright Stone"
+version = "1.0.0"
+
+[needs]
+sandbox = "0.1"

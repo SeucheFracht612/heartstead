@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use hs_core::rng::{Rng, Seed};
 use hs_mod::{Content, Field, Kind, Origin, Owner, Source, Value, Visible};
-use hs_world::material::MaterialId;
+use hs_world::material::{MaterialId, Materials};
 
 /// Writes the files of a mod and knows in which line it is.
 struct Writer {
@@ -294,6 +294,8 @@ fn air_is_always_there() {
         Some(&Value::Bool(false))
     );
     assert_eq!(content.value(MaterialId::AIR, "color"), None);
+    assert_eq!(content.color(MaterialId::AIR), None);
+    assert_eq!(content.materials(), Materials::new([]));
     // Like every other material that says nothing about it.
     assert_eq!(
         content.value(MaterialId::AIR, "a:weight"),
@@ -301,6 +303,19 @@ fn air_is_always_there() {
     );
     assert_eq!(content.value(MaterialId::AIR, "a:x"), None);
     assert_eq!(content.find("a:x"), None);
+}
+
+#[test]
+fn the_engine_gets_what_it_needs_by_number() {
+    let content = one_mod(
+        "[material.z]\ncolor = \"#010203\"\n\
+         [material.y]\ncolor = \"#ff0000\"\nsolid = false\n\
+         [material.x]\ncolor = \"#00ff00\"\nsolid = true",
+    );
+    assert_eq!(content.materials(), Materials::new([true, false, true]));
+    let colors = [1, 2, 3].map(|number| content.color(MaterialId(number)));
+    let expected = [[0, 255, 0], [255, 0, 0], [1, 2, 3]];
+    assert_eq!(colors, expected.map(Some));
 }
 
 /// What stands in a message can be copied into a file.

@@ -1,0 +1,6 @@
+id = "dark_stone"
+name = "Dark Stone"
+version = "2.1.0"
+
+[needs]
+sandbox = "0.1"

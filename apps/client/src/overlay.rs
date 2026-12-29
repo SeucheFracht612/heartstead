@@ -1,11 +1,12 @@
 //! The contents of the debug overlay, and the cross in the middle of the picture.
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use egui::{Color32, Grid, RichText, Sense, Stroke, Window, vec2};
 use glam::DVec3;
 use hs_client::surfaces;
 use hs_core::pos::InSpace;
+use hs_mod::Content;
 use hs_render_vk::Stats;
 use hs_sim::movement::STEP;
 use hs_world::material::MaterialId;
@@ -14,7 +15,6 @@ use crate::{
     camera::{self, Look},
     game::Corrections,
     scene::{Borders, SITES},
-    terrain::MATERIALS,
     times::{KEPT, Times},
     tools::Size,
 };
@@ -35,6 +35,8 @@ pub struct View {
     /// What the tools change at once, and what the right one places.
     pub size: Size,
     pub material: MaterialId,
+    /// What the player looks at from close enough to touch it.
+    pub aimed: Option<MaterialId>,
     /// Steps that the server has not confirmed yet.
     pub behind: usize,
     pub corrections: Corrections,
@@ -51,6 +53,9 @@ pub struct View {
     pub stats: Option<Stats>,
     /// Whether to draw lines around chunks that have just changed.
     pub outlines: bool,
+    /// Whether to show where the fields of a material come from.
+    pub inspector: bool,
+    pub content: Arc<Content>,
     pub surfaces: surfaces::Stats,
     /// Chunks that have something to see.
     pub shown: usize,
@@ -153,7 +158,7 @@ impl View {
     }
 
     fn tools(&self) -> String {
-        let (material, _) = MATERIALS[usize::from(self.material.0)];
+        let material = self.content.name(self.material);
         match self.size {
             Size::Cube(1) => format!("single microvoxels, {material}"),
             Size::Cube(edge) => format!("cubes of {edge} microvoxels, {material}"),
@@ -244,6 +249,7 @@ pub fn show(ui: &mut egui::Ui, view: &mut View) {
                  F starts and stops flying: Space goes up, Shift goes down.\n\
                  F3 hides this window, F4 changes the borders, F5 switches vsync.\n\
                  F6 outlines chunks that have just changed.\n\
+                 I shows where the properties of a material come from.\n\
                  1 to 8 go to another place.",
             );
         });

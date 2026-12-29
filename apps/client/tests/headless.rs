@@ -2,32 +2,58 @@
 
 use std::{
     collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
 use client::{
     Button, Client, Hold, Input,
     game::{Game, Settings},
+    inspector::{self, Line},
     sandbox::{ABILITIES, FLYING},
     scene::SITES,
-    terrain::{self, MATERIALS},
+    terrain::{STONE, Terrain},
     tools::Size,
 };
 use glam::{DVec3, dvec3};
 use hs_core::{
-    pos::{ChunkPos, InSpace, SpaceId, VoxelPos},
+    pos::{ChunkPos, InSpace, MicroPos, SpaceId, VoxelPos},
     rng::{Rng, Seed},
 };
+use hs_mod::Content;
 use hs_net::memory::Link;
-use hs_render::{Drawn, Frame, Mesh, Overlay};
+use hs_render::{Color, Drawn, Frame, Mesh, Overlay};
 use hs_render_headless::Headless;
 use hs_render_vk::Stats;
 use hs_sim::movement::STEP;
-use hs_world::material::MaterialId;
+use hs_world::{
+    chunk::Solid,
+    grid::{DEFAULT_MAX_REFINED, Rules},
+    material::MaterialId,
+};
 
 const SIZE: [u32; 2] = [1280, 720];
 /// Straight down.
 const DOWN: f32 = -std::f32::consts::FRAC_PI_2;
+
+fn folder(path: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join(path)
+}
+
+/// What the client loads when it is started normally.
+fn sandbox() -> Content {
+    Content::load(&[folder("../../mods")]).unwrap()
+}
+
+/// The same, and two mods that want stone to have other colours.
+fn with_other_stones() -> Content {
+    Content::load(&[folder("tests/mods"), folder("../../mods")]).unwrap()
+}
+
+fn stone() -> MaterialId {
+    sandbox().find(STONE).unwrap()
+}
 
 struct Tester {
     client: Client,
@@ -52,8 +78,12 @@ impl Tester {
     }
 
     fn with(settings: Settings) -> Self {
+        Self::playing(sandbox(), settings)
+    }
+
+    fn playing(content: Content, settings: Settings) -> Self {
         Self {
-            client: Client::new(Game::start(settings).unwrap()),
+            client: Client::new(Game::start(Arc::new(content), settings).unwrap()),
             renderer: Headless::new(SIZE),
             last: Instant::now(),
         }
@@ -211,7 +241,13 @@ fn untouched(at: DVec3) -> MaterialId {
         space,
         pos: pos.chunk(),
     };
-    let chunk = terrain::generate(chunk).unwrap();
+    let content = sandbox();
+    let rules = Rules {
+        max_refined: DEFAULT_MAX_REFINED,
+        materials: content.materials().into(),
+    };
+    let chunk = Terrain::new(&content, rules).unwrap().generate(chunk);
+    let chunk = chunk.unwrap();
     chunk.cell(pos.local()).solid.material()
 }
 
@@ -224,7 +260,10 @@ fn the_overlay_is_there_from_the_start() {
     assert_eq!([at.x(), at.z()], [x, z]);
     // Depends on whether the server has already said where the eyes are.
     assert!((y..=y + 1).contains(&at.y()), "{}", at.y());
-    assert_eq!(game.renderer.materials(), MATERIALS.map(|(_, color)| color));
+    let green = Color([106, 150, 74]);
+    let grass = sandbox().find("sandbox:grass").unwrap();
+    assert_eq!(game.renderer.materials()[usize::from(grass.0)], green);
+    assert_eq!(game.renderer.materials().len(), 7);
     // `egui` measures new windows for one frame before it shows them.
     let frame = game.frame();
     assert!(!frame.overlay.parts.is_empty());
@@ -353,12 +392,133 @@ fn a_player_digs_a_tunnel_and_builds_a_pillar_in_it() {
     assert!(top.y > start.y + 0.5, "{top} is not above the ground");
     for up in 0..5 {
         let at = bottom + DVec3::Y * (f64::from(up) + 0.5);
-        assert_eq!(game.material(at), terrain::STONE);
+        assert_eq!(game.material(at), stone());
     }
     // Nothing of it was only a guess.
     game.live_for(0.5);
     assert_eq!(game.feet(), top);
     assert_eq!(game.fact("Refused"), None);
+}
+
+/// Nothing stops them, neither on their own screen nor on the server.
+#[test]
+fn a_player_can_plant_a_bush_around_themselves_and_walk_through_it() {
+    let bush = sandbox().find("sandbox:bush").unwrap();
+    let mut game = Tester::with(Settings {
+        link: Link {
+            delay: Duration::from_millis(60),
+            ..Link::default()
+        },
+        threads: 2,
+        radius: 1,
+        height: 1,
+    });
+    game.land();
+    game.capture();
+    let start = game.feet();
+    // They fell as soon as the server knew the ground, and their screen only heard of it later.
+    let corrections = game.client.view.corrections;
+    // The ground may consist of microvoxels here, so exactly at the feet.
+    let around = |client: &Client| {
+        let at = start + DVec3::Y * 0.01;
+        let [x, y, z] = ((at - at.floor()) * 16.0).to_array().map(|n| n as u8);
+        match client.game().grid().cell(voxel(at)).unwrap().solid {
+            Solid::Whole(material) => material,
+            Solid::Refined { brick, .. } => brick.get(MicroPos::new(x, y, z).unwrap()),
+        }
+    };
+    game.client.view.look.pitch = DOWN;
+    // They would be stuck in stone.
+    game.click(Button::Right);
+    game.live();
+    assert_eq!(around(&game.client), MaterialId::AIR);
+    game.client.view.material = bush;
+    game.click(Button::Right);
+    game.live();
+    assert_eq!(around(&game.client), bush, "nothing was placed");
+
+    // Out of it, and through it from one side to the other.
+    game.client.view.look.pitch = 0.0;
+    for (key, way) in [(Hold::Forward, -1.0), (Hold::Back, 1.0)] {
+        game.hold(key, true);
+        game.play_until("they walk", |client| (feet(client).z - start.z) * way > 1.5);
+        game.hold(key, false);
+    }
+    assert!((game.feet().x - start.x).abs() < 0.1);
+    game.live_for(0.5);
+    assert_eq!(around(&game.client), bush);
+    assert_eq!(game.client.view.corrections, corrections);
+    assert_eq!(game.fact("Refused"), None);
+}
+
+#[test]
+fn the_inspector_says_who_won_and_why() {
+    let content = with_other_stones();
+    let stone = content.find(STONE).unwrap();
+    let shown = |path: &str| folder(path).to_string_lossy().replace('\\', "/");
+    let value = |field: &str, value: &str| Line::Value(field.into(), value.into());
+    let bright = shown("tests/mods/bright_stone/data/stone.toml");
+    let dark = shown("tests/mods/dark_stone/data/stone.toml");
+    let first = shown("../../mods/sandbox/data/materials.toml");
+    let expected = [
+        value("bright_stone:hardness", "7.5"),
+        Line::About(format!("from `bright_stone`, {bright}:8")),
+        value("color", "\"#303034\""),
+        Line::About(format!("from `dark_stone`, {dark}:2")),
+        Line::About(format!(
+            "instead of \"#d0d0d8\" from `bright_stone`, {bright}:7. `dark_stone` loads after \
+             `bright_stone`, because of the order of their IDs"
+        )),
+        Line::About(format!(
+            "instead of \"#808084\" from `sandbox`, {first}:8. `dark_stone` loads after \
+             `sandbox`, because it uses `sandbox`"
+        )),
+        value("solid", "true"),
+        Line::About("a default of the engine".into()),
+    ];
+    assert_eq!(inspector::lines(&content, stone), expected);
+    let dirt = inspector::lines(&content, content.find("sandbox:dirt").unwrap());
+    let default = Line::About(format!("a default from `bright_stone`, {bright}:4"));
+    assert_eq!(dirt[..2], [value("bright_stone:hardness", "1.0"), default]);
+}
+
+#[test]
+fn the_winner_is_what_everyone_sees() {
+    let content = with_other_stones();
+    let stone = content.find(STONE).unwrap();
+    let mut game = Tester::playing(
+        content,
+        Settings {
+            threads: 2,
+            radius: 1,
+            height: 1,
+            ..Settings::default()
+        },
+    );
+    game.frame();
+    let dark = Color([0x30, 0x30, 0x34]);
+    assert_eq!(game.renderer.materials()[usize::from(stone.0)], dark);
+
+    // `egui` measures new windows for one frame before it shows them.
+    let shown = |game: &mut Tester| {
+        (0..3).for_each(|_| _ = game.frame());
+        game.frame().overlay.vertices.len()
+    };
+    game.client.input(Input::ToggleOverlay);
+    let without = shown(&mut game);
+    game.client.input(Input::ToggleInspector);
+    assert!(shown(&mut game) > without + 100);
+    // It follows what the player looks at. In the sky, it is about what they would place.
+    game.land();
+    game.client.view.look.pitch = DOWN;
+    game.frame();
+    let ground = game.material(game.feet() - DVec3::Y * 0.01);
+    assert_eq!(game.client.view.aimed, Some(ground));
+    game.client.view.look.pitch = -DOWN;
+    game.frame();
+    assert_eq!(game.client.view.aimed, None);
+    game.client.input(Input::ToggleInspector);
+    assert_eq!(shown(&mut game), without);
 }
 
 #[test]
@@ -505,9 +665,9 @@ fn the_wheel_changes_the_size_and_the_middle_button_the_material() {
     assert_eq!(game.client.view.size, Size::Cube(8));
     for (steps, size, text) in [
         (100.0, Size::Hole, "rough holes"),
-        (-1.0, Size::Voxel, "whole voxels, stone"),
-        (-100.0, Size::Cube(1), "single microvoxels, stone"),
-        (2.0, Size::Cube(4), "cubes of 4 microvoxels, stone"),
+        (-1.0, Size::Voxel, "whole voxels, sandbox:stone"),
+        (-100.0, Size::Cube(1), "single microvoxels, sandbox:stone"),
+        (2.0, Size::Cube(4), "cubes of 4 microvoxels, sandbox:stone"),
     ] {
         game.client.input(Input::Wheel(steps));
         assert_eq!(game.client.view.size, size);
@@ -516,12 +676,12 @@ fn the_wheel_changes_the_size_and_the_middle_button_the_material() {
 
     game.client.view.look.pitch = DOWN;
     let ground = game.material(game.feet() - DVec3::Y * 0.01);
-    assert_ne!(ground, terrain::STONE);
+    assert_ne!(ground, stone());
     // Nothing happens any more once the mouse is free.
     game.click(Button::Middle);
     game.client.input(Input::Release);
     game.frame();
-    assert_eq!(game.client.view.material, terrain::STONE);
+    assert_eq!(game.client.view.material, stone());
     game.capture();
     game.click(Button::Middle);
     game.frame();
@@ -773,7 +933,7 @@ fn the_facts_are_exact_at_negative_positions() {
         ("Region", "-1, 0, -2097152"),
         ("Direction", "57° right of -z, 29° down"),
         ("Speed", "5.00 m/s"),
-        ("Tools", "whole voxels, stone"),
+        ("Tools", "whole voxels, sandbox:stone"),
         ("Server", "200 ms behind (12 steps)"),
         ("Corrected", "3 times, the last by 0.13 m"),
         ("Refused", "no"),
@@ -937,7 +1097,7 @@ fn no_input_ever_leads_to_a_refused_frame() {
                 let far = f64::from(rng.unit_f32()) * 3_000.0 - 500.0;
                 let other = f64::from(rng.unit_f32()) * 2_000.0 - 500.0;
                 let button = [Button::Left, Button::Middle, Button::Right];
-                let input = match rng.below(17) {
+                let input = match rng.below(18) {
                     0..4 => Input::Hold(holds[rng.below(7) as usize], on),
                     4 => Input::ToggleOverlay,
                     5 => Input::NextBorders,
@@ -953,6 +1113,7 @@ fn no_input_ever_leads_to_a_refused_frame() {
                     13 => Input::ToggleFlight,
                     14 => Input::ToggleOutlines,
                     15 => Input::Release,
+                    16 => Input::ToggleInspector,
                     _ => Input::FocusLost,
                 };
                 game.client.input(input);
