@@ -3,7 +3,7 @@
 use std::{
     ffi::{CStr, c_char, c_void},
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicU64, Ordering},
     },
 };
@@ -23,6 +23,18 @@ use crate::{
 };
 
 const VALIDATION: &CStr = c"VK_LAYER_KHRONOS_validation";
+
+static LOADER: Mutex<()> = Mutex::new(());
+
+/// Has to be held while creating or freeing an instance or a device, listing the graphics cards,
+/// or looking up functions of a device.
+///
+/// All of these are allowed at the same time, but before version 1.4.345, the system's Vulkan
+/// loader reads its lists for a lookup while another thread changes them, and crashes. Many
+/// systems have such a loader.
+pub(crate) fn lock_loader() -> MutexGuard<'static, ()> {
+    LOADER.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// What the validation layers complained about, up to 100 messages. Any message is a mistake in
 /// this crate. Can still be read after the renderer is gone, because it may only complain then.
@@ -109,9 +121,13 @@ impl Instance {
         if validation {
             info = info.push_next(&mut messenger).push_next(&mut settings);
         }
-        // SAFETY: everything that `info` points to outlives the call, and `problems` lives as long
-        // as the instance.
-        let raw = unsafe { entry.create_instance(&info, None) }.map_err(|code| match code {
+        let created = {
+            let _guard = lock_loader();
+            // SAFETY: everything that `info` points to outlives the call, and `problems` lives as
+            // long as the instance.
+            unsafe { entry.create_instance(&info, None) }
+        };
+        let raw = created.map_err(|code| match code {
             // This is also the answer if no driver is installed.
             vk::Result::ERROR_INCOMPATIBLE_DRIVER => VulkanError::NoUsableGpu { found: vec![] },
             _ => VulkanError::call("start", code),
@@ -141,6 +157,7 @@ impl Drop for Instance {
             if let Some((reports, messenger)) = self.reports.take() {
                 reports.destroy_debug_utils_messenger(messenger, None);
             }
+            let _guard = lock_loader();
             self.raw.destroy_instance(None);
         }
     }
@@ -203,9 +220,12 @@ impl Gpu {
         wanted: Option<&str>,
     ) -> Result<Arc<Self>, VulkanError> {
         let vk = &instance.raw;
-        // SAFETY: `vk` is a valid instance, here and for the calls below that only read from it.
-        let physical =
-            unsafe { vk.enumerate_physical_devices() }.attempt("list the graphics cards")?;
+        let physical = {
+            let _guard = lock_loader();
+            // SAFETY: `vk` is a valid instance, here and for the calls below that only read from
+            // it.
+            unsafe { vk.enumerate_physical_devices() }.attempt("list the graphics cards")?
+        };
         let mut candidates = vec![];
         let mut families = vec![];
         for &card in &physical {
@@ -271,9 +291,12 @@ impl Gpu {
             .enabled_features(&features)
             .push_next(&mut features_1_2)
             .push_next(&mut features_1_3);
-        // SAFETY: everything that `info` points to outlives the call.
-        let device = unsafe { vk.create_device(physical, &info, None) }
-            .attempt("start using the graphics card")?;
+        let device = {
+            let _guard = lock_loader();
+            // SAFETY: everything that `info` points to outlives the call.
+            unsafe { vk.create_device(physical, &info, None) }
+                .attempt("start using the graphics card")?
+        };
         // SAFETY: the device was created with one queue of this family.
         let queue = unsafe { device.get_device_queue(family, 0) };
 
@@ -363,6 +386,7 @@ impl Drop for Gpu {
         // The allocator frees its memory with the device, so it has to go first.
         let memory = self.memory.get_mut();
         drop(memory.unwrap_or_else(PoisonError::into_inner).take());
+        let _guard = lock_loader();
         // SAFETY: everything made from the device holds an `Arc` of it, so nothing is left.
         unsafe { self.device.destroy_device(None) };
     }

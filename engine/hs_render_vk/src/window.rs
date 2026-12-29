@@ -8,7 +8,7 @@ use crate::{
     Problems, Settings, Stats, VulkanError,
     error::Attempt,
     frames::IN_PROGRESS,
-    gpu::{Gpu, Instance, Owned},
+    gpu::{Gpu, Instance, Owned, lock_loader},
     memory,
     painter::{HANDED_OVER, Painter, SHOWN, Target},
 };
@@ -153,7 +153,10 @@ impl WindowRenderer {
                 .map(|_| semaphore(&gpu))
                 .collect::<Result<_, _>>()?,
             painter: Painter::new(&gpu, format)?,
-            functions: khr::swapchain::Device::new(&gpu.instance.raw, &gpu.device),
+            functions: {
+                let _guard = lock_loader();
+                khr::swapchain::Device::new(&gpu.instance.raw, &gpu.device)
+            },
             format,
             surface,
             size,
