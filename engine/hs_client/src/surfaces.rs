@@ -513,6 +513,11 @@ impl Surfaces {
             return;
         };
         let mut members = mem::take(&mut self.marked);
+        // Some may have lost their surface in the meantime, so they will be made from scratch.
+        members.retain(|at| self.chunks[at].around().is_some());
+        if members.is_empty() {
+            return;
+        }
         // New chunks next to them would not fit to what is on the screen, so they come along.
         let new: Vec<_> = (members.iter())
             .flat_map(|at| Face::ALL.map(|face| next_to(*at, face)))
@@ -652,6 +657,8 @@ impl Surfaces {
         else {
             return;
         };
+        // Even if there is no room for the new one, because the old one would not fit to the others
+        // in the round.
         self.hide(at);
         if let Progress::Ready(mesh) = progress {
             let state = self.chunks.get_mut(&at).expect("it is loaded");
@@ -662,9 +669,6 @@ impl Surfaces {
             });
             self.stale |= mesh.is_some();
             self.redone.push(at);
-        } else {
-            // The old surface cannot stay, because it would not fit to the others in the round.
-            self.marked.remove(&at);
         }
         self.reconsider(at);
     }
@@ -801,9 +805,9 @@ impl Surfaces {
         let Some((_, at)) = farthest else {
             return false;
         };
-        self.stop(at);
+        // Its next surface may already be among those that are about to be sent. It goes on, and is
+        // left out later if there is no room for it, either.
         self.hide(at);
-        self.marked.remove(&at);
         self.reconsider(at);
         true
     }

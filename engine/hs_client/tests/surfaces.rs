@@ -1026,3 +1026,150 @@ fn only_the_space_of_the_camera_is_shown() {
     }
     assert_eq!(stage.renderer.inner.meshes(), 6);
 }
+
+#[test]
+fn a_large_round_goes_on_without_chunks_that_leave() {
+    let pool = JobPool::new(2, 1000).unwrap();
+    let mut stage = Stage::new(&pool);
+    // Many more than can be in the making at once.
+    row(&mut stage, 200);
+    stage.settle();
+    stage.edit(|edit| {
+        for x in 0..200 {
+            edit.set(voxel([x * 32 + 5, 5, 5]), MaterialId(7)).unwrap();
+        }
+    });
+    for x in 0..60 {
+        stage.frame();
+        stage.remove(chunk(x * 3, 0, 0));
+    }
+    stage.settle();
+    stage.check_complete();
+}
+
+#[test]
+fn a_full_memory_makes_room_for_what_is_closer_after_a_jump() {
+    let pool = JobPool::new(2, 1000).unwrap();
+    let settings = Settings {
+        memory: 10 * ROUGH,
+        ..Settings::default()
+    };
+    let mut stage = Stage::with(&pool, settings);
+    row(&mut stage, 40);
+    // Lonely, and not very close to where the camera goes.
+    let lonely = chunk(120, 0, 0);
+    for at in neighbours(lonely) {
+        stage.insert(at, Chunk::uniform(AIR));
+    }
+    stage.insert(lonely, rough());
+    stage.settle();
+    assert!(!stage.surfaces.is_shown(lonely));
+    stage.camera = voxel([100 * 32, 0, 0]);
+    stage.settle();
+    assert!(stage.surfaces.is_shown(lonely));
+}
+
+#[test]
+fn a_chunk_that_has_no_room_and_no_neighbour_any_more_is_gone() {
+    let pool = JobPool::new(2, 1000).unwrap();
+    let settings = Settings {
+        memory: ROUGH / 2,
+        ..Settings::default()
+    };
+    let mut stage = Stage::with(&pool, settings);
+    bumpy_row(&mut stage, 1, 0);
+    let own = chunk(0, 0, 0);
+    stage.settle();
+    assert!(stage.surfaces.is_shown(own));
+    stage.remove(chunk(0, 1, 0));
+    stage.insert(own, rough());
+    // While that is being made, it goes on changing.
+    let mut material = 0;
+    while stage.surfaces.is_shown(own) {
+        material = material % 7 + 1;
+        stage.edit(|edit| {
+            edit.set(voxel([5, 5, 5]), MaterialId(material)).unwrap();
+        });
+        stage.frame();
+        std::thread::yield_now();
+    }
+    stage.settle();
+    assert!(!stage.surfaces.is_shown(own));
+    assert_eq!(stage.renderer.inner.meshes(), 0);
+    // Less of it fits again, as soon as everything around it is known.
+    stage.insert(own, Chunk::uniform(STONE));
+    stage.insert(chunk(0, 1, 0), Chunk::uniform(AIR));
+    stage.settle();
+    assert!(stage.surfaces.is_shown(own));
+    stage.check_complete();
+}
+
+#[test]
+fn chunks_that_get_more_detail_at_once_can_push_each_other_out() {
+    let pool = JobPool::new(4, 1000).unwrap();
+    for limit_of_the_renderer in [false, true] {
+        let mut stage = Stage::new(&pool);
+        bumpy_row(&mut stage, 12, 2);
+        stage.camera = voxel([-30 * 32, 0, 0]);
+        stage.settle();
+        assert_eq!(stage.surfaces.shown().len(), 12);
+        // Enough for all of them as they are, but not for more detail everywhere.
+        let limit = stage.renderer.used + 300_000;
+        if limit_of_the_renderer {
+            stage.renderer.capacity = limit;
+        } else {
+            let settings = Settings {
+                memory: limit,
+                ..Settings::default()
+            };
+            let grid = std::mem::take(&mut stage.grid);
+            stage = Stage::with(&pool, settings);
+            stage.camera = voxel([-30 * 32, 0, 0]);
+            stage.note(Applied {
+                entered: grid.positions().collect(),
+                ..nothing()
+            });
+            stage.grid = grid;
+            stage.settle();
+        }
+        stage.camera = voxel([0; 3]);
+        for _ in 0..10 {
+            stage.frame();
+            // All of them are finished before the next frame.
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        stage.settle();
+        assert!(stage.surfaces.stats().left_out > 0);
+        assert!(stage.renderer.used <= limit);
+        // The closest one has all of its detail.
+        let around = Around::of(&stage.grid, chunk(0, 0, 0)).unwrap();
+        let expected = stage.mesher.mesh(&around, Detail::FULL);
+        let shown = stage.surfaces.shown().iter();
+        let closest = shown.min_by_key(|at| at.chunk.x()).unwrap();
+        assert_eq!(closest.chunk, chunk(0, 0, 0).pos);
+        assert!(**stage.mesh(closest.mesh) == expected);
+    }
+}
+
+#[test]
+fn a_round_that_does_not_fit_beside_the_old_surfaces_ends_well() {
+    let pool = JobPool::new(3, 1000).unwrap();
+    let settings = Settings {
+        memory: 100 * ROUGH,
+        ..Settings::default()
+    };
+    let mut stage = Stage::with(&pool, settings);
+    // Many more than can be in the making at once.
+    row(&mut stage, 90);
+    stage.settle();
+    assert_eq!(stage.surfaces.shown().len(), 90);
+    stage.edit(|edit| {
+        for x in 0..90 {
+            edit.set(voxel([x * 32 + 5, 5, 5]), MaterialId(7)).unwrap();
+        }
+    });
+    stage.settle();
+    assert_eq!(stage.surfaces.stats().rounds, 1);
+    assert_eq!(stage.surfaces.shown().len(), 90);
+    stage.check_complete();
+}
