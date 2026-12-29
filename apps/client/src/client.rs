@@ -278,3 +278,47 @@ impl Client {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::{thread, time::Instant};
+
+    use hs_render_headless::Headless;
+
+    use super::*;
+    use crate::game::Settings;
+
+    #[test]
+    fn the_overlay_says_why_the_game_has_ended() {
+        let game = Game::start(Settings {
+            threads: 1,
+            radius: 1,
+            height: 1,
+        });
+        let mut client = Client::new(game.unwrap());
+        let mut renderer = Headless::new([800, 600]);
+        let mut frame = |client: &mut Client| {
+            let drawn = client.frame(0.01, [800, 600], 1.0, &mut renderer);
+            assert_eq!(drawn.unwrap(), Drawn::Shown);
+            thread::sleep(Duration::from_millis(1));
+            let mut facts = client.view.facts().into_iter();
+            facts.find(|(name, _)| *name == "Game over")
+        };
+        while client.view.surfaces.chunks < 27 {
+            assert_eq!(frame(&mut client), None);
+        }
+        client.game.stop_server();
+        let start = Instant::now();
+        let reason = loop {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            if let Some((_, reason)) = frame(&mut client) {
+                break reason;
+            }
+        };
+        assert!(!reason.is_empty());
+        // What was there can still be looked at.
+        client.input(Input::Blast);
+        frame(&mut client);
+        assert_eq!(client.view.surfaces.chunks, 27);
+    }
+}

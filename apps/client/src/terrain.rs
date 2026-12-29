@@ -243,4 +243,41 @@ mod tests {
         }
         assert!(generate(here(VoxelPos::MAX.chunk())).is_some());
     }
+
+    #[test]
+    fn rough_ground_is_as_high_as_the_hills() {
+        let mut found = 0;
+        for x in 0..12 {
+            let ground = Ground::new(x * 32, 0);
+            for (i, k) in (0..1024).map(|i| (i % 32, i / 32)) {
+                if !ground.is_rough(i, k) {
+                    continue;
+                }
+                found += 1;
+                let expected = ground.heights[k][i];
+                let refined = |y: i64| {
+                    let pos = VoxelPos::new(x * 32 + i as i64, y, k as i64).unwrap();
+                    let chunk = generate(here(pos.chunk())).unwrap();
+                    match chunk.cell(pos.local()).solid {
+                        Solid::Whole(_) => None,
+                        Solid::Refined { brick, .. } => {
+                            let mut cells = (0..16).filter(|&y| {
+                                brick.get(MicroPos::new(0, y, 0).unwrap()) != MaterialId::AIR
+                            });
+                            let top = cells.next_back()?;
+                            Some(y as f64 + f64::from(top + 1) / 16.0)
+                        }
+                    }
+                };
+                // Generating a chunk takes a while, so only a few of them.
+                if found % 500 == 0 {
+                    let middle = expected.floor() as i64;
+                    let top = (middle - 1..=middle + 1).filter_map(refined).last();
+                    let above = top.expect("there is rough ground") - expected;
+                    assert!((-0.1..0.3).contains(&above), "{above}");
+                }
+            }
+        }
+        assert!(found > 1000, "{found}");
+    }
 }

@@ -308,8 +308,19 @@ fn the_facts_are_exact_at_negative_positions() {
             memory_reserved: 64 << 20,
         },
     );
+    let surfaces = &mut game.client.view.surfaces;
+    surfaces.chunks = 27;
+    surfaces.waiting = 3;
+    surfaces.bytes = 5 << 20;
+    surfaces.left_out = 2;
+    surfaces.rounds = 1;
+    surfaces.last_round = Duration::from_micros(12_340);
+    game.client.view.shown = 9;
     let facts = game.client.view.facts();
     for (name, expected) in [
+        ("Chunks", "27 loaded, 3 waiting, 9 to see"),
+        ("Surfaces", "5 MiB, no room for 2 chunks"),
+        ("Last change", "visible after 12.34 ms"),
         // Cut off instead of rounded, so that it never shows the wrong voxel.
         ("Position", "-1, 64, -536870912 + 0.999, 0.250, 0.000"),
         ("Space", "0"),

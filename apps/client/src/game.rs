@@ -146,6 +146,13 @@ impl Game {
         &self.surfaces
     }
 
+    /// Lets the server end, as if something had gone wrong.
+    #[cfg(test)]
+    pub fn stop_server(&mut self) {
+        let other = Server::new(World::default(), hs_server::Settings::default());
+        self._server = ServerThread::start(other);
+    }
+
     /// Why the game has ended, if it has.
     pub fn end(&self) -> Option<&Disconnected> {
         self.end.as_ref()

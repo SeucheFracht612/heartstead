@@ -85,7 +85,7 @@ pub fn handle(change: &mut Transaction, _: &Caller, content: &[u8]) -> Result<()
     let (center, micro) = read(content).ok_or("this is not a place in the world")?;
     // From the lowest corner of the voxel, in metres.
     let middle = (Vec3::from([micro.x(), micro.y(), micro.z()].map(f32::from)) + 0.5) / 16.0;
-    let reach = (RADIUS + ROUGHNESS).ceil() as i64 + 1;
+    let reach = (RADIUS + ROUGHNESS).ceil() as i64;
     for (dx, dy, dz) in cube(reach) {
         let Some(pos) = center.pos.offset(dx, dy, dz) else {
             continue;
@@ -209,29 +209,45 @@ mod tests {
             0
         );
 
-        let result: Result<_, Failure> =
-            server.transact(|change| handle(change, &caller, &content));
-        assert!(result.is_ok());
-        let grid = &server.world().grid;
-        let mut open = 0.0;
-        let mut rough = 0;
-        for (dx, dy, dz) in cube(6) {
-            let solid = grid.cell(voxel(dx, 31 + dy, dz)).unwrap().solid;
-            let distance = ((dx * dx + dy * dy + dz * dz) as f64).sqrt();
-            match solid {
-                Solid::Whole(MaterialId::AIR) => open += 1.0,
-                Solid::Whole(_) => assert!(distance > 2.0),
-                Solid::Refined { parent, brick } => {
-                    assert_eq!(parent, STONE);
-                    let cells = (0..MicroPos::COUNT).filter_map(MicroPos::from_index);
-                    let empty = cells.filter(|at| brick.get(*at) == MaterialId::AIR).count();
-                    open += empty as f64 / 4096.0;
-                    rough += 1;
+        // One in each corner of a voxel, so that the later ones cut into the others.
+        let mut holes: Vec<Vec3> = vec![];
+        for (at, corner) in [(center, 0), (voxel(4, 31, 0), 15), (voxel(0, 31, 4), 8)] {
+            let content = request(at, MicroPos::new(corner, corner, corner).unwrap());
+            let result: Result<_, Failure> =
+                server.transact(|change| handle(change, &caller, &content));
+            assert!(result.is_ok());
+            let low = Vec3::from([at.pos.x(), at.pos.y(), at.pos.z()].map(|n| n as f32));
+            holes.push(low + (f32::from(corner) + 0.5) / 16.0);
+
+            let mut rough = 0;
+            for (dx, dy, dz) in cube(9) {
+                let solid = (server.world().grid)
+                    .cell(voxel(dx, 31 + dy, dz))
+                    .unwrap()
+                    .solid;
+                let low = Vec3::from([dx, 31 + dy, dz].map(|n| n as f32));
+                for cell in (0..MicroPos::COUNT).filter_map(MicroPos::from_index) {
+                    let place = Vec3::from([cell.x(), cell.y(), cell.z()].map(f32::from)) + 0.5;
+                    let place = low + place / 16.0;
+                    let distances = holes.iter().map(|hole| hole.distance(place));
+                    let distance = distances.fold(f32::INFINITY, f32::min);
+                    let material = match solid {
+                        Solid::Whole(material) => material,
+                        Solid::Refined { parent, brick } => {
+                            assert_eq!(parent, STONE);
+                            brick.get(cell)
+                        }
+                    };
+                    match distance {
+                        ..2.99 => assert_eq!(material, MaterialId::AIR, "{place}"),
+                        3.26.. => assert_eq!(material, STONE, "{place}"),
+                        3.1..3.2 => rough += i32::from(material == STONE) * 2 - 1,
+                        _ => {}
+                    }
                 }
             }
+            // About as much of the wall is there as is missing.
+            assert!(rough.abs() < 20_000 * holes.len() as i32, "{rough}");
         }
-        let ball = |radius: f64| radius.powi(3) * std::f64::consts::PI * 4.0 / 3.0;
-        assert!(open > ball(3.0) && open < ball(3.25), "{open}");
-        assert!(rough > 50, "{rough}");
     }
 }
