@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use egui::{Color32, Grid, RichText, Sense, Stroke, Window, vec2};
+use hs_client::surfaces;
 use hs_render_vk::Stats;
 
 use crate::{
@@ -23,6 +24,13 @@ pub struct View {
     pub frame_times: Times,
     pub work_times: Times,
     pub stats: Option<Stats>,
+    /// Whether to draw lines around chunks that have just changed.
+    pub outlines: bool,
+    pub surfaces: surfaces::Stats,
+    /// Chunks that have something to see.
+    pub shown: usize,
+    /// Why the game has ended, if it has.
+    pub end: Option<String>,
 }
 
 impl View {
@@ -69,9 +77,27 @@ impl View {
             ),
             ("Processor", times(&self.work_times)),
         ];
+        let mib = |bytes: u64| bytes >> 20;
+        let surfaces = &self.surfaces;
+        let (loaded, waiting) = (surfaces.chunks, surfaces.waiting);
+        facts.push((
+            "Chunks",
+            format!("{loaded} loaded, {waiting} waiting, {} to see", self.shown),
+        ));
+        let mut memory = format!("{} MiB", mib(surfaces.bytes as u64));
+        if surfaces.left_out > 0 {
+            memory += &format!(", no room for {} chunks", surfaces.left_out);
+        }
+        facts.push(("Surfaces", memory));
+        if surfaces.rounds > 0 {
+            let time = ms(surfaces.last_round);
+            facts.push(("Last change", format!("visible after {time}")));
+        }
+        if let Some(end) = &self.end {
+            facts.push(("Game over", end.clone()));
+        }
         if let Some(stats) = &self.stats {
             let time = stats.gpu_time.map_or("unknown time".to_owned(), ms);
-            let mib = |bytes: u64| bytes >> 20;
             facts.push(("Graphics", format!("{time} on {}", stats.gpu_name)));
             facts.push((
                 "Memory",
@@ -116,6 +142,7 @@ pub fn show(ui: &mut egui::Ui, view: &mut View) {
                 }
             });
             ui.checkbox(&mut view.vsync, "Wait for the screen (vsync)");
+            ui.checkbox(&mut view.outlines, "Outline chunks that have just changed");
             ui.horizontal_wrapped(|ui| {
                 for (site, (name, _)) in SITES.iter().enumerate() {
                     if ui.button(*name).clicked() {
@@ -128,7 +155,9 @@ pub fn show(ui: &mut egui::Ui, view: &mut View) {
                 "Hold the right mouse button to look around.\n\
                  W A S D, Space, and Shift to fly, Ctrl to fly faster.\n\
                  The mouse wheel changes the speed.\n\
+                 E blasts a hole where you look.\n\
                  F3 hides this window, F4 changes the borders, F5 switches vsync.\n\
+                 F6 outlines chunks that have just changed.\n\
                  1 to 8 jump to another place.",
             );
         });

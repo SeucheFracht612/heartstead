@@ -1,14 +1,20 @@
-use std::{collections::BTreeSet, time::Duration};
+use std::{
+    collections::{BTreeSet, VecDeque},
+    time::Duration,
+};
 
 use egui::{Event, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2, TouchPhase};
 use glam::dvec3;
-use hs_render::{Box3, Color, Drawn, Frame, RenderError, Renderer};
+use hs_core::pos::ChunkPos;
+use hs_render::{Color, Drawn, Frame, RenderError, Renderer};
 use hs_render_vk::Stats;
 
 use crate::{
     camera::Flyer,
+    game::Game,
     overlay::{self, View},
     scene::{self, Borders},
+    terrain,
     times::Times,
     ui::Ui,
 };
@@ -33,6 +39,10 @@ pub enum Input {
     ToggleOverlay,
     NextBorders,
     ToggleVsync,
+    /// Shows or hides lines around chunks that have just changed.
+    ToggleOutlines,
+    /// Blasts a hole where the camera looks.
+    Blast,
     /// Jumps to one of the places in `scene::SITES`.
     Jump(usize),
     /// The mouse moved by some pixels, even if the pointer is hidden or at the edge of the screen.
@@ -58,10 +68,19 @@ const FIELD_OF_VIEW: f32 = 1.2;
 /// The slowest and fastest flight, in metres per second.
 const SPEEDS: (f64, f64) = (0.05, 100_000.0);
 
+/// How long the lines around a changed chunk are visible, in seconds, and for how many chunks.
+const OUTLINE_TIME: f64 = 0.5;
+const MAX_OUTLINES: usize = 1_000;
+
 pub struct Client {
     pub view: View,
+    game: Game,
     ui: Ui,
-    shapes: Vec<Box3>,
+    /// Whether the renderer knows the colours of the materials.
+    colored: bool,
+    blast: bool,
+    /// Chunks that have just changed, and for how long that will still be visible.
+    outlines: VecDeque<(ChunkPos, f64)>,
     held: BTreeSet<Hold>,
     looking: bool,
     /// In pixels.
@@ -69,12 +88,11 @@ pub struct Client {
     scale: f32,
 }
 
-impl Default for Client {
-    fn default() -> Self {
-        let site = scene::site(0);
+impl Client {
+    pub fn new(game: Game) -> Self {
         Self {
             view: View {
-                flyer: Flyer::new(site),
+                flyer: Flyer::new(scene::site(0)),
                 overlay: true,
                 borders: Borders::None,
                 vsync: true,
@@ -82,18 +100,27 @@ impl Default for Client {
                 frame_times: Times::default(),
                 work_times: Times::default(),
                 stats: None,
+                outlines: false,
+                surfaces: game.surfaces().stats(),
+                shown: 0,
+                end: None,
             },
+            game,
             ui: Ui::default(),
-            shapes: scene::shapes(site),
+            colored: false,
+            blast: false,
+            outlines: VecDeque::new(),
             held: BTreeSet::new(),
             looking: false,
             pointer: [0.0; 2],
             scale: 1.0,
         }
     }
-}
 
-impl Client {
+    pub fn game(&self) -> &Game {
+        &self.game
+    }
+
     pub fn input(&mut self, input: Input) {
         match input {
             Input::Hold(key, true) => _ = self.held.insert(key),
@@ -101,6 +128,8 @@ impl Client {
             Input::ToggleOverlay => self.view.overlay = !self.view.overlay,
             Input::NextBorders => self.view.borders = self.view.borders.next(),
             Input::ToggleVsync => self.view.vsync = !self.view.vsync,
+            Input::ToggleOutlines => self.view.outlines = !self.view.outlines,
+            Input::Blast => self.blast = true,
             Input::Jump(site) => self.view.jump = Some(site),
             Input::MouseMoved { right, down } => {
                 if self.looking {
@@ -176,13 +205,11 @@ impl Client {
     ) -> Result<Drawn, RenderError> {
         self.scale = scale;
         if let Some(site) = self.view.jump.take() {
-            let site = scene::site(site);
             let speed = self.view.flyer.speed;
             self.view.flyer = Flyer {
                 speed,
-                ..Flyer::new(site)
+                ..Flyer::new(scene::site(site))
             };
-            self.shapes = scene::shapes(site);
         }
         let on = |key| f64::from(u8::from(self.held.contains(&key)));
         let direction = dvec3(
@@ -192,6 +219,7 @@ impl Client {
         );
         let faster = 1.0 + 4.0 * on(Hold::Faster);
         self.view.flyer.fly(direction, seconds * faster);
+        self.play(seconds, renderer)?;
         // `egui` would squeeze its windows into a picture without any room.
         if size.contains(&0) {
             return Ok(Drawn::Skipped);
@@ -203,15 +231,50 @@ impl Client {
             }
         });
         renderer.change_images(&layout.before)?;
+        let mut lines = scene::borders(self.view.flyer.voxel.pos, self.view.borders);
+        if self.view.outlines {
+            for (chunk, left) in &self.outlines {
+                lines.extend(scene::outline(*chunk, left / OUTLINE_TIME));
+            }
+        }
         let drawn = renderer.draw(&Frame {
             camera: self.view.flyer.camera(FIELD_OF_VIEW),
             background: Color([140, 180, 220]),
-            meshes: vec![],
-            boxes: self.shapes.clone(),
-            lines: scene::borders(self.view.flyer.voxel.pos, self.view.borders),
+            meshes: self.game.surfaces().shown().to_vec(),
+            boxes: vec![],
+            lines,
             overlay: layout.overlay,
         });
         renderer.change_images(&layout.after)?;
         drawn
+    }
+
+    /// Everything that has to do with the world. This goes on while the window is minimized.
+    fn play(&mut self, seconds: f64, renderer: &mut dyn Renderer) -> Result<(), RenderError> {
+        if !self.colored {
+            renderer.set_materials(&terrain::COLORS)?;
+            self.colored = true;
+        }
+        self.game.update(self.view.flyer.voxel, renderer)?;
+        if std::mem::take(&mut self.blast) {
+            self.game.blast(&self.view.flyer);
+        }
+
+        self.outlines
+            .iter_mut()
+            .for_each(|(_, left)| *left -= seconds);
+        let redone = self.game.surfaces().redone().iter();
+        let redone = redone.map(|at| (at.pos, OUTLINE_TIME));
+        self.outlines.extend(redone.take(MAX_OUTLINES));
+        let too_many = self.outlines.len().saturating_sub(MAX_OUTLINES);
+        self.outlines.drain(..too_many);
+        while self.outlines.front().is_some_and(|(_, left)| *left <= 0.0) {
+            self.outlines.pop_front();
+        }
+
+        self.view.surfaces = self.game.surfaces().stats();
+        self.view.shown = self.game.surfaces().shown().len();
+        self.view.end = self.game.end().map(ToString::to_string);
+        Ok(())
     }
 }

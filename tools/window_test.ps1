@@ -1,5 +1,5 @@
 # Starts the client and treats its window the way people do: resizes, drags, minimizes, and closes
-# it. Takes about 40 seconds and needs a screen, so it is not part of `cargo xtask check`.
+# it, and flies around a bit. Takes about a minute and needs a screen, so it is not part of `cargo xtask check`.
 #
 #   pwsh tools/window_test.ps1                     with Vulkan's validation layers
 #   pwsh tools/window_test.ps1 -OtherLayers        also with the overlays of other programs
@@ -74,10 +74,41 @@ function Resize-Often([int]$times) {
     $null = [WindowTest.Win]::SetWindowPos($window, 0, 0, 0, 1280, 720, $SIZE_ONLY)
 }
 
-function Press-F5 {
-    # The key's number, and in the other value, where it is on the keyboard.
-    $null = [WindowTest.Win]::PostMessage($window, $WM_KEYDOWN, 0x74, 0x003F0001)
-    $null = [WindowTest.Win]::PostMessage($window, $WM_KEYUP, 0x74, 0xC03F0001)
+# Each key has a number, and a place on the keyboard.
+$F5, $CTRL = (0x74, 0x3F), (0x11, 0x1D)
+$W, $S, $E = (0x57, 0x11), (0x53, 0x1F), (0x45, 0x12)
+
+function Send-Key($key, [bool]$down) {
+    $number, $place = $key
+    $message, $flags = if ($down) { $WM_KEYDOWN, 0x00000001 } else { $WM_KEYUP, 0xC0000001 }
+    $null = [WindowTest.Win]::PostMessage($window, $message, $number, ($flags -bor ($place -shl 16)))
+}
+
+function Press-Key($key, [double]$seconds = 0) {
+    Send-Key $key $true
+    Start-Sleep -Milliseconds ($seconds * 1000)
+    Send-Key $key $false
+}
+
+# At 50 metres per second, and back.
+function Fly-Around {
+    Send-Key $CTRL $true
+    Press-Key $W 3
+    # The blasts hit whatever is ahead.
+    1..5 | ForEach-Object { Press-Key $E; Start-Sleep -Milliseconds 100 }
+    Press-Key $S 3
+    Send-Key $CTRL $false
+    Wait-ForWorld
+}
+
+# Until everything around the camera is on the screen.
+function Wait-ForWorld {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        Start-Sleep -Milliseconds 200
+        if ($clock.Elapsed.TotalSeconds -gt 30) { throw 'The world does not appear.' }
+        $last = @(Read-Report)[-1]
+    } until ($last.chunks -eq 25 * 25 * 17 -and $last.waiting -eq 0)
 }
 
 try {
@@ -88,17 +119,21 @@ try {
     if (-not (Read-Report)) { throw 'The client did not start, or does not keep drawing.' }
     $client.Refresh()
     $window = $client.MainWindowHandle
+    Wait-ForWorld
 
-    # Drivers keep some memory from the first few rounds, so those do not count.
-    $null = Watch-Client 'warming up' { Resize-Often 60; Start-Sleep 2 }
+    # Drivers and the world keep some memory from the first few rounds, so those do not count.
+    $null = Watch-Client 'warming up' { Resize-Often 60; 1..2 | ForEach-Object { Fly-Around } }
     $calm = Watch-Client 'calm' { Start-Sleep 4 }
     Assert-That ($calm.Frames -gt 30) 'It is slow even when nothing happens.'
 
-    Press-F5
+    Press-Key $F5
     Start-Sleep 1
     $free = Watch-Client 'no vsync' { Start-Sleep 3 }
     Assert-That ($free.Frames -gt $calm.Frames * 1.5) 'It is not faster without vsync.'
-    Press-F5
+    Press-Key $F5
+
+    $flying = Watch-Client 'flying' { Fly-Around }
+    Assert-That ($flying.Frames -gt $calm.Frames * 0.8) 'It is slow while flying.'
 
     $resized = Watch-Client 'resizing' { Resize-Often 240 }
     Assert-That ($resized.Longest -lt 500) 'It stands still while the window is resized.'
@@ -124,6 +159,7 @@ try {
             $null = [WindowTest.Win]::ShowWindow($window, $RESTORE); Start-Sleep -Milliseconds 80
         }
     }
+    Wait-ForWorld
     $end = Watch-Client 'calm again' { Start-Sleep 4 }
     Assert-That ($end.Frames -gt $calm.Frames * 0.8) 'It got slower.'
     Assert-That ($end.Memory -lt $calm.Memory + 32MB) 'It uses more and more memory.'

@@ -5,7 +5,9 @@ use std::{
 };
 
 use client::{
-    Client, Input, keys,
+    Client, Input,
+    game::{self, Game},
+    keys,
     options::{HELP, Options},
     report::Report,
 };
@@ -51,7 +53,7 @@ fn run() -> Result<(), Error> {
         println!("{HELP}");
         return Ok(());
     }
-    let mut app = App::new(options);
+    let mut app = App::new(options)?;
     EventLoop::new()?.run_app(&mut app)?;
     if let Some(error) = app.error {
         return Err(error);
@@ -84,17 +86,17 @@ struct Screen {
 }
 
 impl App {
-    fn new(options: Options) -> Self {
-        let mut client = Client::default();
+    fn new(options: Options) -> Result<Self, Error> {
+        let mut client = Client::new(Game::start(game::Settings::default())?);
         client.view.vsync = options.vsync;
-        Self {
+        Ok(Self {
             options,
             client,
             report: Report::default(),
             screen: None,
             problems: None,
             error: None,
-        }
+        })
     }
 
     fn open(&mut self, events: &ActiveEventLoop) -> Result<(), Error> {
@@ -152,9 +154,13 @@ impl App {
             let problems = screen.renderer.problems().list().len();
             let ([width, height], used, reserved) =
                 (size, stats.memory_used, stats.memory_reserved);
+            let (chunks, waiting) = (
+                self.client.view.surfaces.chunks,
+                self.client.view.surfaces.waiting,
+            );
             println!(
                 "{line} width={width} height={height} gpu_used={used} gpu_reserved={reserved} \
-                 problems={problems}"
+                 chunks={chunks} waiting={waiting} problems={problems}"
             );
         }
 

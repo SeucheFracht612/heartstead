@@ -17,9 +17,11 @@ pub fn input(key: KeyCode, pressed: bool) -> Option<Input> {
         KeyCode::Space => hold(Hold::Up),
         KeyCode::ShiftLeft => hold(Hold::Down),
         KeyCode::ControlLeft => hold(Hold::Faster),
+        KeyCode::KeyE => once(Input::Blast),
         KeyCode::F3 => once(Input::ToggleOverlay),
         KeyCode::F4 => once(Input::NextBorders),
         KeyCode::F5 => once(Input::ToggleVsync),
+        KeyCode::F6 => once(Input::ToggleOutlines),
         KeyCode::Digit1 => once(Input::Jump(0)),
         KeyCode::Digit2 => once(Input::Jump(1)),
         KeyCode::Digit3 => once(Input::Jump(2)),
@@ -57,9 +59,11 @@ mod tests {
     #[test]
     fn other_keys_act_once() {
         for (key, action) in [
+            (KeyCode::KeyE, Input::Blast),
             (KeyCode::F3, Input::ToggleOverlay),
             (KeyCode::F4, Input::NextBorders),
             (KeyCode::F5, Input::ToggleVsync),
+            (KeyCode::F6, Input::ToggleOutlines),
             (KeyCode::Digit1, Input::Jump(0)),
             (KeyCode::Digit8, Input::Jump(SITES.len() - 1)),
         ] {
