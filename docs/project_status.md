@@ -55,6 +55,8 @@ Measured with `cargo bench -p hs_mod` on a Ryzen 5 7500F. The files are already 
 
 A step of a player takes as long as before, 0.5 us.
 
+Client and server together settle at 1.0 to 1.2 GiB of memory after about five flights, the same as before this chunk. After that, only the holes that players dig are added, until there are saves. The window test warmed up for just two flights and sometimes took the rest for a leak. Now it waits for five.
+
 **Found on the way, from chunk 7:** when the server was held up, for example for 1.5 seconds, players stayed 1.5 seconds behind it for minutes. Walking and digging were guessed, so only everything else came late. The server allowed them just 1% more steps than normal, and that was all they could catch up with. Now it allows them exactly the steps that it was too late for. Two tests of the client also failed on a very busy computer without anything being wrong, and wait for the right thing now.
 
 **For later:**

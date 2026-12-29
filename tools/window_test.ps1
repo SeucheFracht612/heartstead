@@ -1,6 +1,6 @@
 # Starts the client and treats its window the way people do: resizes, drags, minimizes, and closes
-# it, and walks, flies, and digs a bit. Takes about a minute and needs a screen, so it is not part of
-# `cargo xtask check`. Meanwhile, the window may take the mouse for a few seconds.
+# it, and walks, flies, and digs a bit. Takes almost two minutes and needs a screen, so it is not
+# part of `cargo xtask check`. Meanwhile, the window may take the mouse for a few seconds.
 #
 #   pwsh tools/window_test.ps1                     with Vulkan's validation layers
 #   pwsh tools/window_test.ps1 -OtherLayers        also with the overlays of other programs
@@ -145,8 +145,11 @@ try {
     $window = $client.MainWindowHandle
     Wait-ForWorld
 
-    # Drivers and the world keep some memory from the first few rounds, so those do not count.
-    $null = Watch-Client 'warming up' { Resize-Often 60; 1..2 | ForEach-Object { Fly-Around } }
+    # Drivers and the world keep some memory from the first few rounds, so those do not count. After
+    # five, only the holes are added, about 2 MiB each time.
+    $null = Watch-Client 'warming up' { Resize-Often 60; 1..5 | ForEach-Object { Fly-Around } }
+    # Memory also goes down now and then, and coming back from there is no growth.
+    $most = $client.PeakPagedMemorySize64
     $calm = Watch-Client 'calm' { Start-Sleep 4 }
     Assert-That ($calm.Frames -gt 30) 'It is slow even when nothing happens.'
 
@@ -188,7 +191,7 @@ try {
     Wait-ForWorld
     $end = Watch-Client 'calm again' { Start-Sleep 4 }
     Assert-That ($end.Frames -gt $calm.Frames * 0.8) 'It got slower.'
-    Assert-That ($end.Memory -lt $calm.Memory + 32MB) 'It uses more and more memory.'
+    Assert-That ($end.Memory -lt $most + 32MB) 'It uses more and more memory.'
     Assert-That ($end.Gpu -le $calm.Gpu) 'It uses more and more graphics memory.'
     Assert-That ($end.Seconds[-1].width -eq $calm.Seconds[-1].width) 'It did not notice its size.'
 
