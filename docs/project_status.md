@@ -14,11 +14,13 @@ What is implemented, verified, and measured. The plan is in the [Roadmap](roadma
 | 5. Vulkan and debug view | Done, 2026-12-28: [design](designs/05_vulkan_and_debug_view.md), [plan](plans/05_vulkan_and_debug_view.md) |
 | 6. Meshing and streaming | Done, 2026-12-29: [design](designs/06_meshing_and_streaming.md), [plan](plans/06_meshing_and_streaming.md) |
 | 7. Movement and editing | Done, 2026-12-29, except for how it feels: [design](designs/07_movement_and_editing.md), [plan](plans/07_movement_and_editing.md) |
+| 8. Content pipeline | Done, 2026-12-29: [design](designs/08_content_pipeline.md), [plan](plans/08_content_pipeline.md) |
 
 The engine code so far:
 
 - `hs_core`: positions, IDs, time, randomness, the job pool, and budgets
 - `hs_world`: chunks, microvoxels, fluid storage, batched edits, raycasts, sweeping boxes, and chunks as bytes
+- `hs_mod`: reads mods, sorts them, and works out what they define together, with a record of who set what
 - `hs_sim`: how players move, the same for client and server
 - `hs_net`: messages, and connections inside one program that can imitate a bad network
 - `hs_server`: the world, players, commands, updates to clients, and loading chunks around players
@@ -27,12 +29,40 @@ The engine code so far:
 - `hs_render_vk`: draws it with Vulkan, into a window or an image
 - `hs_render_headless`: draws nothing, for tests of the client
 - `apps/client`: a window in which you walk, dig, and build in a small test world, with a server of its own and the debug overlay
+- `mods/sandbox`: the materials of that test world
 
-Start the client with `cargo run --release -p client`. The overlay lists the controls, and `-- --help` the options. `-- --delay 100` shows how it plays on a slow connection. Nothing is saved yet, so every start begins with the same terrain.
+Start the client with `cargo run --release -p client`. The overlay lists the controls, and `-- --help` the options. `-- --delay 100` shows how it plays on a slow connection. It loads the mods in `mods` in the current folder, or in the folders given with `--mods`. Nothing is saved yet, so every start begins with the same terrain.
 
 Run `cargo xtask check` before pushing. GitHub runs the same command on Windows and Linux. The tests of the renderer need the Vulkan SDK. Without it, they are skipped and say so.
 
 After changes to the renderer or the window, also run `pwsh tools/window_test.ps1`. It needs a screen, so GitHub cannot run it.
+
+## Chunk 8: content pipeline
+
+- **Who won and why:** two test mods change the colour of the same stone. The world shows the later one, and the inspector names both, with file, line, and the reason for their order.
+- **The same as a simple program:** thousands of random sets of mods, with circles, missing mods, optional mods, and patches, gave the same order and the same materials as a second, much simpler program, in whatever order the folders were found.
+- **Mistakes are explained:** about 100 broken mods give exactly the expected messages, with file, line, and field. 20,000 randomly damaged ones never crashed the program and never led to a message about a line that does not exist.
+- **Not solid:** the random players from chunk 7 now also walk through bushes, and are still never corrected.
+- **Unknown materials** are refused wherever they could come in: in commands, from generators, and in messages from the server.
+- **Deliberate bugs:** 107 were planted, and 24 went unnoticed at first. Two of those showed code that was not needed, which is gone. For the others there are tests now, and each one was planted again and caught. Of 8 more in the fix described below, 2 went unnoticed, one for each of these reasons.
+
+Measured with `cargo bench -p hs_mod` on a Ryzen 5 7500F. The files are already in the memory of the system.
+
+| Loading ten mods with four properties each | Time |
+|---|---:|
+| 1,000 materials | 8 ms |
+| 65,530 materials, almost the most allowed | 0.43 s |
+
+A step of a player takes as long as before, 0.5 us.
+
+**Found on the way, from chunk 7:** when the server was held up, for example for 1.5 seconds, players stayed 1.5 seconds behind it for minutes. Walking and digging were guessed, so only everything else came late. The server allowed them just 1% more steps than normal, and that was all they could catch up with. Now it allows them exactly the steps that it was too late for. Two tests of the client also failed on a very busy computer without anything being wrong, and wait for the right thing now.
+
+**For later:**
+
+- All mods in the folder are loaded. Choosing some of them needs a menu or a world to choose them for (chunks 11 and 17).
+- Schemas for state are read and checked, but nothing stores such state yet (chunk 9).
+- Inside a bush, the ground next to it has holes, because it is drawn as if the bush hid it. That needs transparency (chunk 16 or 20).
+- Client and server do not compare their mods yet (chunk 23). If they differ, the client leaves at the first material that it does not know.
 
 ## Chunk 7: movement and editing
 
@@ -74,7 +104,6 @@ A small program that does nothing but these calls crashed in 15 of 16 runs witho
 
 - Beyond about two seconds from the client to the server and back, the player is corrected all the time.
 - A rough hole usually changes more than the 4,096 cells that a client may guess. It then only shows up with the answer.
-- Everything except air is solid until materials have properties (chunk 8).
 
 ## Chunk 6: meshing and streaming
 
