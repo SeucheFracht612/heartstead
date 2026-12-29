@@ -220,7 +220,10 @@ fn the_overlay_is_there_from_the_start() {
     let mut game = Tester::new();
     let frame = game.frame();
     let at = frame.camera.at.voxel;
-    assert_eq!([at.x(), at.y(), at.z()], SITES[0].1);
+    let (_, [x, y, z]) = SITES[0];
+    assert_eq!([at.x(), at.z()], [x, z]);
+    // Depends on whether the server has already said where the eyes are.
+    assert!((y..=y + 1).contains(&at.y()), "{}", at.y());
     assert_eq!(game.renderer.materials(), MATERIALS.map(|(_, color)| color));
     // `egui` measures new windows for one frame before it shows them.
     let frame = game.frame();
@@ -514,6 +517,12 @@ fn the_wheel_changes_the_size_and_the_middle_button_the_material() {
     game.client.view.look.pitch = DOWN;
     let ground = game.material(game.feet() - DVec3::Y * 0.01);
     assert_ne!(ground, terrain::STONE);
+    // Nothing happens any more once the mouse is free.
+    game.click(Button::Middle);
+    game.client.input(Input::Release);
+    game.frame();
+    assert_eq!(game.client.view.material, terrain::STONE);
+    game.capture();
     game.click(Button::Middle);
     game.frame();
     assert_eq!(game.client.view.material, ground);

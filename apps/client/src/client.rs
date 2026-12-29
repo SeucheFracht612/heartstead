@@ -252,7 +252,6 @@ impl Client {
             }
         } else if pressed && !self.ui.uses_mouse() {
             self.captured = true;
-            self.ui.event(Event::PointerGone);
             return;
         }
         // Without the release, the overlay would believe that the button is still held.
@@ -512,6 +511,24 @@ mod tests {
         client.input(Input::Hold(Hold::Forward, true));
         frame(&mut client);
         assert_eq!(client.view.surfaces.chunks, 27);
+    }
+
+    #[test]
+    fn only_the_last_request_of_each_kind_waits() {
+        let game = Game::start(Settings {
+            threads: 1,
+            radius: 1,
+            height: 1,
+            ..Settings::default()
+        });
+        let mut client = Client::new(game.unwrap());
+        client.input(Input::ToggleFlight);
+        for steps in 1..=100 {
+            client.input(Input::Wheel(1.0));
+            client.request(Request::Go(steps));
+        }
+        let fly = Request::Fly(Some(FLYING.1));
+        assert_eq!(client.requests, [fly, Request::Go(100)]);
     }
 
     #[test]
