@@ -451,7 +451,10 @@ Debug inspection is first-class engine infrastructure from the first window onwa
 | Player movement | 60 steps per second, two per tick |
 | Multiplayer | 8 players |
 | Platforms | Windows and Linux |
-| Reference hardware | 1080p at 60 fps on a GTX 1060-class GPU |
+| Reference hardware | A Linux laptop with a Core Ultra 7 258V, its built-in Arc 140V graphics, and 32 GB of memory, plugged in |
+| Best quality | 60 fps at 1080p |
+| Medium quality | 120 fps at 1080p, also in the slowest 1% of frames |
+| Processor time per frame | At most 4 ms, also in the slowest 1% of frames |
 | Required graphics | A GPU and driver with Vulkan 1.3 |
 | World size | Configured per world, within the limit in 2.1 |
 
@@ -517,6 +520,9 @@ Recorded so they are not reopened by accident. "Old engine" means measurements f
 - **WGSL and `naga` (13.2).** Pure Rust, no toolchain to install, and able to validate shader packs at runtime.
 - **Vulkan 1.3 (13.1).** The last `ash` release is from April 2024 and covers 1.3 fully.
 - **`egui` for debug tools (13.4).** Every inspector would otherwise need its own layout, scrolling, and input code.
+- **A laptop we have as reference hardware (14).** It was a GTX 1060 before, which nobody could measure on. On the laptop, processor and graphics also share one power limit and one memory, so work saved on either side helps both.
+- **120 fps at medium quality, not at the best (14).** It leaves room for graphics half as fast to reach about 60 fps. Asking the same of the best quality would cost light, shadows, and view distance, and help nobody, because players with slow machines turn those down anyway.
+- **A limit for the processor alone (14).** The laptop is slow at graphics, but its cores are as fast as those of a good desktop. Without this limit, the game could run well there and stutter on older processors without anyone noticing. With it, one half as fast still manages 120 fps.
 - **"Replication", not "NetworkWorld" (1).** "Network" means power, fluid, and item networks in this engine.
 - **QUIC (10.1).** Encryption and congestion control come with it. The old engine's own UDP protocol lacked both.
 

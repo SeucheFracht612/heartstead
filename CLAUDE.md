@@ -21,11 +21,12 @@ cargo xtask check                # what CI runs: dependency rules, formatting, l
 cargo run --release -p client    # add `-- --help` for the options
 pwsh tools/window_test.ps1       # after changes to the renderer or window; needs a screen, takes a minute
 cargo bench -p client            # also hs_client and hs_world; fails above its own limits
+pwsh tools/laptop.ps1 cargo bench -p client   # the same on the Linux laptop; takes any command
 ```
 
 - While working, test the crates you changed. Run `cargo xtask check` once when the work is done; it has to pass before a push. Repeat passing tests only for bugs that depend on timing or threads.
 - Without the Vulkan SDK, renderer tests print `SKIPPED` and pass. Set `HEARTSTEAD_NEEDS_GPU=1` to make them fail instead.
-- Run benchmarks with nothing else running. The target is a GTX 1060, several times slower than the card in this machine.
+- Run benchmarks with nothing else running. The target is the Linux laptop, a Core Ultra 7 258V with built-in graphics, several times slower than this machine. Measure there, with `tools/laptop.ps1`.
 - If a change is visible, look at a picture of it yourself. Leave me only what has to be judged by feel.
 
 ## Code

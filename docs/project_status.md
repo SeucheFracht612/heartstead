@@ -37,6 +37,28 @@ Run `cargo xtask check` before pushing. GitHub runs the same command on Windows 
 
 After changes to the renderer or the window, also run `pwsh tools/window_test.ps1`. It needs a screen, so GitHub cannot run it.
 
+## The reference laptop
+
+Measured for the first time on 2026-12-29, after chunk 8: Core Ultra 7 258V, Arc 140V, 32 GB, Debian 13 with KDE on Wayland, kernel 7.3, Mesa 25.0, plugged in, with the "balanced" power profile. `pwsh tools/laptop.ps1` copies the working tree there and runs any command in it.
+
+- **Tests:** all of them pass there, as do the dependency rules, formatting, and lints.
+- **Window:** it opens on Wayland and draws 1920x1080 at the full 120 fps of the screen, or about 470 without vsync. The validation layers found nothing. This was only standing still: nobody has tried resizing, minimizing, or the controls there yet, and `tools/window_test.ps1` only works on Windows.
+
+| Per picture at 1920x1080, of 16.7 ms | Processor, median (99%) | Graphics, median (99%) |
+|---|---:|---:|
+| Full view, looking around | 0.43 ms (0.75) | 2.50 ms (5.42) |
+| Flying at 50 m/s | 0.30 ms (2.08) | 1.94 ms (2.60) |
+| Flying at 200 m/s | 0.58 ms (4.23) | 1.75 ms (5.31) |
+| While holes appear | 0.35 ms (2.25) | 2.01 ms (3.86) |
+| Most boxes and lines allowed, and overlay | 0.58 ms (0.73) | 0.57 ms (0.61) |
+
+| Other | Result |
+|---|---:|
+| Full view appears, first chunk / all | 0.25 / 5.5 s |
+| Catching up after flying at 200 m/s | 2.0 s |
+| Tick with 8 clients that walk and dig | 1.1 ms |
+| The same, and all in a new chunk on every tick | 22 ms |
+
 ## Chunk 8: content pipeline
 
 - **Who won and why:** two test mods change the colour of the same stone. The world shows the later one, and the inspector names both, with file, line, and the reason for their order.
@@ -179,8 +201,6 @@ The client takes about 220 MiB of memory with the validation layers, and 64 MiB 
 
 **For later:**
 
-- Opening a window on Linux is untested. CI only draws into images there.
-- These speeds say little about the GTX 1060 in the spec, which is several times slower. That comparison belongs to chunk 25.
 - An error at the start is only printed. A player who starts the game with a double click would not see it and needs a message box before release.
 
 ## Chunk 4: server core
