@@ -45,10 +45,11 @@ After changes to the renderer or the window, also run `pwsh tools/window_test.ps
 
 The validation layers now also check what shaders read. Until now, they missed any mistake there.
 
-Two real bugs came up on the way, both when the memory for surfaces is full:
+Three real bugs came up on the way, all when the memory for surfaces is full:
 
 - A chunk close by could push out one far away in the same frame in which the far one was finished. The client crashed.
 - After a large change, most chunks close to the camera disappeared for a moment.
+- The same surfaces were made again and again, sometimes without end. This one was only found when a test failed on a slow CI machine. Now each chunk is tried once until the camera moves or a lot of memory becomes free.
 
 Measured with `cargo bench -p client` at 1920x1080 on an RTX 4070 SUPER and a Ryzen 5 7500F. It fails if a picture takes longer than 16.7 ms in the median, or if Vulkan reports a mistake.
 
