@@ -8,8 +8,8 @@ use hs_sim::movement::{Input, STEPS_PER_TICK};
 
 /// The most commands that wait for a step. If there are more, the first one runs too early.
 const MAX_COMMANDS: usize = 64;
-/// How many steps a player can catch up on at once, and how many can be missing before the server
-/// goes on without them. Half a second.
+/// How many steps a player can catch up on at once if the server was not held up, and how many can
+/// be missing before the server goes on without them. Half a second.
 const PATIENCE: u32 = 30;
 
 /// Steps are counted in hundredths, because no two clocks run equally fast.
