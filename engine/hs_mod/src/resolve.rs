@@ -2,6 +2,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, btree_map},
+    mem,
     str::FromStr,
     sync::Arc,
 };
@@ -13,6 +14,7 @@ use crate::{
     fields::{Fields, File, Node},
     manifest::ENGINE,
     merge::{self, Merge, Merged},
+    player::Player,
     problem::Report,
     source::{MANIFEST, Source},
     state::{Owner, State},
@@ -52,6 +54,7 @@ pub(crate) struct Resolved {
     /// Also air, but not those that are merged into others.
     pub materials: BTreeMap<Name, Material>,
     pub states: Vec<State>,
+    pub player: Player,
 }
 
 /// `sources` belong to `mods`, which are in the order in which they load. If anything is wrong, the
@@ -80,7 +83,8 @@ pub(crate) fn resolve(mods: &[Mod], sources: &[Source], report: &Report) -> Opti
         materials: BTreeMap::new(),
         merged: BTreeMap::new(),
     };
-    let resolved = resolver.run(tables);
+    let player = Player::read(mem::take(&mut tables.players), report);
+    let resolved = resolver.run(tables, player);
     let count = resolved.materials.len() - 1;
     if count > MAX_MATERIALS {
         let message =
@@ -101,6 +105,7 @@ struct Tables<'t> {
     patches: Vec<Entry<'t>>,
     merges: Vec<Entry<'t>>,
     states: Vec<(Owner, Entry<'t>)>,
+    players: Vec<(usize, Fields<'t>)>,
 }
 
 impl<'t> Tables<'t> {
@@ -122,6 +127,7 @@ impl<'t> Tables<'t> {
         (self.merges).extend(entries(of_materials(file.get("merge"))));
         (self.patches).extend(entries(of_materials(file.get("patch"))));
         (self.properties).extend(entries(of_materials(file.get("property"))));
+        (self.players).extend(table(file.get("player")).map(|table| (by, table)));
         if let Some(mut owners) = table(file.get("state")) {
             for (name, owner) in Owner::ALL {
                 let states = entries(table(owners.get(name)));
@@ -145,7 +151,7 @@ pub(crate) struct Resolver<'t> {
 }
 
 impl Resolver<'_> {
-    fn run(mut self, tables: Tables<'_>) -> Resolved {
+    fn run(mut self, tables: Tables<'_>, player: Player) -> Resolved {
         self.add_engine();
         // Names first, because everything can use them.
         let mut materials = vec![];
@@ -194,6 +200,7 @@ impl Resolver<'_> {
                 .filter_map(|(name, it)| Some((name, it?)))
                 .collect(),
             states,
+            player,
         }
     }
 
@@ -397,6 +404,6 @@ impl Resolver<'_> {
     }
 }
 
-fn set_twice(other: &Origin) -> String {
+pub(crate) fn set_twice(other: &Origin) -> String {
     format!("the same mod sets this in {other}")
 }

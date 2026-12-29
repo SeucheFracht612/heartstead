@@ -20,7 +20,9 @@ use crate::{
 
 pub struct Session {
     connection: Box<dyn Connection>,
-    /// `None` until the client has introduced itself.
+    /// Who has introduced themselves, but has no place in the world yet.
+    arriving: Option<PlayerId>,
+    /// `None` until they have one.
     player: Option<PlayerId>,
     last_number: u64,
     /// Go out with the next update.
@@ -72,6 +74,7 @@ impl Session {
     pub fn new(connection: Box<dyn Connection>) -> Self {
         Self {
             connection,
+            arriving: None,
             player: None,
             last_number: 0,
             answers: Vec::new(),
@@ -88,13 +91,22 @@ impl Session {
         self.is_over
     }
 
-    /// `None` until the client has introduced itself.
+    /// `None` until they have a place in the world.
     pub fn player(&self) -> Option<PlayerId> {
         self.player
     }
 
+    /// Who waits for a place in the world. Until then, nothing else that they say is read.
+    pub fn arriving(&self) -> Option<PlayerId> {
+        self.arriving
+    }
+
     pub fn introduce(&mut self, player: PlayerId) {
-        self.player = Some(player);
+        self.arriving = Some(player);
+    }
+
+    pub fn let_in(&mut self) {
+        self.player = self.arriving.take();
     }
 
     /// The next message that makes sense. It comes from a client that has introduced itself, or
@@ -102,7 +114,7 @@ impl Session {
     ///
     /// Nothing is read from a client that does not read what it gets. So answers cannot pile up.
     pub fn receive(&mut self) -> Result<Option<ToServer>, End> {
-        if !self.connection.has_room() {
+        if self.arriving.is_some() || !self.connection.has_room() {
             return Ok(None);
         }
         let Some((kind, bytes)) = self.connection.receive()? else {

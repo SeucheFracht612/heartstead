@@ -29,6 +29,10 @@ impl Players {
         self.0.get_mut(&player)
     }
 
+    pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = &mut Mover> {
+        self.0.values_mut()
+    }
+
     pub(crate) fn insert(&mut self, player: PlayerId, mover: Mover) {
         self.0.insert(player, mover);
     }

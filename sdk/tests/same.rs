@@ -19,7 +19,7 @@ use hs_net::{
     message::{self, Refusal, ToClient, ToServer, VERSION},
 };
 use hs_server::{Mods, Server, Settings, World as ServerWorld};
-use hs_sim::movement::{Abilities, Body, Mover, Target as ServerTarget};
+use hs_sim::movement::{Abilities, Target as ServerTarget};
 use hs_world::{
     chunk::Chunk,
     grid::{DEFAULT_MAX_REFINED, Grid, Rules},
@@ -67,8 +67,11 @@ impl Real {
             mod_time: Duration::MAX,
             ..Settings::default()
         };
-        let mut server = Server::new(world, settings, |_| {
-            Mover::new(SpaceId::DEFAULT, Body::new(FEET.into()), still()).unwrap()
+        let mut server = Server::new(world, settings, still(), |_, _, _| {
+            Some(InSpace {
+                space: SpaceId::DEFAULT,
+                pos: FEET.into(),
+            })
         });
         let mods = Mods::load(content, Limits::default());
         let mods = mods.unwrap_or_else(|problems| panic!("{problems}"));

@@ -30,7 +30,7 @@ use hs_world::{
     material::MaterialId,
 };
 
-use common::{middle, mover};
+use common::{ABILITIES, middle};
 
 const STONE: MaterialId = MaterialId(1);
 const WOOD: MaterialId = MaterialId(2);
@@ -78,11 +78,11 @@ fn server(chunks: std::ops::Range<i64>, settings: Settings) -> Server {
         allowed: Box::new(|player, name| name.as_str() != "test:secret" || player == BOB),
         ..settings
     };
-    let spawn = |_| mover(middle(chunk(0)));
     let mut server = Server::new(
         World::new(Grid::new(Rules::all_solid(DEFAULT_MAX_REFINED))),
         settings,
-        spawn,
+        ABILITIES,
+        |_, _, _| Some(middle(chunk(0))),
     );
     server.register("test:fill".parse().unwrap(), |transaction, _, content| {
         let [x, count] = *content else {

@@ -8,6 +8,7 @@ mod fields;
 mod manifest;
 mod merge;
 mod order;
+mod player;
 mod problem;
 mod resolve;
 #[cfg(feature = "wasm")]

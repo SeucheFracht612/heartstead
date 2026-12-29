@@ -8,12 +8,14 @@ use std::{
 };
 
 use hs_core::id::Name;
+use hs_sim::movement::Abilities;
 use hs_world::material::{MaterialId, Materials};
 use semver::Version;
 
 use crate::{
     manifest::{ENGINE, Manifest},
     order::{self, Reason},
+    player::Player,
     problem::{Problems, Report},
     resolve::{self, AIR, COLOR, Material, Property, SOLID},
     source::{self, Module, Source},
@@ -120,6 +122,7 @@ pub struct Content {
     /// Also of merged materials.
     numbers: BTreeMap<Name, MaterialId>,
     states: Vec<State>,
+    player: Player,
 }
 
 impl Content {
@@ -153,6 +156,7 @@ impl Content {
             numbers: numbers(&materials),
             materials,
             states: resolved.states,
+            player: resolved.player,
         })
     }
 
@@ -278,5 +282,11 @@ impl Content {
     /// By owner and name.
     pub fn states(&self) -> &[State] {
         &self.states
+    }
+
+    /// What players can do. Fails if the mods do not say everything about it. Then, nobody can
+    /// play with them.
+    pub fn player(&self) -> Result<Abilities, Problems> {
+        self.player.abilities()
     }
 }

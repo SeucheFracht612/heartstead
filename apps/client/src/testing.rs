@@ -1,6 +1,12 @@
-use std::{path::Path, sync::Arc};
+use std::{
+    path::Path,
+    sync::{Arc, LazyLock},
+};
 
+use glam::DVec3;
+use hs_core::pos::InSpace;
 use hs_mod::Content;
+use hs_sim::movement::{Abilities, Body, Mover};
 
 use crate::reload::Loaded;
 
@@ -13,4 +19,10 @@ pub fn loaded() -> Loaded {
 
 pub fn sandbox() -> Arc<Content> {
     loaded().content
+}
+
+/// Someone who can do what players of the sandbox can.
+pub fn player_at(place: InSpace<DVec3>) -> Mover {
+    static ABILITIES: LazyLock<Abilities> = LazyLock::new(|| sandbox().player().unwrap());
+    Mover::new(place.space, Body::new(place.pos), *ABILITIES).unwrap()
 }

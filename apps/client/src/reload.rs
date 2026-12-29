@@ -15,6 +15,7 @@ use std::{
 use hs_core::id::Name;
 use hs_mod::{Content, Problems, Stamp, sandbox::Limits, stamp};
 use hs_server::Mods;
+use hs_sim::movement::Abilities;
 
 /// How often to look for edited files.
 const CHECK_TIME: Duration = Duration::from_millis(500);
@@ -22,6 +23,7 @@ const CHECK_TIME: Duration = Duration::from_millis(500);
 /// Mods whose code has been started and waits for a world.
 pub struct Loaded {
     pub content: Arc<Content>,
+    pub abilities: Abilities,
     pub mods: Mods,
     folders: Vec<PathBuf>,
     /// From just before they were read, so that no edit can be missed.
@@ -42,6 +44,7 @@ impl Loaded {
             None => content,
         });
         Ok(Self {
+            abilities: content.player()?,
             mods: Mods::load(content.clone(), Limits::default())?,
             content,
             folders: folders.to_vec(),

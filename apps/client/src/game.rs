@@ -31,6 +31,7 @@ use hs_world::grid::{DEFAULT_MAX_REFINED, Grid, Rules};
 use crate::{
     reload::{Loaded, Watcher},
     sandbox::{self, Request},
+    scene,
     terrain::Terrain,
 };
 
@@ -109,7 +110,12 @@ impl Game {
         let terrain = Terrain::new(&content, rules.clone())?;
         let pool = JobPool::new(settings.threads, MAX_WAITING)?;
         let world = World::new(Grid::new(rules.clone()));
-        let mut server = Server::new(world, hs_server::Settings::default(), |_| sandbox::spawn());
+        let mut server = Server::new(
+            world,
+            hs_server::Settings::default(),
+            loaded.abilities,
+            |_, _, _| scene::site(0),
+        );
         sandbox::register(&mut server);
         let watcher = Watcher::new(&loaded, server.native_commands());
         server.use_mods(loaded.mods)?;
@@ -162,7 +168,7 @@ impl Game {
     fn reload(&mut self, loaded: Loaded) {
         // First, because the server can send new materials as soon as it knows them.
         (self.client).set_materials(Arc::new(loaded.content.materials()));
-        self.server.use_mods(loaded.mods);
+        self.server.use_mods(loaded.mods, loaded.abilities);
         self.content = loaded.content;
         self.mistake = None;
         tracing::info!("the mods have been loaded again");
@@ -302,11 +308,11 @@ impl Game {
     /// Lets the server end, as if something had gone wrong.
     #[cfg(test)]
     pub fn stop_server(&mut self) {
-        let settings = hs_server::Settings::default();
         let other = Server::new(
             World::new(Grid::new(self.client.grid().rules().clone())),
-            settings,
-            |_| sandbox::spawn(),
+            hs_server::Settings::default(),
+            *self.player().expect("they are here").abilities(),
+            |_, _, _| None,
         );
         self.server = ServerThread::start(other);
     }

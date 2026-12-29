@@ -24,7 +24,7 @@ use hs_net::{
     message::Refusal,
 };
 use hs_server::{Caller, Failure, Server, Settings, Transaction, World};
-use hs_sim::movement::{Abilities, Body, Flight, Mover};
+use hs_sim::movement::{Abilities, Flight};
 use hs_world::{
     chunk::{Brick, Chunk, Fluid},
     grid::{Grid, Rules, Snapshot},
@@ -409,9 +409,8 @@ fn run(seed: u64, steps: u32, link: Link) {
         space: SpaceId(0),
         pos: ChunkPos::new(0, 0, 0).unwrap(),
     };
-    let mut server = Server::new(world, settings, move |_| {
-        let InSpace { space, pos } = middle(start);
-        Mover::new(space, Body::new(pos), ABILITIES).unwrap()
+    let mut server = Server::new(world, settings, ABILITIES, move |_, _, _| {
+        Some(middle(start))
     });
     let name: Name = "test:scribble".parse().unwrap();
     server.register(name.clone(), scribble);

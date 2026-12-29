@@ -402,8 +402,8 @@ fn steps(server: &Server) {
 }
 
 fn main() -> ExitCode {
-    let spawn = |_| Mover::new(SpaceId::DEFAULT, Body::new(place(0).pos), ABILITIES).unwrap();
-    let mut server = Server::new(world(), Settings::default(), spawn);
+    let spawn = |_, _: &World, _: &Abilities| Some(place(0));
+    let mut server = Server::new(world(), Settings::default(), ABILITIES, spawn);
     let name: Name = "bench:dig".parse().unwrap();
     server.register(name.clone(), |transaction, _, seed| {
         let mut rng = Rng::new(Seed(u64::from_le_bytes(seed.try_into()?)));

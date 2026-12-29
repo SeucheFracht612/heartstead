@@ -130,59 +130,172 @@ pub struct Mover {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum BadMover {
-    #[error("the {0} is not possible")]
-    Ability(&'static str),
+    #[error(transparent)]
+    Ability(#[from] BadAbility),
     #[error("nobody can be there, or move like that")]
     Body,
 }
 
+/// Why nobody can have these abilities.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("this `{name}` is not possible: {problem}")]
+pub struct BadAbility {
+    /// The field that is wrong.
+    pub name: &'static str,
+    pub problem: &'static str,
+}
+
+/// One of the numbers in [`Abilities`].
+pub struct Ability {
+    /// As it is called there.
+    pub name: &'static str,
+    kind: AbilityKind,
+    field: fn(&mut Abilities) -> &mut f64,
+}
+
+#[derive(Clone, Copy)]
+enum AbilityKind {
+    Size,
+    /// In metres, up to this.
+    Length(f64),
+    Speed,
+    /// Without it, something would never end.
+    SomeSpeed,
+    Acceleration,
+}
+
+/// The fastest change of speed, in m/s².
+const MAX_ACCELERATION: f64 = 10_000.0;
+/// How far a player can reach at most, in metres.
+const MAX_REACH: f64 = 1_000.0;
+
+impl Ability {
+    pub const ALL: [Self; 16] = {
+        use AbilityKind::{Acceleration, Length, Size, SomeSpeed, Speed};
+        const fn new(
+            name: &'static str,
+            kind: AbilityKind,
+            field: fn(&mut Abilities) -> &mut f64,
+        ) -> Ability {
+            Ability { name, kind, field }
+        }
+        [
+            new("width", Size, |a| &mut a.width),
+            new("height", Size, |a| &mut a.height),
+            new("crouched_height", Size, |a| &mut a.crouched_height),
+            new("eyes", Length(MAX_SIZE), |a| &mut a.eyes),
+            new("speed", Speed, |a| &mut a.speed),
+            new("sprint_speed", Speed, |a| &mut a.sprint_speed),
+            new("crouch_speed", Speed, |a| &mut a.crouch_speed),
+            new("ground_acceleration", Acceleration, |a| {
+                &mut a.ground_acceleration
+            }),
+            new("air_acceleration", Acceleration, |a| {
+                &mut a.air_acceleration
+            }),
+            new("gravity", Acceleration, |a| &mut a.gravity),
+            new("jump_speed", Speed, |a| &mut a.jump_speed),
+            new("max_fall", Speed, |a| &mut a.max_fall),
+            new("step", Length(MAX_SIZE), |a| &mut a.step),
+            new("mantle", Length(MAX_SIZE), |a| &mut a.mantle),
+            new("mantle_speed", SomeSpeed, |a| &mut a.mantle_speed),
+            new("reach", Length(MAX_REACH), |a| &mut a.reach),
+        ]
+    };
+
+    /// Whether somebody could have this number, as long as it fits to their others.
+    pub fn allows(&self, number: f64) -> bool {
+        let is_up_to = |most| (0.0..=most).contains(&number);
+        match self.kind {
+            AbilityKind::Size => {
+                number > 0.0 && is_up_to(MAX_SIZE) && (number / UNIT).fract() == 0.0
+            }
+            AbilityKind::Length(most) => is_up_to(most),
+            AbilityKind::Speed => is_up_to(MAX_SPEED),
+            AbilityKind::SomeSpeed => number > 0.0 && is_up_to(MAX_SPEED),
+            AbilityKind::Acceleration => is_up_to(MAX_ACCELERATION),
+        }
+    }
+
+    /// What it has to be, in words.
+    pub fn what(&self) -> String {
+        match self.kind {
+            AbilityKind::Size => {
+                let steps = 1.0 / UNIT;
+                format!("a size of up to {MAX_SIZE} m, in steps of 1/{steps} m")
+            }
+            AbilityKind::Length(most) => format!("a length from 0 to {most} m"),
+            AbilityKind::Speed => format!("a speed from 0 to {MAX_SPEED} m/s"),
+            AbilityKind::SomeSpeed => {
+                format!("a speed of more than 0 and up to {MAX_SPEED} m/s")
+            }
+            AbilityKind::Acceleration => {
+                format!("an acceleration from 0 to {MAX_ACCELERATION} m/s²")
+            }
+        }
+    }
+}
+
 impl Abilities {
-    fn check(&self) -> Result<(), BadMover> {
-        let is_size = |n: f64| n > 0.0 && n <= MAX_SIZE && (n / UNIT).fract() == 0.0;
-        let is_speed = |n: f64| (0.0..=MAX_SPEED).contains(&n);
-        let is_acceleration = |n: f64| (0.0..=10_000.0).contains(&n);
-        let is_flight = |n: f64| (0.0..=100_000.0).contains(&n);
+    /// Puts them together without checking them. Nobody flies.
+    pub fn from_fn(mut number: impl FnMut(&Ability) -> f64) -> Self {
+        let mut abilities = Self {
+            width: 0.0,
+            height: 0.0,
+            crouched_height: 0.0,
+            eyes: 0.0,
+            speed: 0.0,
+            sprint_speed: 0.0,
+            crouch_speed: 0.0,
+            ground_acceleration: 0.0,
+            air_acceleration: 0.0,
+            gravity: 0.0,
+            jump_speed: 0.0,
+            max_fall: 0.0,
+            step: 0.0,
+            mantle: 0.0,
+            mantle_speed: 0.0,
+            reach: 0.0,
+            flying: None,
+        };
+        for ability in &Ability::ALL {
+            *(ability.field)(&mut abilities) = number(ability);
+        }
+        abilities
+    }
+
+    /// Whether somebody can be like this.
+    pub fn check(&self) -> Result<(), BadAbility> {
+        let mut copy = *self;
+        for ability in &Ability::ALL {
+            if !ability.allows(*(ability.field)(&mut copy)) {
+                return Err(BadAbility {
+                    name: ability.name,
+                    problem: "it is out of its range",
+                });
+            }
+        }
         let lower = self.height - self.crouched_height;
+        let is_flight = |n: f64| (0.0..=100_000.0).contains(&n);
         let checks = [
-            ("width", is_size(self.width)),
-            ("height", is_size(self.height)),
             (
-                "crouched height",
-                is_size(self.crouched_height) && lower >= 0.0,
+                "crouched_height",
+                lower >= 0.0,
+                "nobody can be higher while crouching than while standing",
             ),
             (
-                "height of the eyes",
+                "eyes",
                 (lower..=self.height).contains(&self.eyes),
+                "the eyes have to be inside the body, also while crouching",
             ),
-            ("speed", is_speed(self.speed)),
-            ("speed of sprinting", is_speed(self.sprint_speed)),
-            ("speed of crouching", is_speed(self.crouch_speed)),
-            ("acceleration", is_acceleration(self.ground_acceleration)),
             (
-                "acceleration in the air",
-                is_acceleration(self.air_acceleration),
-            ),
-            ("gravity", is_acceleration(self.gravity)),
-            ("speed of jumping", is_speed(self.jump_speed)),
-            ("speed of falling", is_speed(self.max_fall)),
-            ("height of steps", (0.0..=MAX_SIZE).contains(&self.step)),
-            (
-                "height of mantling",
-                (0.0..=MAX_SIZE).contains(&self.mantle),
-            ),
-            // Without any speed, it would never end.
-            (
-                "speed of mantling",
-                is_speed(self.mantle_speed) && self.mantle_speed > 0.0,
-            ),
-            ("reach", (0.0..=1_000.0).contains(&self.reach)),
-            (
-                "speed of flying",
+                "flying",
                 (self.flying).is_none_or(|f| is_flight(f.speed) && is_flight(f.sprint_speed)),
+                "nobody can fly that fast",
             ),
         ];
-        match checks.into_iter().find(|(_, is_possible)| !is_possible) {
-            Some((what, _)) => Err(BadMover::Ability(what)),
+        match checks.into_iter().find(|(_, is_possible, _)| !is_possible) {
+            Some((name, _, problem)) => Err(BadAbility { name, problem }),
             None => Ok(()),
         }
     }

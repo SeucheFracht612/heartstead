@@ -188,7 +188,7 @@ pub fn patient() -> Settings {
 /// A server with one chunk of stone.
 pub fn server(settings: Settings, mods: Mods) -> Server {
     let world = World::new(Grid::new(Rules::all_solid(DEFAULT_MAX_REFINED)));
-    let mut server = Server::new(world, settings, |_| mover(middle(chunk(0))));
+    let mut server = Server::new(world, settings, ABILITIES, |_, _, _| Some(middle(chunk(0))));
     server.insert_chunk(chunk(0), Chunk::uniform(STONE));
     server.use_mods(mods).unwrap();
     server

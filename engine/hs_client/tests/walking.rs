@@ -24,7 +24,7 @@ use hs_net::{
     memory::{Link, pair},
 };
 use hs_server::{Caller, Failure, Server, ServerThread, Settings, Transaction, World};
-use hs_sim::movement::{Abilities, Body, Input, Mover, Target};
+use hs_sim::movement::{Abilities, Input, Target};
 use hs_world::{
     chunk::{Chunk, Solid},
     grid::{ChunkChange, Grid, Rules, Snapshot},
@@ -183,11 +183,13 @@ fn server(together: bool) -> Server {
         max_refined: MAX_REFINED,
         materials: materials(),
     }));
-    let mut server = Server::new(world, Settings::default(), move |PlayerId(player)| {
+    let spawn = move |PlayerId(player), _: &World, _: &Abilities| {
         let space = SpaceId(if together { 1 } else { player as u32 });
         let x = if together { player as f64 * 3.0 } else { 0.0 };
-        Mover::new(space, Body::new(dvec3(x + 0.5, 8.0, 0.5)), ABILITIES).unwrap()
-    });
+        let pos = dvec3(x + 0.5, 8.0, 0.5);
+        Some(InSpace { space, pos })
+    };
+    let mut server = Server::new(world, Settings::default(), ABILITIES, spawn);
     server.register("test:work".parse().unwrap(), work);
     for at in spaces(together).into_iter().flat_map(all_chunks) {
         server.insert_chunk(at, terrain(at.pos));

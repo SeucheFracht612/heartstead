@@ -13,10 +13,10 @@ use hs_net::{
     clock::Clock,
     connection::{Connection, Kind},
     memory::{Link, MemoryConnection, pair},
-    message::{self, Refusal, Step, ToClient, ToServer, Update, VERSION},
+    message::{self, Answer, Refusal, Step, ToClient, ToServer, Update, VERSION},
 };
-use hs_server::{Caller, Server, Settings, World, WriteError};
-use hs_sim::movement::{Abilities, BadMover, Input, Mover, Target};
+use hs_server::{Caller, Server, Settings, Transaction, World, WriteError};
+use hs_sim::movement::{Abilities, BadAbility, BadMover, Flight, Input, Mover, Target};
 use hs_world::{
     chunk::Chunk,
     grid::{DEFAULT_MAX_REFINED, Grid, Rules},
@@ -49,16 +49,27 @@ fn target(x: i64, y: i64, z: i64) -> Target {
 }
 
 /// Alice stands in the middle, everybody else 10 m further along x.
-fn spawn(player: PlayerId) -> Mover {
+fn place(player: PlayerId) -> InSpace<DVec3> {
     let x = if player == ALICE { 0.5 } else { 10.5 };
-    mover(here(dvec3(x, 0.0, 0.5)))
+    here(dvec3(x, 0.0, 0.5))
+}
+
+fn spawn(player: PlayerId) -> Mover {
+    mover(place(player))
 }
 
 /// Air above and stone below a height of 0.
 fn server() -> Server {
+    server_with(|player, _, _| Some(place(player)))
+}
+
+fn server_with(
+    spawn: impl FnMut(PlayerId, &World, &Abilities) -> Option<InSpace<DVec3>> + Send + 'static,
+) -> Server {
     let mut server = Server::new(
         World::new(Grid::new(Rules::all_solid(DEFAULT_MAX_REFINED))),
         Settings::default(),
+        ABILITIES,
         spawn,
     );
     for index in 0..4 * 4 * 2 {
@@ -313,7 +324,10 @@ fn commands_can_change_players_and_failing_takes_it_back() {
     );
     assert_eq!(
         impossible,
-        Err(WriteError::Mover(BadMover::Ability("width")))
+        Err(WriteError::Mover(BadMover::Ability(BadAbility {
+            name: "width",
+            problem: "it is out of its range"
+        })))
     );
     assert_eq!(
         server.world().players.get(ALICE).unwrap().abilities(),
@@ -359,4 +373,94 @@ fn whoever_leaves_is_gone_at_once() {
         .collect();
     assert_eq!(left, [(ALICE, spawn(ALICE))]);
     alice.update();
+}
+
+#[test]
+fn everyone_can_do_something_new_at_once_and_whoever_flies_goes_on() {
+    let mut server = server();
+    let mut alice = Client::new(&mut server, ALICE);
+    let mut bob = Client::new(&mut server, BOB);
+    server.tick();
+    let _ = [&mut alice, &mut bob].map(Client::update);
+    let flying = Some(Flight {
+        speed: 7.0,
+        sprint_speed: 70.0,
+    });
+    let fly = |change: &mut Transaction| {
+        change.set_abilities(
+            ALICE,
+            Abilities {
+                flying,
+                ..ABILITIES
+            },
+        )
+    };
+    server.transact(fly).unwrap();
+    let fast = Abilities {
+        speed: 20.0,
+        ..ABILITIES
+    };
+    server.set_abilities(fast).unwrap();
+    server.tick();
+    let told = [&mut alice, &mut bob].map(|client| client.update().you.abilities);
+    assert_eq!(told, [Some(Abilities { flying, ..fast }), Some(fast)]);
+    let mut carol = Client::new(&mut server, PlayerId(3));
+    server.tick();
+    assert_eq!(carol.update().you.abilities, Some(fast));
+
+    let impossible = Abilities { width: 0.3, ..fast };
+    assert!(server.set_abilities(impossible).is_err());
+    server.tick();
+    assert_eq!(bob.update().you.abilities, None);
+}
+
+#[test]
+fn whoever_has_no_place_yet_waits_and_loses_nothing() {
+    let is_open = Arc::new(Mutex::new(false));
+    let door = is_open.clone();
+    let mut server = server_with(move |player, world: &World, abilities: &Abilities| {
+        assert_eq!(abilities, &ABILITIES);
+        assert!(world.players.get(player).is_none());
+        (player == ALICE || *door.lock().unwrap()).then(|| place(player))
+    });
+    let seen = with_dig(&mut server);
+    let mut alice = Client::new(&mut server, ALICE);
+    let mut bob = Client::new(&mut server, BOB);
+    // Somebody else with the same name, and somebody who does not wait for long.
+    let mut twin = Client::new(&mut server, BOB);
+    let gone = Client::new(&mut server, PlayerId(3));
+    bob.say(
+        Kind::Reliable,
+        &ToServer::Look {
+            radius: 1,
+            height: 1,
+        },
+    );
+    bob.command(0, None);
+    for _ in 0..3 {
+        server.tick();
+        alice.update();
+        assert_eq!(bob.connection.receive().unwrap(), None);
+    }
+    let (_, goodbye) = twin.connection.receive().unwrap().unwrap();
+    let reason = "this player is already here".to_owned();
+    assert_eq!(message::read(&goodbye), Ok(ToClient::Goodbye(reason)));
+    assert_eq!(server.world().players.iter().count(), 1);
+    drop(gone);
+    server.tick();
+    *is_open.lock().unwrap() = true;
+    server.tick();
+    let players: Vec<_> = server.world().players.iter().map(|(id, _)| id).collect();
+    assert_eq!(players.len(), 2);
+    let update = bob.update();
+    assert_eq!(update.you.body.at, place(BOB).pos);
+    assert_eq!(
+        update.answers,
+        [Answer {
+            number: 1,
+            result: Ok(())
+        }]
+    );
+    assert!(!update.entered.is_empty());
+    assert_eq!(seen.lock().unwrap().len(), 1);
 }

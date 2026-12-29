@@ -59,7 +59,7 @@ fn a_broken_file() {
     check(
         problems("[materials.x]\n[patch.block.x]\n[property.item.x]"),
         &[
-            "1: materials: there is no such field here, only `material`, `merge`, `patch`, `property`, `state`",
+            "1: materials: there is no such field here, only `material`, `merge`, `patch`, `player`, `property`, `state`",
             "2: patch.block: there is no such field here, only `material`",
             "3: property.item: there is no such field here, only `material`",
         ],
@@ -609,4 +609,98 @@ fields.raw.type = "bytes"
         }
     }
     assert!(broken > 10_000, "{broken}");
+}
+
+/// The fields of players that fit to each other, except for these.
+fn player_with(other: &[(&str, &str)]) -> String {
+    let fields = [
+        ("width", "0.625"),
+        ("height", "1.75"),
+        ("crouched_height", "1.25"),
+        ("eyes", "1.625"),
+        ("speed", "5"),
+        ("sprint_speed", "8"),
+        ("crouch_speed", "2"),
+        ("ground_acceleration", "60"),
+        ("air_acceleration", "12"),
+        ("gravity", "28"),
+        ("jump_speed", "8.4"),
+        ("max_fall", "60"),
+        ("step", "0.5625"),
+        ("mantle", "1.6875"),
+        ("mantle_speed", "4.5"),
+        ("reach", "5"),
+    ];
+    let line = |(name, value)| {
+        let other = other.iter().find(|(other, _)| *other == name);
+        format!("{name} = {}\n", other.map_or(value, |(_, value)| *value))
+    };
+    "[player]\n".to_owned() + &fields.map(line).concat()
+}
+
+#[test]
+fn broken_players() {
+    assert_eq!(
+        problems("[player]\nspeed = 5\nweight = 3")[0]
+            .split_once(", only")
+            .unwrap()
+            .0,
+        "3: player.weight: there is no such field here"
+    );
+    check(
+        problems("player = 7"),
+        &["1: player: expected a table, found 7"],
+    );
+    let size = "expected a size of up to 4 m, in steps of 1/1024 m";
+    let length = "expected a length from 0 to 4 m";
+    let speed = "expected a speed from 0 to 100 m/s";
+    let acceleration = "expected an acceleration from 0 to 10000 m/s²";
+    for (line, name, value, expected) in [
+        (2, "width", "0.3", size),
+        (3, "height", "0", size),
+        (3, "height", "4.5", size),
+        (4, "crouched_height", "\"low\"", size),
+        (5, "eyes", "-1", length),
+        (6, "speed", "101", speed),
+        (7, "sprint_speed", "-1", speed),
+        (9, "ground_acceleration", "20_000", acceleration),
+        (11, "gravity", "-28.0", acceleration),
+        (13, "max_fall", "100.5", speed),
+        (14, "step", "5", length),
+        (
+            16,
+            "mantle_speed",
+            "0",
+            "expected a speed of more than 0 and up to 100 m/s",
+        ),
+        (17, "reach", "1001", "expected a length from 0 to 1000 m"),
+    ] {
+        let start = format!("{line}: player.{name}: {expected}, found ");
+        let problems = problems(&player_with(&[(name, value)]));
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].starts_with(&start), "{problems:?}");
+    }
+    // Every value is possible, but not together.
+    check(
+        problems(&player_with(&[("crouched_height", "2")])),
+        &["4: player.crouched_height: nobody can be higher while crouching than while standing"],
+    );
+    let eyes = "player.eyes: the eyes have to be inside the body, also while crouching";
+    check(
+        problems(&player_with(&[("eyes", "1.8")])),
+        &[&format!("5: {eyes}")],
+    );
+    check(
+        problems(&player_with(&[("eyes", "0.4")])),
+        &[&format!("5: {eyes}")],
+    );
+    // A table can only stand in a file once, but a mod has several files.
+    let mut twice = source("a", "", "[player]\nspeed = 5\nreach = 1");
+    let other = "[player]\nreach = 2".to_owned();
+    twice.files.insert("data/y.toml".to_owned(), other);
+    let problems = Content::resolve(vec![twice]).unwrap_err();
+    assert_eq!(
+        problems.to_string(),
+        "mods/a/data/y.toml:2: player.reach: the same mod sets this in mods/a/data/x.toml:3"
+    );
 }

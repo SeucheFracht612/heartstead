@@ -7,7 +7,7 @@ use hs_core::{
     pos::{ChunkPos, InSpace, LocalPos, MICRO_SIZE, MicroPos, SpaceId, VoxelPos, WORLD_LIMIT},
     rng::{Rng, Seed},
 };
-use hs_sim::movement::{Abilities, BadMover, Body, Flight, Input, Mover, STEP, Target};
+use hs_sim::movement::{Abilities, Ability, BadMover, Body, Flight, Input, Mover, STEP, Target};
 use hs_world::{
     chunk::{Brick, Chunk, Solid},
     grid::{DEFAULT_MAX_REFINED, Grid, Rules},
@@ -1258,6 +1258,21 @@ fn impossible_players_are_refused() {
             assert!(refused(change, value), "{value}");
         }
     }
+    // Nothing is missing, and every name is that of its field.
+    let numbers = Abilities::from_fn(|ability| {
+        let index = Ability::ALL.iter().position(|it| it.name == ability.name);
+        index.unwrap() as f64
+    });
+    let text = format!("{numbers:#?}");
+    for (index, Ability { name, .. }) in Ability::ALL.iter().enumerate() {
+        assert!(
+            text.contains(&format!("\n    {name}: {index}.0,")),
+            "{text}"
+        );
+    }
+    let flying = "\n    flying: None,\n";
+    assert_eq!(text.lines().count(), Ability::ALL.len() + 3);
+    assert!(text.contains(flying), "{text}");
     assert!(
         refused(|a, n| a.crouched_height = n, 1.875),
         "higher than standing"

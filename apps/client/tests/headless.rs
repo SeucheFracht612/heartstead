@@ -15,7 +15,7 @@ use client::{
     game::{Game, Settings},
     inspector::{self, Line},
     reload::{Loaded, Watcher},
-    sandbox::{ABILITIES, FLYING},
+    sandbox::FLYING,
     scene::SITES,
     terrain::{STONE, Terrain},
     tools::Size,
@@ -395,7 +395,7 @@ impl Edited {
         let name = format!("{name}-{}", process::id());
         let new = Self(Path::new(env!("CARGO_TARGET_TMPDIR")).join(name));
         fs::create_dir_all(new.0.join("sandbox/data")).unwrap();
-        for file in ["mod.toml", MATERIALS] {
+        for file in ["mod.toml", MATERIALS, PLAYER] {
             new.write(file, new.original(file));
         }
         new
@@ -421,6 +421,7 @@ impl Drop for Edited {
 }
 
 const MATERIALS: &str = "data/materials.toml";
+const PLAYER: &str = "data/player.toml";
 
 #[test]
 fn mods_can_be_edited_while_the_game_runs() {
@@ -485,8 +486,16 @@ fn mods_can_be_edited_while_the_game_runs() {
     };
     falls(&mut game);
 
+    // The player is there already, and jumps higher from now on.
+    let text = String::from_utf8(mods.original(PLAYER)).unwrap();
+    mods.write(PLAYER, text.replace("jump_speed = 8.4", "jump_speed = 12"));
+    game.play_until("they jump higher", |client| {
+        let player = client.game().player().unwrap();
+        player.abilities().jump_speed == 12.0
+    });
+
     // Whatever is wrong, the game goes on, and says why it does so with the mods from before.
-    let nonsense: [(&str, &[u8], &str); 3] = [
+    let nonsense: [(&str, &[u8], &str); 4] = [
         ("server.wasm", b"nonsense", "server.wasm"),
         (NEW, b"[material.amber]\ncolor = 1", "new.toml:2"),
         (
@@ -494,6 +503,7 @@ fn mods_can_be_edited_while_the_game_runs() {
             b"[material.glass]\ncolor = \"#ffffff\"",
             "`sandbox:amber` is gone",
         ),
+        (PLAYER, b"[player]\nspeed = 5", "`reach` is missing"),
     ];
     // Without the overlay, there is only the cross.
     game.client.input(Input::ToggleOverlay);
@@ -1148,7 +1158,8 @@ fn the_eyes_follow_the_player_but_not_at_once() {
     game.live_for(0.5);
     let eyes = |game: &Tester| game.client.game().eyes().unwrap().pos.y - game.feet().y;
     let standing = eyes(&game);
-    assert!((standing - ABILITIES.eyes).abs() < 0.01, "{standing}");
+    let abilities = *game.client.game().player().unwrap().abilities();
+    assert!((standing - abilities.eyes).abs() < 0.01, "{standing}");
     game.hold(Hold::Crouch, true);
     // Exactly one step, so that the player crouches.
     for _ in 0..2 {
@@ -1158,7 +1169,7 @@ fn the_eyes_follow_the_player_but_not_at_once() {
     assert!(game.client.game().player().unwrap().body().crouched);
     assert!(eyes(&game) > standing - 0.4, "they jumped down");
     game.live_for(0.5);
-    let lower = ABILITIES.height - ABILITIES.crouched_height;
+    let lower = abilities.height - abilities.crouched_height;
     let crouched = standing - eyes(&game);
     assert!((crouched - lower).abs() < 0.01, "{crouched}");
 }

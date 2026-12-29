@@ -197,14 +197,14 @@ mod tests {
         rng::{Rng, Seed},
     };
     use hs_server::{Server, Settings, World};
-    use hs_sim::movement::{Abilities, Body};
+    use hs_sim::movement::Abilities;
     use hs_world::{
         chunk::{Brick, Chunk},
         grid::{DEFAULT_MAX_REFINED, Rules},
     };
 
     use super::*;
-    use crate::sandbox::{self, ABILITIES};
+    use crate::testing::player_at;
 
     const STONE: MaterialId = MaterialId(1);
     const DIRT: MaterialId = MaterialId(2);
@@ -232,7 +232,8 @@ mod tests {
             let at = here(ChunkPos::new(x, y, z).unwrap());
             world.grid.insert(at, Chunk::uniform(MaterialId::AIR));
         }
-        Server::new(world, Settings::default(), |_| sandbox::spawn())
+        let abilities = *player(DVec3::ZERO).abilities();
+        Server::new(world, Settings::default(), abilities, |_, _, _| None)
     }
 
     fn material(grid: &Grid, at: InSpace<VoxelPos>, micro: MicroPos) -> MaterialId {
@@ -277,8 +278,10 @@ mod tests {
     }
 
     fn player(eyes: DVec3) -> Mover {
-        let body = Body::new(eyes - DVec3::Y * ABILITIES.eyes);
-        Mover::new(SpaceId::DEFAULT, body, ABILITIES).unwrap()
+        let mut player = player_at(here(eyes));
+        let feet = eyes - DVec3::Y * player.abilities().eyes;
+        player.place(here(feet)).unwrap();
+        player
     }
 
     #[test]
@@ -310,7 +313,7 @@ mod tests {
                 misses += 1;
                 let nearest = first.map_or(9.0, |i| f64::from(i) * TINY);
                 assert!(
-                    nearest > ABILITIES.reach - 0.1,
+                    nearest > player(eyes).abilities().reach - 0.1,
                     "it is only {nearest} m away"
                 );
                 continue;
@@ -360,7 +363,7 @@ mod tests {
         let grid = &server.world().grid;
         let everywhere = Abilities {
             reach: 100.0,
-            ..ABILITIES
+            ..*player(DVec3::ZERO).abilities()
         };
         let (mut near, mut far) = (0, 0);
         for _ in 0..5000 {

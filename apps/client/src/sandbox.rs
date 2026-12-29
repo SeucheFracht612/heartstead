@@ -1,36 +1,14 @@
-//! The rules to test the engine with: what a player can do, and which commands there are. The
-//! real ones will be mods.
+//! The commands to test the engine with. The real ones will be mods.
 
 use hs_client::Change;
-use hs_core::{id::Name, pos::InSpace};
+use hs_core::id::Name;
 use hs_server::{Caller, Failure, Server, Transaction};
-use hs_sim::movement::{Abilities, Body, Flight, Mover, Target};
+use hs_sim::movement::{Abilities, Flight, Mover, Target};
 use hs_world::{grid::Grid, material::MaterialId};
 
 use crate::{
     scene,
     tools::{self, Part, RADIUS, SIZES, Size},
-};
-
-pub const ABILITIES: Abilities = Abilities {
-    width: 0.625,
-    height: 1.75,
-    crouched_height: 1.25,
-    eyes: 1.625,
-    speed: 5.0,
-    sprint_speed: 8.0,
-    crouch_speed: 2.0,
-    ground_acceleration: 60.0,
-    air_acceleration: 12.0,
-    gravity: 28.0,
-    // 1.25 m high.
-    jump_speed: 8.4,
-    max_fall: 60.0,
-    step: 9.0 / 16.0,
-    mantle: 1.0 + 11.0 / 16.0,
-    mantle_speed: 4.5,
-    reach: 5.0,
-    flying: None,
 };
 
 /// The slowest and fastest flight, in metres per second.
@@ -116,12 +94,6 @@ impl Request {
     }
 }
 
-/// A new player at the first site.
-pub fn spawn() -> Mover {
-    let InSpace { space, pos } = scene::site(0).expect("there is a first site");
-    Mover::new(space, Body::new(pos), ABILITIES).expect("the first site is a normal place")
-}
-
 pub fn register(server: &mut Server) {
     let mut add = |name: &str, handler: fn(&mut Transaction, &Caller, &[u8]) -> _| {
         server.register(name.parse().expect("this is a name"), handler);
@@ -188,9 +160,10 @@ fn fly(change: &mut Transaction, caller: &Caller, content: &[u8]) -> Result<(), 
             })
         }
     };
+    let player = change.players().get(caller.player);
     let abilities = Abilities {
         flying,
-        ..ABILITIES
+        ..*player.ok_or("the player has left")?.abilities()
     };
     Ok(change.set_abilities(caller.player, abilities)?)
 }
@@ -210,7 +183,7 @@ mod tests {
     use glam::DVec3;
     use hs_core::{
         id::PlayerId,
-        pos::{ChunkPos, MicroPos, VoxelPos},
+        pos::{ChunkPos, InSpace, MicroPos, VoxelPos},
     };
     use hs_net::{
         clock::Clock,
@@ -224,6 +197,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::testing::player_at;
 
     const STONE: MaterialId = MaterialId(1);
     /// Not solid.
@@ -238,6 +212,11 @@ mod tests {
 
     const PLAYER: PlayerId = PlayerId(7);
 
+    /// A new player at the first site.
+    fn spawn() -> Mover {
+        player_at(scene::site(0).unwrap())
+    }
+
     /// Around the first site, there is nothing but air. One player is there.
     fn server() -> Server {
         let mut world = World::new(Grid::new(rules()));
@@ -251,7 +230,12 @@ mod tests {
             };
             world.grid.insert(at, Chunk::uniform(MaterialId::AIR));
         }
-        let mut server = Server::new(world, Settings::default(), |_| spawn());
+        let mut server = Server::new(
+            world,
+            Settings::default(),
+            *spawn().abilities(),
+            |_, _, _| scene::site(0),
+        );
         let (ours, theirs) = pair(&Clock::manual(), Link::default());
         server.connect(Box::new(theirs));
         let _client = hs_client::Client::connect(Box::new(ours), PLAYER, rules().materials);
@@ -441,6 +425,6 @@ mod tests {
         }
         assert!(player(&server).abilities().flying.is_some());
         run(&mut server, &Request::Fly(None)).unwrap();
-        assert_eq!(player(&server).abilities(), &ABILITIES);
+        assert_eq!(player(&server).abilities(), spawn().abilities());
     }
 }

@@ -2,6 +2,7 @@
 
 use std::{collections::BTreeSet, fmt, mem, sync::Arc, time::Duration};
 
+use glam::DVec3;
 use hs_core::{
     id::{Name, PlayerId},
     jobs::JobPool,
@@ -12,7 +13,7 @@ use hs_net::{
     connection::Connection,
     message::{Answer, Refusal, ToClient, ToServer},
 };
-use hs_sim::movement::{Mover, Target};
+use hs_sim::movement::{Abilities, BadAbility, Body, Mover, Target};
 use hs_world::{
     chunk::Chunk,
     encode::Codec,
@@ -115,12 +116,13 @@ const MAX_COMMANDS: usize = 1 << 16;
 
 type Handler = Box<dyn FnMut(&mut Transaction, &Caller, &[u8]) -> Result<(), Failure> + Send>;
 
-type Spawn = Box<dyn FnMut(PlayerId) -> Mover + Send>;
+type Spawn = Box<dyn FnMut(PlayerId, &World, &Abilities) -> Option<InSpace<DVec3>> + Send>;
 
 /// Owns the world. Nothing else can change it.
 pub struct Server {
     world: World,
     settings: Settings,
+    abilities: Abilities,
     spawn: Spawn,
     /// By number. Without a handler, it belongs to a mod.
     commands: Vec<(Name, Option<Handler>)>,
@@ -134,13 +136,20 @@ pub struct Server {
 }
 
 impl Server {
-    /// `spawn` decides where new players appear and what they can do.
+    /// `spawn` decides where someone new appears, who can do this. Without a place, they wait, and
+    /// it is asked again in the next tick.
+    ///
+    /// # Panics
+    /// If nobody can have these abilities.
     pub fn new(
         world: World,
         settings: Settings,
-        spawn: impl FnMut(PlayerId) -> Mover + Send + 'static,
+        abilities: Abilities,
+        spawn: impl FnMut(PlayerId, &World, &Abilities) -> Option<InSpace<DVec3>> + Send + 'static,
     ) -> Self {
+        abilities.check().expect("somebody can be like this");
         Self {
+            abilities,
             spawn: Box::new(spawn),
             codec: Codec::new(world.grid.rules().clone()),
             world,
@@ -203,6 +212,25 @@ impl Server {
         }
         mods.take_over(mem::take(&mut self.mods));
         self.mods = mods;
+        Ok(())
+    }
+
+    /// Changes what every player can do, also those who are here already. Whoever flies goes on
+    /// flying. If this fails, nothing changes.
+    pub fn set_abilities(&mut self, abilities: Abilities) -> Result<(), BadAbility> {
+        abilities.check()?;
+        if abilities == self.abilities {
+            return Ok(());
+        }
+        self.abilities = abilities;
+        for mover in self.world.players.iter_mut() {
+            let flying = mover.abilities().flying;
+            let new = Abilities {
+                flying,
+                ..abilities
+            };
+            (mover.set_abilities(new)).expect("both parts are possible, and do not affect others");
+        }
         Ok(())
     }
 
@@ -333,6 +361,7 @@ impl Server {
     }
 
     fn read_messages(&mut self, who: usize) {
+        self.let_in(who);
         for _ in 0..self.settings.messages_per_tick {
             let result = match self.sessions[who].receive() {
                 Ok(None) => break,
@@ -350,17 +379,15 @@ impl Server {
         let session = &mut self.sessions[who];
         match message {
             ToServer::Hello { player, .. } => {
-                if self.world.players.get(player).is_some() {
+                session.introduce(player);
+                let others = self.sessions.iter().enumerate();
+                let mut others = others.filter(|(index, _)| *index != who);
+                if self.world.players.get(player).is_some()
+                    || others.any(|(_, other)| other.arriving() == Some(player))
+                {
                     return Err(End::Taken);
                 }
-                self.world.join(player, (self.spawn)(player));
-                session.introduce(player);
-                let commands = self.commands.iter().map(|(name, _)| name.clone());
-                session.send(&ToClient::Welcome {
-                    time: self.world.time,
-                    commands: commands.collect(),
-                    max_refined: self.world.grid.rules().max_refined as u32,
-                });
+                self.let_in(who);
             }
             ToServer::Look { radius, height } => {
                 let Settings {
@@ -392,6 +419,27 @@ impl Server {
             }
         }
         Ok(())
+    }
+
+    /// Welcomes a newcomer as soon as there is a place for them.
+    fn let_in(&mut self, who: usize) {
+        let session = &mut self.sessions[who];
+        let Some(player) = session.arriving() else {
+            return;
+        };
+        let Some(place) = (self.spawn)(player, &self.world, &self.abilities) else {
+            return;
+        };
+        let mover = Mover::new(place.space, Body::new(place.pos), self.abilities);
+        self.world
+            .join(player, mover.expect("somebody can be there"));
+        session.let_in();
+        let commands = self.commands.iter().map(|(name, _)| name.clone());
+        session.send(&ToClient::Welcome {
+            time: self.world.time,
+            commands: commands.collect(),
+            max_refined: self.world.grid.rules().max_refined as u32,
+        });
     }
 
     /// The steps and commands of one player that can happen in this tick.

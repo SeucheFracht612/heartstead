@@ -1209,6 +1209,7 @@ name = "hs_mod"
 version = "0.1.0"
 dependencies = [
  "hs_core",
+ "hs_sim",
  "hs_world",
  "semver",
  "thiserror 2.0.27",

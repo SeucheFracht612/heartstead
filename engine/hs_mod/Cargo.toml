@@ -12,6 +12,7 @@ wasm = ["dep:wasmtime"]
 
 [dependencies]
 hs_core.workspace = true
+hs_sim.workspace = true
 hs_world.workspace = true
 semver.workspace = true
 thiserror.workspace = true

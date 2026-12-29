@@ -30,7 +30,7 @@ use hs_world::{
     material::{MaterialId, Materials},
 };
 
-use common::{middle, mover};
+use common::{ABILITIES, middle};
 
 fn chunk(x: i64, y: i64, z: i64) -> InSpace<ChunkPos> {
     InSpace {
@@ -75,7 +75,9 @@ fn server(settings: Settings) -> Server {
         materials: Arc::new(Materials::new([true; MATERIALS])),
     };
     let world = World::new(Grid::new(rules));
-    let mut server = Server::new(world, settings, |_| mover(middle(chunk(0, 0, 0))));
+    let mut server = Server::new(world, settings, ABILITIES, |_, _, _| {
+        Some(middle(chunk(0, 0, 0)))
+    });
     server.register("test:go".parse().unwrap(), |change, caller, content| {
         let mut numbers = content.as_chunks().0.iter().map(|n| i64::from_le_bytes(*n));
         let [space, x, y, z] = [(); 4].map(|()| numbers.next().unwrap());

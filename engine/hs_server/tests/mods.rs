@@ -25,7 +25,7 @@ use hs_server::{
     BadCommands, Call, Caller, Code, Failure, Fault, Mods, Server, ServerThread, Settings,
     Transaction, World, WriteError,
 };
-use hs_sim::movement::Input;
+use hs_sim::movement::{Abilities, Input};
 use hs_world::{
     chunk::Chunk,
     grid::{EditError, Grid},
@@ -33,8 +33,8 @@ use hs_world::{
 };
 
 use common::{
-    Heard, SAND, STONE, WOOD, chunk, content, content_with, listener, middle, mods, mods_with,
-    names, patient, script, server, set, voxel,
+    ABILITIES, Heard, SAND, STONE, WOOD, chunk, content, content_with, listener, middle, mods,
+    mods_with, names, patient, script, server, set, voxel,
 };
 
 const ALICE: PlayerId = PlayerId(1);
@@ -741,8 +741,16 @@ fn a_running_server_can_get_new_mods() {
         }
     };
     wait_for("old: no");
-    thread.use_mods(mods(vec![code("new")]));
+    let fast = Abilities {
+        speed: 20.0,
+        ..ABILITIES
+    };
+    thread.use_mods(mods(vec![code("new")]), fast);
     let mut server = thread.stop();
+    let _client = Client::new(&mut server);
+    server.tick();
+    let alice = server.world().players.get(ALICE).unwrap();
+    assert_eq!(alice.abilities(), &fast);
     set(&mut server, 2, WOOD);
     server.tick();
     assert_eq!(server.mods()[0].last.as_deref(), Some("new: no"));

@@ -11,6 +11,7 @@ use std::{
 };
 
 use hs_net::{clock::Clock, connection::Connection};
+use hs_sim::movement::Abilities;
 
 use crate::{
     mods::{ModStatus, Mods},
@@ -33,7 +34,7 @@ pub struct ServerThread {
 
 enum Request {
     Connect(Box<dyn Connection>),
-    UseMods(Box<Mods>),
+    UseMods(Box<Mods>, Abilities),
     Stop,
 }
 
@@ -57,11 +58,12 @@ impl ServerThread {
         let _ = self.requests.send(Request::Connect(connection));
     }
 
-    /// See [`Server::use_mods`]. This happens between two ticks. If it fails, that is only in the
-    /// log.
-    pub fn use_mods(&self, mods: Mods) {
+    /// See [`Server::use_mods`] and [`Server::set_abilities`]. This happens between two ticks. If
+    /// it fails, that is only in the log.
+    pub fn use_mods(&self, mods: Mods, abilities: Abilities) {
+        let request = Request::UseMods(Box::new(mods), abilities);
         // On failure, the server has crashed, and its clients know.
-        let _ = self.requests.send(Request::UseMods(Box::new(mods)));
+        let _ = self.requests.send(request);
     }
 
     /// How all mods that have code were doing a moment ago.
@@ -97,9 +99,12 @@ fn run(mut server: Server, requests: Receiver<Request>, mods: &Mutex<Vec<ModStat
         loop {
             match requests.try_recv() {
                 Ok(Request::Connect(connection)) => server.connect(connection),
-                Ok(Request::UseMods(mods)) => {
+                Ok(Request::UseMods(mods, abilities)) => {
                     if let Err(error) = server.use_mods(*mods) {
                         tracing::error!("the new mods cannot be used: {error}");
+                    }
+                    if let Err(error) = server.set_abilities(abilities) {
+                        tracing::error!("nobody can have the new abilities: {error}");
                     }
                 }
                 Err(TryRecvError::Empty) => break,
