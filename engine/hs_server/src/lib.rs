@@ -3,6 +3,7 @@
 //! It does not know what any command means. Handlers are registered from outside.
 
 mod copy;
+mod loader;
 mod pace;
 mod server;
 mod session;

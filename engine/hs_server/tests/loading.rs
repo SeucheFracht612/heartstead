@@ -1,0 +1,576 @@
+//! Chunks appear around players, disappear behind them, and never lose a change.
+
+use std::{
+    collections::BTreeMap,
+    sync::{
+        Arc, Condvar, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+use hs_core::{
+    id::PlayerId,
+    jobs::JobPool,
+    pos::{ChunkPos, InSpace, LocalPos, SpaceId, VoxelPos},
+    rng::{Rng, Seed},
+};
+use hs_net::{
+    clock::Clock,
+    connection::{Connection, Kind},
+    memory::{Link, MemoryConnection, pair},
+    message::{self, ToServer, VERSION, View},
+};
+use hs_server::{Server, Settings, World, WriteError};
+use hs_world::{
+    chunk::{Brick, Chunk, Solid},
+    grid::Grid,
+    material::MaterialId,
+};
+
+fn chunk(x: i64, y: i64, z: i64) -> InSpace<ChunkPos> {
+    InSpace {
+        space: SpaceId::DEFAULT,
+        pos: ChunkPos::new(x, y, z).unwrap(),
+    }
+}
+
+fn voxel(at: InSpace<ChunkPos>, index: usize) -> InSpace<VoxelPos> {
+    InSpace {
+        space: at.space,
+        pos: at.pos.voxel(LocalPos::from_index(index).unwrap()),
+    }
+}
+
+/// What a chunk looks like before anyone changes it. Different everywhere.
+fn natural(at: InSpace<ChunkPos>) -> Chunk {
+    let (x, y, z) = (at.pos.x(), at.pos.y(), at.pos.z());
+    let number = x * 31 + y * 7 + z * 101;
+    let solids: Vec<_> = (0..LocalPos::COUNT as i64)
+        .map(|i| MaterialId((1 + (number + i / 999).rem_euclid(50)) as u16))
+        .collect();
+    Chunk::from_solids(&solids)
+}
+
+/// A server without any chunks, and with room for one refined voxel per chunk.
+fn server(settings: Settings) -> Server {
+    let world = World {
+        grid: Grid::new(1),
+        ..World::default()
+    };
+    Server::new(world, settings)
+}
+
+struct Player {
+    connection: MemoryConnection,
+    view: View,
+}
+
+impl Player {
+    fn new(server: &mut Server, number: u128, view: View) -> Self {
+        let (ours, theirs) = pair(&Clock::real(), Link::default());
+        server.connect(Box::new(theirs));
+        let mut player = Self {
+            connection: ours,
+            view,
+        };
+        player.say(&ToServer::Hello {
+            version: VERSION,
+            player: PlayerId(number),
+        });
+        player.look(view);
+        player
+    }
+
+    fn say(&mut self, message: &ToServer) {
+        let bytes = message::write(message);
+        self.connection.send(Kind::Reliable, bytes).unwrap();
+    }
+
+    fn look(&mut self, view: View) {
+        self.view = view;
+        self.say(&ToServer::Look(view));
+    }
+
+    /// Throws away everything that the server has sent.
+    fn listen(&mut self) {
+        while self.connection.receive().unwrap().is_some() {}
+    }
+
+    /// Everything that it can see.
+    fn sees(&self) -> Vec<InSpace<ChunkPos>> {
+        let InSpace { space, pos } = self.view.center;
+        let (radius, height) = (i64::from(self.view.radius), i64::from(self.view.height));
+        let mut all = vec![];
+        for x in -radius..=radius {
+            for y in -height..=height {
+                for z in -radius..=radius {
+                    all.extend(pos.offset(x, y, z).map(|pos| InSpace { space, pos }));
+                }
+            }
+        }
+        all
+    }
+
+    fn is_near(&self, at: InSpace<ChunkPos>, margin: i64) -> bool {
+        let (center, pos) = (self.view.center.pos, at.pos);
+        let radius = i64::from(self.view.radius) + margin;
+        let height = i64::from(self.view.height) + margin;
+        self.view.center.space == at.space
+            && (center.x() - pos.x()).abs() <= radius
+            && (center.y() - pos.y()).abs() <= height
+            && (center.z() - pos.z()).abs() <= radius
+    }
+}
+
+fn view(center: InSpace<ChunkPos>, radius: u8, height: u8) -> View {
+    View {
+        center,
+        radius,
+        height,
+    }
+}
+
+fn tick(server: &mut Server, players: &mut [Player]) {
+    server.tick();
+    players.iter_mut().for_each(Player::listen);
+}
+
+/// Ticks until something is true.
+#[track_caller]
+fn tick_until(
+    server: &mut Server,
+    players: &mut [Player],
+    what: &str,
+    mut done: impl FnMut(&Server) -> bool,
+) {
+    let end = Instant::now() + Duration::from_secs(20);
+    while !done(server) {
+        assert!(Instant::now() < end, "it took too long until {what}");
+        tick(server, players);
+        std::thread::sleep(Duration::from_micros(200));
+    }
+}
+
+fn is_loaded(server: &Server, at: InSpace<ChunkPos>) -> bool {
+    server.world().grid.revision(at).is_some()
+}
+
+fn tick_until_all_is_loaded(server: &mut Server, players: &mut [Player]) {
+    let wanted: Vec<_> = players.iter().flat_map(Player::sees).collect();
+    tick_until(server, players, "everything is loaded", |server| {
+        wanted.iter().all(|&at| is_loaded(server, at))
+    });
+}
+
+#[test]
+fn random_players_always_find_the_world_as_it_was_left() {
+    let threads = (0..4).map(|seed| std::thread::spawn(move || random_players(seed)));
+    let threads: Vec<_> = threads.collect();
+    threads.into_iter().for_each(|t| t.join().unwrap());
+}
+
+fn random_players(seed: u64) {
+    let mut rng = Rng::new(Seed(seed));
+    let pool = JobPool::new(3, 1000).unwrap();
+    let mut server = server(Settings {
+        // Sometimes so little that only a single chunk arrives per tick.
+        load_time: Duration::from_micros(seed * 100),
+        ..Settings::default()
+    });
+    server.load_with(&pool, |at| Some(natural(at)));
+    let random_view = |rng: &mut Rng, wide: u32| {
+        let mut axis = |range: u32| i64::from(rng.below(range)) - i64::from(range / 2);
+        let center = chunk(axis(wide), axis(5), axis(wide));
+        view(center, rng.below(3) as u8, rng.below(3) as u8)
+    };
+    let mut players: Vec<_> = (0..3)
+        .map(|number| {
+            let view = random_view(&mut rng, 12);
+            Player::new(&mut server, number, view)
+        })
+        .collect();
+    // All changes so far.
+    let mut changes: BTreeMap<_, BTreeMap<usize, MaterialId>> = BTreeMap::new();
+    let content = |changes: &BTreeMap<_, BTreeMap<usize, MaterialId>>, at| {
+        let mut solids = vec![MaterialId::AIR; LocalPos::COUNT];
+        natural(at).read_solids(&mut solids);
+        for (&index, &material) in changes.get(&at).into_iter().flatten() {
+            solids[index] = material;
+        }
+        Chunk::from_solids(&solids)
+    };
+    for _ in 0..1500 {
+        if rng.below(40) == 0 {
+            let who = rng.below(3) as usize;
+            let view = random_view(&mut rng, 12);
+            players[who].look(view);
+        }
+        let known = changes.len();
+        for _ in 0..rng.below(4) {
+            // Also in places where nothing is loaded, which has to fail.
+            let who = &players[rng.below(3) as usize];
+            let sees = who.sees();
+            let at = sees[rng.below(sees.len() as u32) as usize];
+            let index = rng.below(LocalPos::COUNT as u32) as usize;
+            let material = MaterialId(100 + rng.below(100) as u16);
+            let loaded = is_loaded(&server, at);
+            let result: Result<bool, WriteError> =
+                server.transact(|change| change.set(voxel(at, index), material));
+            assert_eq!(result.is_ok(), loaded);
+            if loaded {
+                changes.entry(at).or_default().insert(index, material);
+            }
+        }
+        tick(&mut server, &mut players);
+        // Real ticks give the threads much more time than this.
+        std::thread::sleep(Duration::from_micros(100));
+        // Nothing that was changed may ever be seen without its changes.
+        if let Some((&at, _)) = changes.iter().nth(rng.below(1 + known as u32) as usize)
+            && let Some(chunk) = server.world().grid.chunk(at)
+        {
+            assert_eq!(chunk, &content(&changes, at));
+        }
+    }
+    assert!(changes.len() > 100, "{}", changes.len());
+
+    // When all is quiet, exactly what someone is near to is loaded.
+    tick_until_all_is_loaded(&mut server, &mut players);
+    let all: Vec<_> = (-20..20)
+        .flat_map(|x| (-10..10).flat_map(move |y| (-20..20).map(move |z| chunk(x, y, z))))
+        .collect();
+    let near: Vec<_> = players.iter().map(|player| player.view).collect();
+    tick_until(&mut server, &mut players, "the rest is gone", |server| {
+        let grid = &server.world().grid;
+        let mut far = all.iter().filter(|&&at| {
+            let near = near.iter().any(|&view| {
+                let (center, pos) = (view.center.pos, at.pos);
+                (center.x() - pos.x()).abs() <= i64::from(view.radius) + 2
+                    && (center.y() - pos.y()).abs() <= i64::from(view.height) + 2
+                    && (center.z() - pos.z()).abs() <= i64::from(view.radius) + 2
+            });
+            !near && grid.revision(at).is_some()
+        });
+        far.next().is_none()
+    });
+    // Everything that was ever changed is still there.
+    for &at in changes.keys() {
+        players[0].look(view(at, 0, 0));
+        // The way there takes several ticks, so the others help.
+        tick_until(&mut server, &mut players, "it is loaded", |s| {
+            is_loaded(s, at)
+        });
+        assert_eq!(server.world().grid.chunk(at), Some(&content(&changes, at)));
+    }
+}
+
+#[test]
+fn the_nearest_chunks_come_first_and_players_take_turns() {
+    let pool = JobPool::new(1, 1000).unwrap();
+    let mut server = server(Settings::default());
+    let asked = Arc::new(Mutex::new(vec![]));
+    let list = asked.clone();
+    server.load_with(&pool, move |at| {
+        list.lock().unwrap().push(at);
+        Some(Chunk::uniform(MaterialId(1)))
+    });
+    let mut players = vec![
+        Player::new(&mut server, 1, view(chunk(0, 0, 0), 4, 1)),
+        Player::new(&mut server, 2, view(chunk(100, 0, 0), 4, 1)),
+    ];
+    tick_until_all_is_loaded(&mut server, &mut players);
+    let asked = asked.lock().unwrap();
+    assert_eq!(asked.len(), 2 * 9 * 9 * 3, "each chunk is made once");
+    for player in &players {
+        let own = asked.iter().filter(|at| player.is_near(**at, 0));
+        // Those that are clearly closer than others are asked for before them.
+        let distances: Vec<_> = own
+            .map(|at| at.pos.distance_squared(player.view.center.pos))
+            .collect();
+        let first = &distances[..27];
+        assert!(first.iter().all(|&d| d <= 9), "{first:?}");
+        assert_eq!(distances[0], 0);
+    }
+    let start = asked.iter().take(100);
+    let of_first = start.filter(|at| at.pos.x() < 50).count();
+    assert_eq!(of_first, 50);
+}
+
+/// A door that a generator waits at.
+#[derive(Default)]
+struct Gate {
+    is_open: Mutex<bool>,
+    changed: Condvar,
+}
+
+impl Gate {
+    fn wait(&self) {
+        let open = self.is_open.lock().unwrap();
+        let _open = self.changed.wait_while(open, |open| !*open).unwrap();
+    }
+
+    fn open(&self) {
+        *self.is_open.lock().unwrap() = true;
+        self.changed.notify_all();
+    }
+}
+
+#[test]
+fn a_slow_generator_holds_up_nobody_and_old_wishes_are_dropped() {
+    let pool = JobPool::new(1, 1000).unwrap();
+    let mut server = server(Settings::default());
+    let gate = Arc::new(Gate::default());
+    let asked = Arc::new(Mutex::new(vec![]));
+    let (door, list) = (gate.clone(), asked.clone());
+    server.load_with(&pool, move |at| {
+        list.lock().unwrap().push(at);
+        door.wait();
+        Some(natural(at))
+    });
+    server.insert_chunk(chunk(0, 5, 0), Chunk::uniform(MaterialId(7)));
+    let mut players = vec![Player::new(&mut server, 1, view(chunk(0, 0, 0), 5, 0))];
+    let start = Instant::now();
+    for _ in 0..50 {
+        tick(&mut server, &mut players);
+    }
+    assert!(start.elapsed() < Duration::from_secs(2));
+    tick_until(&mut server, &mut players, "one is being made", |_| {
+        !asked.lock().unwrap().is_empty()
+    });
+    // Nobody wants to see all of this any more.
+    players[0].look(view(chunk(1000, 0, 0), 1, 0));
+    for _ in 0..3 {
+        tick(&mut server, &mut players);
+    }
+    gate.open();
+    tick_until_all_is_loaded(&mut server, &mut players);
+    let asked = asked.lock().unwrap();
+    let old = asked.iter().filter(|at| at.pos.x() < 500).count();
+    assert_eq!(old, 1, "only the one that was already being made");
+    assert_eq!(asked.len(), 1 + 9);
+    assert!(!is_loaded(&server, chunk(0, 0, 0)), "it came too late");
+}
+
+#[test]
+fn a_chunk_that_cannot_be_made_stays_unknown_and_disturbs_nobody() {
+    let pool = JobPool::new(2, 1000).unwrap();
+    let mut server = server(Settings::default());
+    let asked = Arc::new(Mutex::new(vec![]));
+    let list = asked.clone();
+    let noise: Vec<_> = (0..4096).map(|i| MaterialId(i % 2)).collect();
+    let too_much = {
+        let mut grid = Grid::new(2);
+        grid.insert(chunk(0, 0, 0), Chunk::uniform(MaterialId(1)));
+        let mut edit = grid.edit();
+        for index in [5, 9] {
+            let brick = Brick::from_cells(&noise);
+            let at = voxel(chunk(0, 0, 0), index);
+            edit.set_brick(at, MaterialId(1), brick).unwrap();
+        }
+        edit.commit();
+        grid.chunk(chunk(0, 0, 0)).unwrap().clone()
+    };
+    let bad = [chunk(1, 0, 0), chunk(0, 0, 1), chunk(-1, 0, 0)];
+    server.load_with(&pool, move |at| {
+        list.lock().unwrap().push(at);
+        match bad.iter().position(|other| *other == at) {
+            Some(0) => panic!("this generator is broken"),
+            Some(1) => None,
+            // More refined voxels than the world allows.
+            Some(_) => Some(too_much.clone()),
+            None => Some(natural(at)),
+        }
+    });
+    let near = view(chunk(0, 0, 0), 1, 1);
+    let mut players = vec![Player::new(&mut server, 1, near)];
+    let good: Vec<_> = players[0]
+        .sees()
+        .into_iter()
+        .filter(|at| !bad.contains(at))
+        .collect();
+    for _ in 0..3 {
+        tick_until(
+            &mut server,
+            &mut players,
+            "the others are loaded",
+            |server| good.iter().all(|&at| is_loaded(server, at)),
+        );
+        for _ in 0..20 {
+            tick(&mut server, &mut players);
+        }
+        assert!(bad.iter().all(|&at| !is_loaded(&server, at)));
+        // Going away and coming back does not help.
+        players[0].look(view(chunk(500, 0, 0), 0, 0));
+        tick_until(&mut server, &mut players, "everything is gone", |server| {
+            good.iter().all(|&at| !is_loaded(server, at))
+        });
+        players[0].look(near);
+    }
+    let asked = asked.lock().unwrap();
+    for at in bad {
+        assert_eq!(asked.iter().filter(|other| **other == at).count(), 1);
+    }
+    // Someone can still put a chunk there by hand.
+    server.insert_chunk(bad[0], Chunk::uniform(MaterialId(3)));
+    tick_until(&mut server, &mut players, "it is there", |server| {
+        is_loaded(server, bad[0])
+    });
+    let found = server.world().grid.chunk(bad[0]);
+    assert_eq!(found, Some(&Chunk::uniform(MaterialId(3))));
+}
+
+#[test]
+fn only_changed_chunks_are_kept_and_removing_one_forgets_its_changes() {
+    let pool = JobPool::new(2, 1000).unwrap();
+    let mut server = server(Settings::default());
+    let by_hand = chunk(0, 1, 0);
+    // From before anything is loaded automatically.
+    server.insert_chunk(by_hand, Chunk::uniform(MaterialId(77)));
+    let asked = Arc::new(Mutex::new(vec![]));
+    let list = asked.clone();
+    server.load_with(&pool, move |at| {
+        list.lock().unwrap().push(at);
+        Some(natural(at))
+    });
+    let near = view(chunk(0, 0, 0), 1, 1);
+    let mut players = vec![Player::new(&mut server, 1, near)];
+    let (changed, untouched) = (chunk(1, 0, 0), chunk(0, 0, 0));
+    let times = |at| {
+        let asked = asked.lock().unwrap();
+        asked.iter().filter(|other| **other == at).count()
+    };
+    let go_away_and_come_back = |server: &mut Server, players: &mut Vec<Player>| {
+        players[0].look(view(chunk(500, 0, 0), 0, 0));
+        tick_until(server, players, "everything is gone", |server| {
+            [changed, untouched, by_hand]
+                .iter()
+                .all(|&at| !is_loaded(server, at))
+        });
+        players[0].look(near);
+        tick_until_all_is_loaded(server, players);
+    };
+    tick_until_all_is_loaded(&mut server, &mut players);
+    let set = |server: &mut Server, material| {
+        let done: Result<_, WriteError> =
+            server.transact(|change| change.set(voxel(changed, 3), MaterialId(material)));
+        done.unwrap();
+    };
+    set(&mut server, 500);
+    for round in 0..3 {
+        go_away_and_come_back(&mut server, &mut players);
+        let grid = &server.world().grid;
+        let found = grid.cell(voxel(changed, 3)).unwrap().solid;
+        assert!(matches!(found, Solid::Whole(MaterialId(500))));
+        assert_eq!(grid.chunk(by_hand), Some(&Chunk::uniform(MaterialId(77))));
+        assert_eq!(grid.chunk(untouched), Some(&natural(untouched)));
+        assert_eq!(times(changed), 1, "round {round}");
+        assert_eq!(times(untouched), round + 2);
+        assert_eq!(times(by_hand), 0);
+    }
+    server.remove_chunk(changed);
+    assert!(!is_loaded(&server, changed));
+    tick_until_all_is_loaded(&mut server, &mut players);
+    assert_eq!(server.world().grid.chunk(changed), Some(&natural(changed)));
+    assert_eq!(times(changed), 2);
+    // Also if it is stored at that moment.
+    set(&mut server, 501);
+    players[0].look(view(chunk(500, 0, 0), 0, 0));
+    tick_until(&mut server, &mut players, "it is gone", |s| {
+        !is_loaded(s, changed)
+    });
+    server.remove_chunk(changed);
+    players[0].look(near);
+    tick_until_all_is_loaded(&mut server, &mut players);
+    assert_eq!(server.world().grid.chunk(changed), Some(&natural(changed)));
+}
+
+#[test]
+fn a_chunk_by_hand_wins_over_one_that_is_being_made() {
+    let pool = JobPool::new(1, 1000).unwrap();
+    let mut server = server(Settings::default());
+    let gate = Arc::new(Gate::default());
+    let started = Arc::new(AtomicBool::new(false));
+    let (door, flag) = (gate.clone(), started.clone());
+    server.load_with(&pool, move |at| {
+        flag.store(true, Ordering::SeqCst);
+        door.wait();
+        Some(natural(at))
+    });
+    let at = chunk(0, 0, 0);
+    let mut players = vec![Player::new(&mut server, 1, view(at, 0, 0))];
+    tick_until(&mut server, &mut players, "it has started", |_| {
+        started.load(Ordering::SeqCst)
+    });
+    server.insert_chunk(at, Chunk::uniform(MaterialId(9)));
+    gate.open();
+    for _ in 0..50 {
+        tick(&mut server, &mut players);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(
+        server.world().grid.chunk(at),
+        Some(&Chunk::uniform(MaterialId(9)))
+    );
+}
+
+#[test]
+fn a_chunk_removed_while_it_is_on_its_way_does_not_bring_its_changes_back() {
+    let pool = JobPool::new(1, 1000).unwrap();
+    let mut server = server(Settings::default());
+    let gate = Arc::new(Gate::default());
+    let door = gate.clone();
+    let (changed, slow) = (chunk(1, 0, 0), chunk(10, 0, 0));
+    server.load_with(&pool, move |at| {
+        if at == slow {
+            door.wait();
+        }
+        Some(natural(at))
+    });
+    let mut players = vec![Player::new(&mut server, 1, view(changed, 0, 0))];
+    tick_until_all_is_loaded(&mut server, &mut players);
+    let done: Result<_, WriteError> =
+        server.transact(|change| change.set(voxel(changed, 3), MaterialId(500)));
+    done.unwrap();
+    // The only thread waits for one chunk, and the stored one is next.
+    players[0].look(view(slow, 0, 0));
+    tick_until(&mut server, &mut players, "it is gone", |s| {
+        !is_loaded(s, changed)
+    });
+    players.push(Player::new(&mut server, 2, view(changed, 0, 0)));
+    for _ in 0..5 {
+        tick(&mut server, &mut players);
+    }
+    assert!(!is_loaded(&server, changed));
+    server.remove_chunk(changed);
+    gate.open();
+    tick_until_all_is_loaded(&mut server, &mut players);
+    assert_eq!(server.world().grid.chunk(changed), Some(&natural(changed)));
+}
+
+#[test]
+fn it_works_in_the_corner_of_the_world_and_in_other_spaces() {
+    let pool = JobPool::new(2, 1000).unwrap();
+    let mut server = server(Settings::default());
+    server.load_with(&pool, |at| (at.space != SpaceId(9)).then(|| natural(at)));
+    let place = |space, pos| InSpace {
+        space: SpaceId(space),
+        pos,
+    };
+    let mut players = vec![
+        Player::new(&mut server, 1, view(place(0, ChunkPos::MAX), 2, 2)),
+        Player::new(&mut server, 2, view(place(4, ChunkPos::MIN), 2, 2)),
+        Player::new(&mut server, 3, view(place(9, ChunkPos::MIN), 2, 2)),
+    ];
+    let nowhere = players.pop().unwrap();
+    tick_until_all_is_loaded(&mut server, &mut players);
+    assert_eq!(players[0].sees().len(), 27);
+    assert!(!is_loaded(&server, nowhere.view.center));
+    // Someone who has left does not count any more.
+    let gone = players.remove(0);
+    let sees = gone.sees();
+    drop(gone);
+    tick_until(&mut server, &mut players, "it is all gone", |server| {
+        sees.iter().all(|&at| !is_loaded(server, at))
+    });
+    assert!(players[0].sees().iter().all(|&at| is_loaded(&server, at)));
+}

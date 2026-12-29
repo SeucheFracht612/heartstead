@@ -188,6 +188,11 @@ impl Grid {
         Some(Snapshot { chunk, revision })
     }
 
+    /// Where chunks are loaded, in no particular order.
+    pub fn positions(&self) -> impl Iterator<Item = InSpace<ChunkPos>> {
+        self.chunks.keys().copied()
+    }
+
     pub fn chunk(&self, at: InSpace<ChunkPos>) -> Option<&Chunk> {
         self.chunks.get(&at).map(|loaded| &loaded.chunk)
     }

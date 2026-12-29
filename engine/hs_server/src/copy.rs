@@ -33,6 +33,8 @@ pub struct ClientCopy {
     left: Vec<InSpace<ChunkPos>>,
     /// Loaded chunks in view that the client does not have, by their distance.
     missing: BTreeSet<(i64, InSpace<ChunkPos>)>,
+    /// Places in view where a chunk could be loaded, by their distance.
+    absent: BTreeSet<(i64, InSpace<ChunkPos>)>,
 }
 
 /// Which parts of a chunk are out of date.
@@ -47,6 +49,22 @@ enum Outdated {
 impl ClientCopy {
     pub fn look(&mut self, view: View) {
         self.next_view = Some(view);
+    }
+
+    pub fn view(&self) -> Option<&View> {
+        self.view.as_ref()
+    }
+
+    /// Places in view where a chunk could be loaded, nearest first.
+    pub fn absent(&self) -> impl Iterator<Item = (i64, InSpace<ChunkPos>)> {
+        self.absent.iter().copied()
+    }
+
+    /// Nothing can be loaded there.
+    pub fn note_hopeless(&mut self, at: InSpace<ChunkPos>) {
+        if let Some(distance) = self.distance(at) {
+            self.absent.remove(&(distance, at));
+        }
     }
 
     /// The voxels have to be sorted, without repetitions.
@@ -83,6 +101,7 @@ impl ClientCopy {
             }
             *outdated = Outdated::Everything;
         } else if let Some(distance) = self.distance(at) {
+            self.absent.remove(&(distance, at));
             self.missing.insert((distance, at));
         }
     }
@@ -90,18 +109,28 @@ impl ClientCopy {
     pub fn note_unloaded(&mut self, at: InSpace<ChunkPos>) {
         if self.known.remove(&at).is_some() {
             self.left.push(at);
-        } else if let Some(distance) = self.distance(at) {
+        }
+        if let Some(distance) = self.distance(at) {
             self.missing.remove(&(distance, at));
+            self.absent.insert((distance, at));
         }
     }
 
     /// Everything that the client needs to be told now. Assumes that it will arrive.
-    pub fn update(&mut self, world: &World, codec: &mut Codec, settings: &Settings) -> Update {
+    ///
+    /// `can_be_loaded` tells whether a chunk that is not loaded might be one day.
+    pub fn update(
+        &mut self,
+        world: &World,
+        codec: &mut Codec,
+        settings: &Settings,
+        can_be_loaded: impl Fn(InSpace<ChunkPos>) -> bool,
+    ) -> Update {
         let mut update = Update {
             time: world.time,
             ..Update::default()
         };
-        self.change_view(&world.grid);
+        self.change_view(&world.grid, can_be_loaded);
         self.add_changes(&mut update, &world.grid, codec, settings.change_bytes);
         self.add_missing(&mut update, &world.grid, codec, settings);
         // Not all of them come from a list with a fixed order.
@@ -110,7 +139,7 @@ impl ClientCopy {
         update
     }
 
-    fn change_view(&mut self, grid: &Grid) {
+    fn change_view(&mut self, grid: &Grid, can_be_loaded: impl Fn(InSpace<ChunkPos>) -> bool) {
         let Some(view) = self.next_view.take() else {
             return;
         };
@@ -120,12 +149,17 @@ impl ClientCopy {
         self.view = Some(view);
         let gone = self
             .known
-            .extract_if(|at, _| distance(&view, *at).is_none());
+            .extract_if(|at, _| distance(&view, *at, 0).is_none());
         self.left.extend(gone.map(|(at, _)| at));
-        let missing = chunks_in(&view)
-            .filter(|at| grid.revision(*at).is_some() && !self.known.contains_key(at))
-            .filter_map(|at| Some((distance(&view, at)?, at)));
-        self.missing = missing.collect();
+        let new = chunks_in(&view)
+            .filter(|at| !self.known.contains_key(at))
+            .filter_map(|at| Some((distance(&view, at, 0)?, at)));
+        let (missing, absent): (Vec<_>, Vec<_>) =
+            new.partition(|(_, at)| grid.revision(*at).is_some());
+        self.missing = missing.into_iter().collect();
+        self.absent = (absent.into_iter())
+            .filter(|(_, at)| can_be_loaded(*at))
+            .collect();
     }
 
     /// Brings all chunks that the client has up to date. If that takes too many bytes, the client
@@ -187,14 +221,16 @@ impl ClientCopy {
     }
 
     fn distance(&self, at: InSpace<ChunkPos>) -> Option<i64> {
-        self.view.as_ref().and_then(|view| distance(view, at))
+        self.view.as_ref().and_then(|view| distance(view, at, 0))
     }
 }
 
-/// How far the chunk is from the center, squared. `None` if it is not in view.
-fn distance(view: &View, at: InSpace<ChunkPos>) -> Option<i64> {
+/// How far the chunk is from the center, squared. `None` if it is more than `margin` chunks out of
+/// view.
+pub fn distance(view: &View, at: InSpace<ChunkPos>, margin: i64) -> Option<i64> {
     let (center, pos) = (view.center.pos, at.pos);
-    let (radius, height) = (i64::from(view.radius), i64::from(view.height));
+    let radius = i64::from(view.radius) + margin;
+    let height = i64::from(view.height) + margin;
     let in_view = view.center.space == at.space
         && (center.x() - pos.x()).abs() <= radius
         && (center.y() - pos.y()).abs() <= height

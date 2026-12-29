@@ -1,9 +1,10 @@
 //! The world, everyone who is connected to it, and the commands that can change it.
 
-use std::{fmt, time::Duration};
+use std::{fmt, sync::Arc, time::Duration};
 
 use hs_core::{
     id::{Name, PlayerId},
+    jobs::JobPool,
     pos::{ChunkPos, InSpace},
     time::Ticks,
 };
@@ -18,6 +19,7 @@ use hs_world::{
 };
 
 use crate::{
+    loader::Loader,
     session::Session,
     transaction::{Transaction, World, WriteError},
 };
@@ -41,6 +43,10 @@ pub struct Settings {
     /// away from the client, and then sent like newly visible ones. The whole update has to stay
     /// below the limit for a message.
     pub change_bytes: usize,
+    /// How many chunks out of view a chunk stays loaded.
+    pub keep_chunks: u8,
+    /// How long the server may work on loading and unloading per tick. The rest waits.
+    pub load_time: Duration,
     /// Whether a player may use a command.
     pub allowed: Permission,
 }
@@ -58,6 +64,8 @@ impl Default for Settings {
             chunk_time: Duration::from_millis(2),
             chunk_bytes: 256 << 10,
             change_bytes: 8 << 20,
+            keep_chunks: 2,
+            load_time: Duration::from_millis(2),
             allowed: Box::new(|_, _| true),
         }
     }
@@ -90,6 +98,7 @@ pub struct Server {
     /// Whose messages are read first in the next tick.
     first: usize,
     codec: Codec,
+    loader: Option<Loader>,
 }
 
 impl Server {
@@ -101,6 +110,7 @@ impl Server {
             commands: Vec::new(),
             sessions: Vec::new(),
             first: 0,
+            loader: None,
         }
     }
 
@@ -124,6 +134,20 @@ impl Server {
         self.commands.push((name, Box::new(handler)));
     }
 
+    /// From now on, loads all chunks that a player can see, and unloads those that nobody has been
+    /// near for a while.
+    ///
+    /// `generate` makes chunks that nobody has changed yet, in the background. It has to make the
+    /// same one every time, because only changed chunks are kept. If it returns nothing, panics,
+    /// or makes more refined voxels than the world allows, the chunk stays unknown.
+    pub fn load_with(
+        &mut self,
+        pool: &JobPool,
+        generate: impl Fn(InSpace<ChunkPos>) -> Option<Chunk> + Send + Sync + 'static,
+    ) {
+        self.loader = Some(Loader::new(pool, Arc::new(generate), &self.world));
+    }
+
     /// Adds a client, which still has to introduce itself.
     pub fn connect(&mut self, connection: Box<dyn Connection>) {
         self.sessions.push(Session::new(connection));
@@ -136,9 +160,14 @@ impl Server {
     /// Moves the world ahead by one tick.
     pub fn tick(&mut self) {
         self.read_messages();
+        if let Some(loader) = &mut self.loader {
+            let (world, sessions) = (&mut self.world, &mut self.sessions[..]);
+            loader.step(world, sessions, &mut self.codec, &self.settings, self.first);
+        }
         self.world.time = self.world.time + Ticks(1);
         for session in &mut self.sessions {
-            session.send_update(&self.world, &mut self.codec, &self.settings);
+            let can_be_loaded = |at| !(self.loader.as_ref()).is_none_or(|l| l.is_hopeless(at));
+            session.send_update(&self.world, &mut self.codec, &self.settings, can_be_loaded);
         }
         self.sessions.retain(|session| !session.is_over());
     }
@@ -153,16 +182,23 @@ impl Server {
         Ok(result)
     }
 
-    /// Loads a chunk, or replaces it as a whole.
+    /// Loads a chunk, or replaces it as a whole. This counts as a change.
     pub fn insert_chunk(&mut self, at: InSpace<ChunkPos>, chunk: Chunk) {
         self.world.grid.insert(at, chunk);
+        if let Some(loader) = &mut self.loader {
+            loader.note_changed(at);
+        }
         for session in &mut self.sessions {
             session.copy.note_loaded(at);
         }
     }
 
-    /// Unloads a chunk. It disappears for all clients.
+    /// Unloads a chunk. It disappears for all clients, and all changes in it are lost. If chunks
+    /// are loaded automatically, a new one may take its place.
     pub fn remove_chunk(&mut self, at: InSpace<ChunkPos>) -> Option<Snapshot> {
+        if let Some(loader) = &mut self.loader {
+            loader.forget(at);
+        }
         let removed = self.world.grid.remove(at)?;
         for session in &mut self.sessions {
             session.copy.note_unloaded(at);
@@ -175,6 +211,9 @@ impl Server {
         for mut change in changes {
             change.voxels.sort_unstable();
             change.voxels.dedup();
+            if let Some(loader) = &mut self.loader {
+                loader.note_changed(change.at);
+            }
             for session in &mut self.sessions {
                 session.copy.note_changed(change.at, &change.voxels);
             }

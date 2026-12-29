@@ -1,6 +1,9 @@
 //! One client, as the server sees it.
 
-use hs_core::id::PlayerId;
+use hs_core::{
+    id::PlayerId,
+    pos::{ChunkPos, InSpace},
+};
 use hs_net::{
     connection::{Closed, Connection, Kind},
     message::{self, Answer, BadMessage, MAX_COMMAND, ToClient, ToServer, VERSION},
@@ -109,11 +112,19 @@ impl Session {
     }
 
     /// Tells the client everything that is new, if the connection has room for it.
-    pub fn send_update(&mut self, world: &World, codec: &mut Codec, settings: &Settings) {
+    ///
+    /// `can_be_loaded` tells whether a chunk that is not loaded might be one day.
+    pub fn send_update(
+        &mut self,
+        world: &World,
+        codec: &mut Codec,
+        settings: &Settings,
+        can_be_loaded: impl Fn(InSpace<ChunkPos>) -> bool,
+    ) {
         if self.player.is_none() || !self.connection.has_room() {
             return;
         }
-        let mut update = self.copy.update(world, codec, settings);
+        let mut update = self.copy.update(world, codec, settings, can_be_loaded);
         update.answers = std::mem::take(&mut self.answers);
         self.send(&ToClient::Update(update));
     }
