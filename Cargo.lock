@@ -728,6 +728,9 @@ name = "glam"
 version = "0.33.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "37bfe73dc8ec21f54d181e5a60554327ec3f1c600c455a75ccbfc65d2106a6c4"
+dependencies = [
+ "serde_core",
+]
 
 [[package]]
 name = "glifo"
@@ -894,6 +897,17 @@ dependencies = [
  "hs_world",
  "thiserror 2.0.27",
  "tracing",
+]
+
+[[package]]
+name = "hs_sim"
+version = "0.1.0"
+dependencies = [
+ "glam",
+ "hs_core",
+ "hs_world",
+ "serde",
+ "thiserror 2.0.27",
 ]
 
 [[package]]

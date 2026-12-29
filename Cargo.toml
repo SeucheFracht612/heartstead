@@ -26,6 +26,7 @@ hs_render = { path = "engine/hs_render" }
 hs_render_headless = { path = "engine/hs_render_headless" }
 hs_render_vk = { path = "engine/hs_render_vk" }
 hs_server = { path = "engine/hs_server" }
+hs_sim = { path = "engine/hs_sim" }
 hs_world = { path = "engine/hs_world" }
 naga = { version = "31", features = ["wgsl-in", "spv-out"] }
 postcard = { version = "1", default-features = false, features = ["use-std"] }

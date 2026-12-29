@@ -1,0 +1,16 @@
+[package]
+name = "hs_sim"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+glam = { workspace = true, features = ["serde"] }
+hs_core.workspace = true
+hs_world.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

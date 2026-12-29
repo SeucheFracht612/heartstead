@@ -127,6 +127,14 @@ world_position!(
     WORLD_LIMIT / CHUNK_SIZE / REGION_SIZE
 );
 
+/// The index does not belong to any position.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("there are only {count} positions, so there is none with the index {index}")]
+pub struct BadIndex {
+    pub index: u16,
+    pub count: usize,
+}
+
 macro_rules! cell_position {
     ($(#[$doc:meta])* $name:ident, $size:expr) => {
         $(#[$doc])*
@@ -134,6 +142,8 @@ macro_rules! cell_position {
         /// Stored as an index in which `x` changes fastest, then `z`, then `y`, so horizontal
         /// layers are contiguous in memory.
         #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        #[derive(Serialize, Deserialize)]
+        #[serde(try_from = "u16", into = "u16")]
         pub struct $name(u16);
 
         impl $name {
@@ -168,6 +178,20 @@ macro_rules! cell_position {
 
             pub fn z(self) -> u8 {
                 (self.index() / Self::SIZE % Self::SIZE) as u8
+            }
+        }
+
+        impl TryFrom<u16> for $name {
+            type Error = BadIndex;
+
+            fn try_from(index: u16) -> Result<Self, BadIndex> {
+                Self::from_index(index.into()).ok_or(BadIndex { index, count: Self::COUNT })
+            }
+        }
+
+        impl From<$name> for u16 {
+            fn from(pos: $name) -> Self {
+                pos.0
             }
         }
 
@@ -250,7 +274,7 @@ impl RegionPos {
 }
 
 /// One of the six sides of a voxel, named after the direction it faces.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Face {
     XNeg,
     XPos,
@@ -493,6 +517,16 @@ mod tests {
         assert!(error.to_string().contains("outside the world"), "{error}");
         let error = serde_json::from_str::<VoxelPos>(&format!("[{},0,0]", i64::MIN)).unwrap_err();
         assert!(error.to_string().contains("outside the world"), "{error}");
+    }
+
+    #[test]
+    fn a_position_outside_its_voxel_cannot_be_received() {
+        let pos = MicroPos::new(1, 15, 7).unwrap();
+        let text = serde_json::to_string(&pos).unwrap();
+        assert_eq!(serde_json::from_str::<MicroPos>(&text).unwrap(), pos);
+        assert_eq!(serde_json::from_str::<MicroPos>("4095").unwrap().x(), 15);
+        let error = serde_json::from_str::<MicroPos>("4096").unwrap_err();
+        assert!(error.to_string().contains("only 4096"), "{error}");
     }
 
     #[test]

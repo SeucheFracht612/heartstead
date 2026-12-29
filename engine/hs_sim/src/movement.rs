@@ -1,0 +1,507 @@
+//! How players move: an upright box that never gets into anything solid.
+//!
+//! One step moves the box along one axis at a time, each time up to the first thing in the way.
+//! There it takes over the exact position of the surface. All sizes are multiples of 1/1024 m,
+//! so neither this nor anything that follows from it is ever rounded, and no distance has to be
+//! kept from anything.
+//!
+//! Until materials have properties, everything except air is solid. Chunks that are not loaded
+//! are solid, too: nobody falls into a world that is not there yet.
+
+use glam::{DVec2, DVec3};
+use hs_core::{
+    pos::{Face, InSpace, MICRO_SIZE, MicroPos, SpaceId, VoxelPos, WORLD_LIMIT},
+    time::TICKS_PER_SECOND,
+};
+use hs_world::{grid::Grid, material::MaterialId, sweep::Aabb};
+use serde::{Deserialize, Serialize};
+
+use crate::mantle::Climb;
+
+pub const STEPS_PER_TICK: u32 = 2;
+/// The length of one step, in seconds.
+pub const STEP: f64 = 1.0 / (TICKS_PER_SECOND * STEPS_PER_TICK as u64) as f64;
+
+/// All sizes are multiples of this, in metres.
+const UNIT: f64 = 1.0 / 1024.0;
+/// The largest size of a player, in metres.
+const MAX_SIZE: f64 = 4.0;
+/// The highest speed at which something can still be in the way, in m/s.
+const MAX_SPEED: f64 = 100.0;
+/// How long a direction is that means full speed.
+const FULL: f64 = 127.0;
+/// How deep a step has to be, in metres. Otherwise, players could walk up any wall that is not
+/// completely smooth.
+const TREAD: f64 = 0.25;
+const SIDEWAYS: [usize; 2] = [0, 2];
+
+/// What a player wants during one step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Input {
+    /// The direction along x and z. A length of 127 means full speed, and more is not faster.
+    pub toward: [i8; 2],
+    /// Or up, while flying.
+    pub jump: bool,
+    /// Or down, while flying.
+    pub crouch: bool,
+    pub sprint: bool,
+}
+
+/// What a player can do. All of it is up to the server. Lengths are in metres.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Abilities {
+    pub width: f64,
+    pub height: f64,
+    /// Nobody gets lower than this.
+    pub crouched_height: f64,
+    /// How high the eyes are above the ground, while standing.
+    pub eyes: f64,
+    /// All speeds are in m/s.
+    pub speed: f64,
+    pub sprint_speed: f64,
+    pub crouch_speed: f64,
+    /// How fast the speed changes, in m/s².
+    pub ground_acceleration: f64,
+    pub air_acceleration: f64,
+    pub gravity: f64,
+    pub jump_speed: f64,
+    pub max_fall: f64,
+    /// How high something can be to be walked over. The ground is followed down as far.
+    pub step: f64,
+    /// How far above the feet an edge can be to be climbed. 0 if the player cannot do that.
+    pub mantle: f64,
+    pub mantle_speed: f64,
+    /// How far from the eyes something can be to be changed.
+    pub reach: f64,
+    /// If the player flies, nothing is in their way.
+    pub flying: Option<Flight>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Flight {
+    pub speed: f64,
+    pub sprint_speed: f64,
+}
+
+/// Everything about a player that a step can change.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Body {
+    /// The middle of the underside.
+    pub at: DVec3,
+    /// In m/s.
+    pub velocity: DVec3,
+    pub on_ground: bool,
+    pub crouched: bool,
+    pub(crate) button: Button,
+    pub(crate) climb: Option<Climb>,
+}
+
+/// What the button for jumping has been doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub(crate) enum Button {
+    #[default]
+    Free,
+    /// It was pressed on the ground. While it is held, the player jumps again and again.
+    Jumping,
+    /// It was pressed in the air, so the player looks for an edge as well.
+    Reaching,
+    /// It has done its work, and does nothing until it is pressed again.
+    Used,
+}
+
+/// A voxel or microvoxel that a player wants to do something with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Target {
+    pub at: InSpace<VoxelPos>,
+    /// `None` for the whole voxel.
+    pub micro: Option<MicroPos>,
+}
+
+/// Someone who moves.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Mover {
+    space: SpaceId,
+    pub(crate) body: Body,
+    pub(crate) abilities: Abilities,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum BadMover {
+    #[error("the {0} is not possible")]
+    Ability(&'static str),
+    #[error("nobody can be there, or move like that")]
+    Body,
+}
+
+impl Abilities {
+    fn check(&self) -> Result<(), BadMover> {
+        let is_size = |n: f64| n > 0.0 && n <= MAX_SIZE && (n / UNIT).fract() == 0.0;
+        let is_speed = |n: f64| (0.0..=MAX_SPEED).contains(&n);
+        let is_acceleration = |n: f64| (0.0..=10_000.0).contains(&n);
+        let is_flight = |n: f64| (0.0..=100_000.0).contains(&n);
+        let lower = self.height - self.crouched_height;
+        let checks = [
+            ("width", is_size(self.width)),
+            ("height", is_size(self.height)),
+            (
+                "crouched height",
+                is_size(self.crouched_height) && lower >= 0.0,
+            ),
+            (
+                "height of the eyes",
+                (lower..=self.height).contains(&self.eyes),
+            ),
+            ("speed", is_speed(self.speed)),
+            ("speed of sprinting", is_speed(self.sprint_speed)),
+            ("speed of crouching", is_speed(self.crouch_speed)),
+            ("acceleration", is_acceleration(self.ground_acceleration)),
+            (
+                "acceleration in the air",
+                is_acceleration(self.air_acceleration),
+            ),
+            ("gravity", is_acceleration(self.gravity)),
+            ("speed of jumping", is_speed(self.jump_speed)),
+            ("speed of falling", is_speed(self.max_fall)),
+            ("height of steps", (0.0..=MAX_SIZE).contains(&self.step)),
+            (
+                "height of mantling",
+                (0.0..=MAX_SIZE).contains(&self.mantle),
+            ),
+            // Without any speed, it would never end.
+            (
+                "speed of mantling",
+                is_speed(self.mantle_speed) && self.mantle_speed > 0.0,
+            ),
+            ("reach", (0.0..=1_000.0).contains(&self.reach)),
+            (
+                "speed of flying",
+                (self.flying).is_none_or(|f| is_flight(f.speed) && is_flight(f.sprint_speed)),
+            ),
+        ];
+        match checks.into_iter().find(|(_, is_possible)| !is_possible) {
+            Some((what, _)) => Err(BadMover::Ability(what)),
+            None => Ok(()),
+        }
+    }
+}
+
+impl Body {
+    /// Someone who has just appeared there and does nothing yet.
+    pub fn new(at: DVec3) -> Self {
+        Self {
+            at,
+            velocity: DVec3::ZERO,
+            on_ground: false,
+            crouched: false,
+            button: Button::Free,
+            climb: None,
+        }
+    }
+
+    fn check(&self) -> Result<(), BadMover> {
+        let is_place = |n: f64| n.abs() <= WORLD_LIMIT as f64;
+        // Rounding can make someone a tiny bit faster than they should be.
+        let is_speed = |n: f64| n.abs() < MAX_SPEED + 1.0;
+        let climb = self.climb.map_or([0.0; 2], |climb| [climb.edge, climb.top]);
+        let places = self.at.to_array().into_iter().chain(climb);
+        let possible =
+            places.into_iter().all(is_place) && self.velocity.to_array().into_iter().all(is_speed);
+        possible.then_some(()).ok_or(BadMover::Body)
+    }
+}
+
+impl Mover {
+    /// Checks everything, so parts from anywhere can be used.
+    pub fn new(space: SpaceId, body: Body, abilities: Abilities) -> Result<Self, BadMover> {
+        abilities.check()?;
+        body.check()?;
+        Ok(Self {
+            space,
+            body,
+            abilities,
+        })
+    }
+
+    /// If this fails, nothing changes.
+    pub fn set_abilities(&mut self, abilities: Abilities) -> Result<(), BadMover> {
+        abilities.check()?;
+        self.abilities = abilities;
+        Ok(())
+    }
+
+    /// Puts the player somewhere else, where they stand still. If this fails, nothing changes.
+    pub fn place(&mut self, to: InSpace<DVec3>) -> Result<(), BadMover> {
+        let body = Body::new(to.pos);
+        body.check()?;
+        self.body = body;
+        self.space = to.space;
+        Ok(())
+    }
+
+    pub fn space(&self) -> SpaceId {
+        self.space
+    }
+
+    pub fn body(&self) -> &Body {
+        &self.body
+    }
+
+    pub fn abilities(&self) -> &Abilities {
+        &self.abilities
+    }
+
+    /// The space that the player takes up.
+    pub fn bounds(&self) -> Aabb {
+        self.bounds_at(self.body.at, self.height())
+    }
+
+    fn height(&self) -> f64 {
+        match self.body.crouched {
+            true => self.abilities.crouched_height,
+            false => self.abilities.height,
+        }
+    }
+
+    pub(crate) fn bounds_at(&self, at: DVec3, height: f64) -> Aabb {
+        let half = self.abilities.width / 2.0;
+        Aabb {
+            min: at - DVec3::new(half, 0.0, half),
+            max: at + DVec3::new(half, height, half),
+        }
+    }
+
+    pub fn eyes(&self) -> DVec3 {
+        let lower = self.abilities.height - self.height();
+        self.body.at + DVec3::Y * (self.abilities.eyes - lower)
+    }
+
+    /// Whether some part of the target is close enough. Whether anything is in between does not
+    /// matter.
+    pub fn reaches(&self, target: &Target) -> bool {
+        let pos = target.at.pos;
+        let voxel = [pos.x(), pos.y(), pos.z()].map(|n| n as f64);
+        let (corner, size) = match target.micro {
+            None => (DVec3::from(voxel), 1.0),
+            Some(micro) => {
+                let size = 1.0 / MICRO_SIZE as f64;
+                let cell = [micro.x(), micro.y(), micro.z()].map(f64::from);
+                (DVec3::from(voxel) + DVec3::from(cell) * size, size)
+            }
+        };
+        let eyes = self.eyes();
+        let nearest = eyes.clamp(corner, corner + size);
+        target.at.space == self.space && eyes.distance(nearest) <= self.abilities.reach
+    }
+
+    /// Moves for [`STEP`] seconds.
+    pub fn step(&mut self, grid: &Grid, input: Input) {
+        self.press(input.jump);
+        if let Some(flight) = self.abilities.flying {
+            self.fly(flight, input);
+            return;
+        }
+        if self.body.button == Button::Reaching && !self.body.on_ground && self.body.climb.is_none()
+        {
+            self.body.climb = self.find_edge(grid, input.toward);
+        }
+        if let Some(climb) = self.body.climb {
+            self.climb(grid, &climb);
+            return;
+        }
+        self.change_height(grid, input.crouch);
+        self.walk(grid, input);
+    }
+
+    fn press(&mut self, jump: bool) {
+        self.body.button = match (jump, self.body.button) {
+            (false, _) => Button::Free,
+            (true, Button::Free) if self.body.on_ground => Button::Jumping,
+            (true, Button::Free) => Button::Reaching,
+            (true, button) => button,
+        };
+    }
+
+    fn fly(&mut self, flight: Flight, input: Input) {
+        let up = f64::from(i8::from(input.jump) - i8::from(input.crouch));
+        let [x, z] = input.toward.map(|n| f64::from(n) / FULL);
+        let direction = DVec3::new(x, up, z);
+        let direction = direction / direction.length().max(1.0);
+        let speed = match input.sprint {
+            true => flight.sprint_speed,
+            false => flight.speed,
+        };
+        let limit = DVec3::splat(WORLD_LIMIT as f64);
+        let bounds = self.bounds_at(DVec3::ZERO, self.abilities.height);
+        let target = self.body.at + direction * speed * STEP;
+        self.body = Body {
+            button: self.body.button,
+            ..Body::new(target.clamp(-limit - bounds.min, limit - bounds.max))
+        };
+    }
+
+    /// Whoever crouches gets up again as soon as there is room.
+    fn change_height(&mut self, grid: &Grid, crouch: bool) {
+        if crouch {
+            self.body.crouched = true;
+        } else if self.body.crouched {
+            let head = self.body.at.y + self.abilities.height;
+            let bounds = self.bounds();
+            let ceiling = grid.sweep(self.space, &bounds, Face::YPos, head, solid);
+            self.body.crouched = ceiling.is_some();
+        }
+    }
+
+    fn walk(&mut self, grid: &Grid, input: Input) {
+        let Abilities { gravity, .. } = self.abilities;
+        let was_on_ground = self.body.on_ground;
+        let jumps = was_on_ground && input.jump && self.body.button != Button::Used;
+        self.accelerate(input);
+
+        let before = match jumps {
+            true => self.abilities.jump_speed,
+            false => self.body.velocity.y,
+        };
+        let after = (before - gravity * STEP).max(-self.abilities.max_fall);
+        let way = (before + after) / 2.0 * STEP;
+        let blocked = self.go_to(grid, 1, self.body.at.y + way);
+        self.body.velocity.y = if blocked { 0.0 } else { after };
+        self.body.on_ground = blocked && way < 0.0;
+
+        let walks = !jumps && (was_on_ground || self.body.on_ground);
+        for (axis, blocked) in SIDEWAYS.into_iter().zip(self.go_sideways(grid, walks)) {
+            if blocked {
+                self.body.velocity[axis] = 0.0;
+            }
+        }
+
+        // Follows the ground down.
+        if walks {
+            let here = self.body.at.y;
+            // Ground that is exactly at the end would not be in the way.
+            let lowest = here - self.abilities.step - UNIT;
+            self.body.on_ground = self.go_to(grid, 1, lowest);
+            if self.body.on_ground {
+                self.body.velocity.y = 0.0;
+            } else {
+                self.body.at.y = here;
+            }
+        }
+    }
+
+    /// Gets closer to the speed that the player wants.
+    fn accelerate(&mut self, input: Input) {
+        let abilities = &self.abilities;
+        let speed = match (self.body.crouched, input.sprint) {
+            (true, _) => abilities.crouch_speed,
+            (false, true) => abilities.sprint_speed,
+            (false, false) => abilities.speed,
+        };
+        let acceleration = match self.body.on_ground {
+            true => abilities.ground_acceleration,
+            false => abilities.air_acceleration,
+        };
+        let direction = DVec2::from(input.toward.map(|n| f64::from(n) / FULL));
+        let wanted = direction / direction.length().max(1.0) * speed;
+        let velocity = DVec2::new(self.body.velocity.x, self.body.velocity.z);
+        let (change, most) = (wanted - velocity, acceleration * STEP);
+        let new = match change.length() {
+            length if length > most => velocity + change * (most / length),
+            _ => wanted,
+        };
+        (self.body.velocity.x, self.body.velocity.z) = (new.x, new.y);
+    }
+
+    /// Moves along x and z, over low things if `walks` is set. Returns whether something was in
+    /// the way along each of them.
+    fn go_sideways(&mut self, grid: &Grid, walks: bool) -> [bool; 2] {
+        let way = SIDEWAYS.map(|axis| self.body.velocity[axis] * STEP);
+        let start = self.body.at;
+        let blocked = self.slide(grid, way);
+        if !walks || blocked == [false; 2] {
+            return blocked;
+        }
+
+        let low = self.body.at;
+        self.body.at = start;
+        self.go_to(grid, 1, start.y + self.abilities.step);
+        let is_deep = (0..2).filter(|&i| blocked[i]).all(|i| {
+            let (axis, up) = (SIDEWAYS[i], way[i] > 0.0);
+            let distance = (low[axis] - start[axis]).abs() + TREAD;
+            self.sweep_sideways(grid, axis, up, distance).is_none()
+        });
+        let blocked_above = self.slide(grid, way);
+        let distance = |at: DVec3| DVec2::new(at.x - start.x, at.z - start.z).length_squared();
+        if is_deep && distance(self.body.at) > distance(low) {
+            self.go_to(grid, 1, start.y);
+            blocked_above
+        } else {
+            self.body.at = low;
+            blocked
+        }
+    }
+
+    fn slide(&mut self, grid: &Grid, way: [f64; 2]) -> [bool; 2] {
+        let mut blocked = [false; 2];
+        // The longer way first, so that corners are passed on the side that the player walks to.
+        let first = usize::from(way[1].abs() > way[0].abs());
+        for i in [first, 1 - first] {
+            let axis = SIDEWAYS[i];
+            blocked[i] = self.go_to(grid, axis, self.body.at[axis] + way[i]);
+        }
+        blocked
+    }
+
+    /// Where something is in the way within some distance.
+    pub(crate) fn sweep_sideways(
+        &self,
+        grid: &Grid,
+        axis: usize,
+        up: bool,
+        distance: f64,
+    ) -> Option<f64> {
+        let bounds = self.bounds();
+        let end = match up {
+            true => bounds.max[axis] + distance,
+            false => bounds.min[axis] - distance,
+        };
+        grid.sweep(self.space, &bounds, face(axis, up), end, solid)
+    }
+
+    /// Moves along one axis until the player is there or something is in the way. Returns whether
+    /// that was the case.
+    pub(crate) fn go_to(&mut self, grid: &Grid, axis: usize, target: f64) -> bool {
+        let at = self.body.at[axis];
+        if target == at {
+            return false;
+        }
+        let up = target > at;
+        let bounds = self.bounds();
+        let around = self.bounds_at(DVec3::ZERO, self.height());
+        let (side, offset) = match up {
+            true => (bounds.max[axis], around.max[axis]),
+            false => (bounds.min[axis], around.min[axis]),
+        };
+        match grid.sweep(self.space, &bounds, face(axis, up), target + offset, solid) {
+            None => {
+                self.body.at[axis] = target;
+                false
+            }
+            Some(stop) => {
+                // Calculating the same place again could give one that is a tiny bit off.
+                if stop != side {
+                    self.body.at[axis] = stop - offset;
+                }
+                true
+            }
+        }
+    }
+}
+
+pub(crate) fn face(axis: usize, up: bool) -> Face {
+    Face::ALL[2 * axis + usize::from(up)]
+}
+
+/// What players cannot pass. Air never counts.
+pub(crate) fn solid(_: MaterialId) -> bool {
+    true
+}
