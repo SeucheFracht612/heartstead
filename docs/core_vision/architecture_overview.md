@@ -109,9 +109,9 @@ heartstead/
 ├── Cargo.toml                  # Workspace root
 ├── engine/                     # Reusable platform crates (zero gameplay knowledge)
 │   ├── hs_core/                # Spaces, i64 coords, IDs, clock, budgets, job pool
-│   ├── hs_world/               # Chunks, palettes, microvoxel bricks, fluid layer, voxel raycasts
+│   ├── hs_world/               # Chunks, palettes, microvoxel bricks, fluid layer, voxel raycasts and sweeps
 │   ├── hs_objects/             # PlacementWorld, occupancy, EntityWorld, ItemStore, AssemblyWorld
-│   ├── hs_sim/                 # Light, enclosure, activity tiers, processes, events, physics, queries
+│   ├── hs_sim/                 # Movement, light, enclosure, activity tiers, processes, events, physics, queries
 │   ├── hs_mod/                 # Content discovery, provenance DB, Wasmtime + WIT host
 │   ├── hs_persist/             # World database, migrations, MissingPrototypeObject
 │   ├── hs_net/                 # Message framing, in-memory & QUIC transports

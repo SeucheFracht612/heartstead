@@ -199,8 +199,8 @@ Both are derived data: solved natively and asynchronously, rejected when stale, 
 
 ### 7.1 Movement
 
-- Players and creatures move by sweeping their shape against voxels, microvoxels, and objects. They are not rigid bodies.
-- The movement controller is native and driven by server-set parameters (speed, jump, swim, climb, carried weight). Client and server run the same code at 60 steps per second, so prediction never needs mod code.
+- Players and creatures are upright boxes that move by sweeping against voxels, microvoxels, and objects. They are not rigid bodies. Their sizes are multiples of 1/1024 m, so rounding can never push them into anything.
+- The movement controller is native and driven by server-set parameters (size, speed, sprinting, crouching, jumping, mantling, swimming, climbing, carried weight). There is no stamina. Client and server run the same code at 60 steps per second, so prediction never needs mod code.
 
 ### 7.2 Rigid bodies
 
@@ -307,7 +307,7 @@ The engine enforces this for mods as follows:
 ### 10.1 Server-first execution
 
 - **Single-player:** Runs the authoritative server **in-process** alongside the client over an in-memory transport using the exact same serialization/command contract as network sockets. This transport can simulate delay and packet loss.
-- **Player-hosted & dedicated multiplayer:** Uses the exact same server runtime over **QUIC** (`quinn`), with reliable streams for world state and unreliable datagrams for movement. Dedicated servers run **fully headless** with zero rendering, windowing, or audio dependencies.
+- **Player-hosted & dedicated multiplayer:** Uses the exact same server runtime over **QUIC** (`quinn`), with reliable streams for world state and unreliable datagrams for movement. The confirmed position of a client's own player travels with the world updates, so both always belong to the same moment. Dedicated servers run **fully headless** with zero rendering, windowing, or audio dependencies.
 - Worlds are portable between local, player-hosted, and dedicated servers without format conversion.
 
 ### 10.2 Authoritative mutation & replication
@@ -326,9 +326,10 @@ client intent or mod event
 - Replication uses a server-owned stream sequence independent of client command sequences.
 - After applying the update for a tick, every chunk a client has is identical to the server's at the end of that tick. A transaction never shows up in part.
 - Updates carry the latest state of whatever changed, not its history, so a slow client never builds up a backlog.
-- The server loads the chunks that players can see, nearest first, and unloads those that nobody has been near for a while. A changed chunk is never dropped: it is stored first and comes back from there.
+- The server loads the chunks that players can see, nearest first, and unloads those that nobody has been near for a while. It decides that from where the players are, not from what clients ask for. A changed chunk is never dropped: it is stored first and comes back from there.
 - Interest management operates in **3D, per space, across multiple independent players** simultaneously; fields a client may not see (4.1) are stripped before serialization.
-- Clients may predict movement and immediate local presentation feedback, converging smoothly on server corrections.
+- Clients predict their own movement, converging smoothly on server corrections. They may also show the expected result of their own commands until the answer arrives, but keep it apart from the confirmed copy.
+- The steps and commands of a player run in the order in which the player made them. A step waits for the commands before it, for at most half a second.
 
 ### 10.3 Server operations & diagnostics (scoped boundary)
 
@@ -502,6 +503,8 @@ Recorded so they are not reopened by accident. "Old engine" means measurements f
 - **Occupancy (5.3).** A door is an object, not a voxel. Without this it could not block light, hold back water, or complete a room.
 - **Native enclosure (6.2).** Rooms are a core pillar of the game, and flood-filling volumes is exactly the kind of inner loop that must stay native.
 - **Separate fluid layer (3.3).** If a cell were either solid or fluid, water could not enter a burrow, surround a fence, or sit in a carved basin.
+- **Sizes in 1/1024 m (7.1).** Within the legal range, adding and subtracting them at a surface is exact. In 630,000 random steps, no box ever ended up inside anything. With 0.3 m, up to 2.6% did, and hiding that takes a tolerance everywhere.
+- **Steps wait for commands (10.2).** In a simulation with 100 to 120 ms of delay each way and 3% loss, digging a tunnel gave 58 visible corrections per minute without guessed edits, 30 when commands could arrive late, and none this way.
 - **Double-precision physics (7.2).** Local islands must be created, merged when players meet, and split again. `f64` covers the whole legal range without any of that.
 - **Epochs over fuel (11.2).** Measured overhead on world generation is 2 to 3% for epochs and 7 to 13% for fuel. Stopping at an identical instruction every time matters little when a stopped call is rolled back anyway.
 - **Transactions with read-your-own-writes (11.4).** If handlers only returned a list of commands, a mod could not place a block and check it in the same handler.
