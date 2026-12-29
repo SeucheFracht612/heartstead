@@ -4,7 +4,7 @@ mod common;
 
 use std::{
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use hs_core::{
@@ -773,19 +773,23 @@ fn a_client_that_does_not_listen_gets_the_latest_state_later() {
 fn a_server_in_its_own_thread_keeps_ticking() {
     let mut server = server(0..1, Settings::default());
     let mut clients = [ALICE, BOB].map(|player| Client::new(&mut server, player));
+    let start = Instant::now();
     let thread = ServerThread::start(server);
     let (ours, theirs) = pair(&Clock::real(), Link::default());
     thread.connect(Box::new(theirs));
     clients[1] = Client(ours);
     clients[1].say(&hello(CAROL));
-    std::thread::sleep(Duration::from_millis(400));
-    let server = thread.stop();
-    // Generous, because other programs may keep the computer busy.
-    let time = server.world().time.0;
-    assert!((3..=13).contains(&time), "{time} ticks");
-    for client in &mut clients {
-        assert!(!client.updates().is_empty());
+    let mut heard = 0;
+    while heard < 10 {
+        assert!(start.elapsed() < Duration::from_secs(5), "{heard} ticks");
+        std::thread::sleep(Duration::from_millis(1));
+        heard = (clients[1].updates().last()).map_or(heard, |update| update.time.0);
     }
+    let server = thread.stop();
+    // A busy computer can only make it slower.
+    let (time, passed) = (server.world().time.0, start.elapsed().as_secs_f64());
+    assert!(time as f64 <= passed * 30.0 + 1.0, "{time} in {passed} s");
+    assert!(!clients[0].updates().is_empty());
     drop(server);
     assert_eq!(clients[0].0.receive(), Err(Closed));
 }

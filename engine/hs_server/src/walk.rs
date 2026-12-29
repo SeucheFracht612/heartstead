@@ -311,6 +311,16 @@ mod tests {
         walk.add_steps(1, 0, &steps(1, 120)).unwrap();
         assert_eq!(tick(&mut walk).len(), 26);
         assert_eq!(tick(&mut walk).len(), 2);
+        // Someone who was slow for a long time has not saved up any more either.
+        let mut walk = Walk::default();
+        for _ in 0..3000 {
+            let next = walk.done() + 1;
+            walk.add_steps(next, 0, &steps(next, 2)).unwrap();
+            assert_eq!(tick(&mut walk).len(), 2);
+        }
+        let next = walk.done() + 1;
+        walk.add_steps(next, 0, &steps(next, 120)).unwrap();
+        assert_eq!(tick(&mut walk).len(), 30);
     }
 
     #[test]

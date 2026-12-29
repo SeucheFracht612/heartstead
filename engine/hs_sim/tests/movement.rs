@@ -376,6 +376,17 @@ fn stairs_are_walked_up_and_down_without_leaving_them() {
     }
 }
 
+#[test]
+fn steps_have_to_be_a_quarter_of_a_metre_deep() {
+    for (tread, top) in [(0.25, 6.0), (0.1875, 0.0)] {
+        let mut grid = flat();
+        stairs(&mut grid, 0.5, tread);
+        let mut player = standing(0.0);
+        steps(&mut player, &grid, WALK, 600);
+        assert_eq!(player.body().at.y, top, "{tread}");
+    }
+}
+
 /// Stands out from a wall by up to `depth` microvoxels everywhere.
 fn rough_wall(grid: &mut Grid, depth: u32, rng: &mut Rng) {
     put(grid, [3.0, 0.0, -2.0], [4.0, 6.0, 3.0]);
@@ -437,6 +448,40 @@ fn rough_ground_is_walked_without_leaving_it() {
         0.5 + 400.0 * STEP * 5.0 - 1.0 / 6.0,
         0.01,
     );
+}
+
+#[test]
+fn passing_low_things_in_any_direction_does_not_leave_the_ground() {
+    let mut rng = Rng::new(Seed(6));
+    let mut grid = flat();
+    for index in 0..30 * 30 {
+        let corner = [index % 30, index / 30].map(|n| f64::from(n - 15));
+        let [x, z] = corner.map(|n| n + f64::from(rng.below(12)) / 16.0);
+        let [dx, dz] = [0; 2].map(|_: u32| f64::from(1 + rng.below(8)) / 16.0);
+        put(&mut grid, [x, 0.0, z], [x + dx, 0.5, z + dz]);
+    }
+    let mut player = with(dvec3(-15.5, 0.0, -15.5), ABILITIES);
+    player.step(&grid, STAY);
+    let mut input = Input {
+        sprint: true,
+        ..STAY
+    };
+    let mut on_top = 0;
+    for step in 0..20_000 {
+        if step % 20 == 0 {
+            // Back to the middle from time to time.
+            let at = player.body().at;
+            input.toward = [at.x, at.z].map(|n| match n.abs() < 14.0 {
+                true => rng.below(255) as i8,
+                false => -127.0f64.copysign(n) as i8,
+            });
+        }
+        player.step(&grid, input);
+        assert!(player.body().on_ground, "{step} {:?}", player.body());
+        on_top += u32::from(player.body().at.y == 0.5);
+        assert!([0.0, 0.5].contains(&player.body().at.y));
+    }
+    assert!(on_top > 5000 && on_top < 15_000, "{on_top}");
 }
 
 #[test]
@@ -622,6 +667,19 @@ fn climbing_needs_room_on_top_but_only_to_crouch() {
         let mut grid = wall(2.0);
         put(&mut grid, [-5.0, roof, -5.0], [2.0, 6.0, 5.0]);
         assert_eq!(jump_twice(&grid, 6, 12), height, "{roof}");
+        // Nobody starts if they cannot get there.
+        let mut player = with(dvec3(1.6875, 1.0, 0.5), ABILITIES);
+        player.step(&grid, JUMP);
+        assert_eq!(player.body().crouched, height > 0.0, "{roof}");
+    }
+}
+
+#[test]
+fn a_wall_has_to_be_close_to_climb_it() {
+    for (gap, climbs) in [(0.1875, true), (0.3125, false)] {
+        let mut player = with(dvec3(1.6875 - gap, 1.0, 0.5), ABILITIES);
+        player.step(&wall(2.0), JUMP);
+        assert_eq!(player.body().crouched, climbs, "{gap}");
     }
 }
 
@@ -644,6 +702,49 @@ fn the_lowest_edge_is_climbed_even_below_an_overhang() {
     let mut grid = flat();
     put(&mut grid, [2.0, 1.5, -5.0], [4.0, 2.0, 5.0]);
     assert_eq!(jump_twice(&grid, 6, 12), 2.0);
+}
+
+#[test]
+fn what_is_only_beside_the_head_is_no_edge() {
+    // Someone who crouches fits below it, but there is nothing to stand on.
+    let mut grid = flat();
+    put(&mut grid, [2.0, 2.5, -5.0], [5.0, 6.0, 5.0]);
+    let mut player = with(dvec3(1.6875, 1.0, 0.5), ABILITIES);
+    while !player.body().on_ground {
+        player.step(&grid, JUMP);
+        assert!(!player.body().crouched);
+    }
+    assert_eq!(player.body().at.y, 0.0);
+}
+
+#[test]
+fn climbing_only_ever_goes_up() {
+    // A gap that is just high enough for someone who crouches at its bottom.
+    let mut grid = wall(1.0);
+    put(&mut grid, [2.0, 2.25, -5.0], [5.0, 6.0, 5.0]);
+    for (feet, climbs) in [(0.96875, true), (1.03125, false)] {
+        let mut player = with(dvec3(1.6875, feet, 0.5), ABILITIES);
+        player.step(&grid, JUMP);
+        assert_eq!(player.body().crouched, climbs, "from {feet}");
+    }
+}
+
+#[test]
+fn in_a_corner_the_player_climbs_where_they_mostly_walk() {
+    let mut grid = wall(2.0);
+    put(&mut grid, [-5.0, 0.0, 2.0], [5.0, 2.0, 5.0]);
+    for (toward, end) in [([127, 70], [2.0, 1.6875]), ([70, 127], [1.6875, 2.0])] {
+        let mut player = with(dvec3(1.6875, 0.5, 1.6875), ABILITIES);
+        let input = Input { toward, ..JUMP };
+        let mut count = 0;
+        while !player.body().on_ground {
+            player.step(&grid, input);
+            count += 1;
+            assert!(count < 60);
+        }
+        let at = player.body().at;
+        assert_eq!((at.y, [at.x, at.z]), (2.0, end));
+    }
 }
 
 #[test]
@@ -912,6 +1013,41 @@ fn impossible_players_are_refused() {
             Mover::new(SPACE, body, ABILITIES).err(),
             Some(BadMover::Body)
         );
+    }
+}
+
+#[test]
+fn whatever_a_player_does_is_possible_for_everyone_who_checks_it() {
+    let abilities = Abilities {
+        speed: 100.0,
+        sprint_speed: 99.9,
+        crouch_speed: 77.7,
+        ground_acceleration: 5000.0,
+        jump_speed: 100.0,
+        max_fall: 100.0,
+        gravity: 500.0,
+        ..ABILITIES
+    };
+    for (round, middle) in (0..4).flat_map(|round| middles().map(|middle| (round, middle))) {
+        let mut rng = Rng::new(Seed(round).derive(&format!("{middle:?}")));
+        let grid = chaos(middle, &mut rng);
+        let start = DVec3::from(middle.map(|n| n as f64));
+        let mut player = with(start, abilities);
+        let mut input = STAY;
+        for _ in 0..3000 {
+            next_input(&mut input, &mut rng);
+            input.toward = input
+                .toward
+                .map(|n| n.saturating_add(rng.below(3) as i8 - 1));
+            player.step(&grid, input);
+            let copy = Mover::new(SPACE, *player.body(), abilities);
+            assert_eq!(copy.err(), None, "{:?}", player.body());
+        }
+    }
+    // Not even the last corner of the world is outside of it.
+    for corner in [-1.0, 1.0] {
+        let player = with(DVec3::splat(corner * WORLD_LIMIT as f64), abilities);
+        let _ = (player.voxel(), player.bounds(), player.eyes());
     }
 }
 

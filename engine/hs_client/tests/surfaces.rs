@@ -654,14 +654,14 @@ fn a_chunk_that_changes_all_the_time_holds_up_nobody() {
     let mut last = None;
     let mut updates = 0;
     let start = Instant::now();
-    let mut frames = 0;
+    let mut frames = 0u64;
     while updates < 50 || !stage.surfaces.is_shown(late) {
         assert!(
             start.elapsed() < Duration::from_secs(20),
             "{updates} updates"
         );
         // Always at the border between the two.
-        let material = MaterialId(frames % 3);
+        let material = MaterialId((frames % 3) as u16);
         stage.edit(|edit| {
             for x in [63, 64] {
                 edit.set(voxel([x, 70, 70]), material).unwrap();

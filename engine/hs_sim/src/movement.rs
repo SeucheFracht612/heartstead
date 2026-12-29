@@ -486,9 +486,9 @@ impl Mover {
         let up = target > at;
         let bounds = self.bounds();
         let around = self.bounds_at(DVec3::ZERO, self.height());
-        let (side, offset) = match up {
-            true => (bounds.max[axis], around.max[axis]),
-            false => (bounds.min[axis], around.min[axis]),
+        let offset = match up {
+            true => around.max[axis],
+            false => around.min[axis],
         };
         match grid.sweep(self.space, &bounds, face(axis, up), target + offset, solid) {
             None => {
@@ -496,10 +496,7 @@ impl Mover {
                 false
             }
             Some(stop) => {
-                // Calculating the same place again could give one that is a tiny bit off.
-                if stop != side {
-                    self.body.at[axis] = stop - offset;
-                }
+                self.body.at[axis] = stop - offset;
                 true
             }
         }

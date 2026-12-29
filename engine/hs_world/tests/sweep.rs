@@ -194,3 +194,21 @@ fn going_nowhere_or_backwards_stops_nothing() {
         assert_eq!(grid.sweep(SPACE, &shape, face, back, stops), None);
     }
 }
+
+#[test]
+fn boxes_that_only_touch_do_not_overlap() {
+    let mut rng = Rng::new(Seed(1));
+    let mut found = [0; 2];
+    for _ in 0..10_000 {
+        // Such coarse steps that sides are often at the same place.
+        let mut some = |first: u32| {
+            let [x, y, z] = [0; 3].map(|_: u32| f64::from(first + rng.below(4)));
+            dvec3(x, y, z)
+        };
+        let [a, b] = [0; 2].map(|_: u32| shape(some(0), some(1)));
+        let expected = (0..3).all(|axis| overlap(&a, &b, axis));
+        assert_eq!(a.overlaps(&b), expected, "{a:?} {b:?}");
+        found[usize::from(expected)] += 1;
+    }
+    assert!(found.iter().all(|&count| count > 1000), "{found:?}");
+}

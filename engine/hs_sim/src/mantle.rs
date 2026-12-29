@@ -49,28 +49,16 @@ impl Mover {
             above.y = level as f64 / size;
             let is_free = grid.is_free(self.space(), &self.bounds_at(above, height), solid);
             // What was in the way is below the player now, so they can stand on it.
-            if is_free && !was_free && self.can_climb(grid, axis, up, above) {
-                let top = above.y;
-                return Some(Climb { along_x, edge, top });
+            if is_free && !was_free {
+                let (top, head) = (above.y, above.y + height);
+                let below = self.bounds_at(self.body.at, height);
+                let ceiling = grid.sweep(self.space(), &below, face(1, true), head, solid);
+                // Every higher edge would be behind the same ceiling.
+                return ceiling.is_none().then_some(Climb { along_x, edge, top });
             }
             was_free = is_free;
         }
         None
-    }
-
-    /// Whether nothing is in the way there.
-    fn can_climb(&self, grid: &Grid, axis: usize, up: bool, to: DVec3) -> bool {
-        let height = self.abilities.crouched_height;
-        let below = self.bounds_at(self.body.at, height);
-        let head = to.y + height;
-        let mut beside = self.body.at;
-        beside.y = to.y;
-        let beside = self.bounds_at(beside, height);
-        let above = self.bounds_at(to, height);
-        let end = if up { above.max[axis] } else { above.min[axis] };
-        let sweep = |bounds, face, end| grid.sweep(self.space(), bounds, face, end, solid);
-        sweep(&below, face(1, true), head).is_none()
-            && sweep(&beside, face(axis, up), end).is_none()
     }
 
     /// One step on the way.
