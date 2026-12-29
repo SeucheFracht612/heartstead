@@ -10,6 +10,7 @@ use hs_core::pos::{ChunkPos, InSpace, VoxelPos};
 use hs_mod::Content;
 use hs_render::{Color, Drawn, Frame, RenderError, Renderer};
 use hs_render_vk::Stats;
+use hs_server::{Report, Unmade};
 use hs_sim::movement::Input as Movement;
 use hs_world::material::MaterialId;
 
@@ -21,7 +22,6 @@ use crate::{
     overlay::{self, View},
     sandbox::{FLYING, Request},
     scene::{self, Borders},
-    terrain::STONE,
     times::Times,
     tools::{self, Aim, Part, SIZES, Size},
     ui::Ui,
@@ -159,6 +159,9 @@ impl Trigger {
 impl Client {
     pub fn new(game: Game) -> Self {
         let content = game.content().clone();
+        let materials = content.materials();
+        let all = (0..content.material_count()).map(|number| MaterialId(number as u16));
+        let solid = { all }.find(|material| materials.is_solid(*material));
         Self {
             view: View {
                 eyes: scene::site(0).expect("there is a first site"),
@@ -168,13 +171,14 @@ impl Client {
                 flying: None,
                 flying_speed: FLYING_SPEED,
                 size: Size::Voxel,
-                material: content.find(STONE).expect("the terrain consists of it"),
+                material: solid.unwrap_or(MaterialId::AIR),
                 aimed: None,
                 behind: 0,
                 corrections: game.corrections(),
                 refusal: None,
                 mistake: None,
                 mods: vec![],
+                unmade: Unmade::default(),
                 overlay: true,
                 borders: Borders::None,
                 vsync: true,
@@ -414,7 +418,10 @@ impl Client {
             self.colored = false;
         }
         self.view.mistake = self.game.mistake().map(str::to_owned);
-        self.view.mods = self.game.mods();
+        Report {
+            mods: self.view.mods,
+            unmade: self.view.unmade,
+        } = self.game.report();
         let steps = self.game.advance(seconds, self.movement());
         if steps > 0 {
             self.pressed.clear();

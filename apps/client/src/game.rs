@@ -18,24 +18,19 @@ use hs_core::{
     jobs::JobPool,
     pos::{InSpace, VoxelPos},
 };
-use hs_mod::{
-    Content,
-    worldgen::{Failure, Missing},
-};
+use hs_mod::{Content, worldgen::Worldgen};
 use hs_net::{
     clock::Clock,
     memory::{Link, pair},
 };
 use hs_render::{RenderError, Renderer};
-use hs_server::{ModStatus, Server, ServerThread, World};
+use hs_server::{Beginning, Report, Server, ServerThread, World, generator};
 use hs_sim::movement::{Input, Mover, STEP};
 use hs_world::grid::{DEFAULT_MAX_REFINED, Grid, Rules};
 
 use crate::{
     reload::{Loaded, Watcher},
     sandbox::{self, Request},
-    scene,
-    terrain::Terrain,
 };
 
 /// Jobs that can wait at once, from the server and the client together.
@@ -73,6 +68,7 @@ impl Default for Settings {
 
 pub struct Game {
     content: Arc<Content>,
+    worldgen: Worldgen,
     settings: Settings,
     client: Client,
     surfaces: Surfaces,
@@ -110,27 +106,19 @@ impl Game {
             max_refined: DEFAULT_MAX_REFINED,
             materials: Arc::new(content.materials()),
         };
-        let terrain = Terrain::new(&content, rules.clone())?;
         let pool = JobPool::new(settings.threads, MAX_WAITING)?;
         let world = World::new(Grid::new(rules.clone()));
         let mut server = Server::new(
             world,
             hs_server::Settings::default(),
             loaded.abilities,
-            |_, _, _| scene::site(0),
+            |_, _, _| None,
         );
         sandbox::register(&mut server);
         let watcher = Watcher::new(&loaded, server.native_commands());
         server.use_mods(loaded.mods)?;
-        server.load_with(&pool, move |at| {
-            let chunk = terrain.generate(at);
-            chunk.ok_or_else(|| {
-                Missing::Failed(Failure {
-                    what: "there is nothing".into(),
-                    place: "another space".into(),
-                })
-            })
-        });
+        server.load_with(&pool, generator(loaded.worldgen.clone()));
+        begin_at(&mut server, loaded.beginning);
         let server = ServerThread::start(server);
         let (ours, theirs) = pair(&Clock::real(), settings.link);
         server.connect(Box::new(theirs));
@@ -139,6 +127,7 @@ impl Game {
         client.look(settings.radius, settings.height);
         Ok(Self {
             content,
+            worldgen: loaded.worldgen,
             settings,
             client,
             surfaces: Surfaces::new(&pool, surfaces::Settings::default()),
@@ -180,15 +169,28 @@ impl Game {
         // First, because the server can send new materials as soon as it knows them.
         (self.client).set_materials(Arc::new(loaded.content.materials()));
         let Loaded {
-            mods, abilities, ..
+            mods,
+            abilities,
+            worldgen,
+            beginning,
+            ..
         } = loaded;
+        let is_new = !worldgen.makes_same_as(&self.worldgen);
+        if is_new {
+            self.worldgen = worldgen.clone();
+        }
         self.server.between_ticks(move |server| {
             if let Err(error) = server.use_mods(mods) {
                 tracing::error!("the new mods cannot be used: {error}");
+                return;
             }
             if let Err(error) = server.set_abilities(abilities) {
                 tracing::error!("nobody can have the new abilities: {error}");
             }
+            if is_new {
+                server.generate_anew(generator(worldgen));
+            }
+            begin_at(server, beginning);
         });
         self.content = loaded.content;
         self.mistake = None;
@@ -272,9 +274,9 @@ impl Game {
         self.surfaces.update(self.client.grid(), camera, renderer)
     }
 
-    /// How all mods that have code were doing a moment ago.
-    pub fn mods(&self) -> Vec<ModStatus> {
-        self.server.report().mods
+    /// How the mods were doing a moment ago.
+    pub fn report(&self) -> Report {
+        self.server.report()
     }
 
     /// What is wrong with the files of the mods, so that the game still uses older ones.
@@ -341,5 +343,90 @@ impl Game {
     /// Why the game has ended, if it has.
     pub fn end(&self) -> Option<&Disconnected> {
         self.end.as_ref()
+    }
+}
+
+/// New players appear at the beginning of the world. The server has to have a generator.
+fn begin_at(server: &mut Server, beginning: Beginning) {
+    server.keep_loaded(beginning.chunks().clone());
+    server.set_spawn(move |_, world, abilities| beginning.place(world, abilities));
+}
+
+#[cfg(test)]
+mod tests {
+    use hs_core::rng::Seed;
+
+    use super::*;
+    use crate::testing;
+
+    fn start() -> Game {
+        let settings = Settings {
+            threads: 2,
+            radius: 1,
+            height: 1,
+            ..Settings::default()
+        };
+        Game::start(testing::loaded(), settings).unwrap()
+    }
+
+    fn wait(what: &str, mut done: impl FnMut() -> bool) {
+        let start = Instant::now();
+        while !done() {
+            assert!(start.elapsed() < Duration::from_secs(60), "never: {what}");
+            thread::sleep(Duration::from_millis(3));
+        }
+    }
+
+    /// How often the generators had something to do.
+    fn calls(worldgen: &Worldgen) -> u64 {
+        worldgen.usage().iter().map(|usage| usage.calls).sum()
+    }
+
+    #[test]
+    fn whoever_comes_after_an_edit_appears_where_the_new_world_begins() {
+        let mut game = start();
+        wait("they are here", || {
+            game.listen();
+            game.player().is_some()
+        });
+        // Another world of the same mods, which is as good as another version of them.
+        let old = testing::loaded().beginning;
+        let mut others = (1..100).map(|seed| testing::loaded_with(Seed(seed)));
+        let new = others.find(|new| new.beginning.chunks().is_disjoint(old.chunks()));
+        let new = new.expect("not every world begins at the same place");
+        let (beginning, materials) = (new.beginning.clone(), new.content.materials());
+        game.reload(new);
+
+        let (ours, theirs) = pair(&Clock::real(), Link::default());
+        game.server.connect(Box::new(theirs));
+        let mut second = Client::connect(Box::new(ours), PlayerId(2), Arc::new(materials));
+        second.look(1, 1);
+        wait("somebody else is here", || {
+            game.listen();
+            while second.poll().unwrap().is_some() {}
+            second.player().is_some()
+        });
+        let InSpace { space, pos } = second.player().unwrap().voxel();
+        let pos = pos.chunk();
+        assert!(
+            beginning.chunks().contains(&InSpace { space, pos }),
+            "{pos:?}"
+        );
+    }
+
+    #[test]
+    fn the_same_world_is_not_made_again() {
+        let mut game = start();
+        let [same, other] = [0, 3].map(|seed| testing::loaded_with(Seed(seed)));
+        let [is_same, is_other] = [&same, &other].map(|new| new.worldgen.clone());
+        let before = calls(&is_same);
+        game.reload(same);
+        let started = calls(&is_other);
+        game.reload(other);
+        wait("the other world is made", || {
+            game.listen();
+            calls(&is_other) > started
+        });
+        assert_eq!(calls(&is_same), before);
     }
 }

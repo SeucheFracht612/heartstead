@@ -4,6 +4,7 @@ members = [
     "apps/*",
     "engine/*",
     "mods/*/code",
+    "mods/*/world",
     "sdk",
     "sdk/tests/mods/*/code",
     "sdk/tests/mods/*/world",

@@ -4,7 +4,7 @@ use std::{
 };
 
 use glam::DVec3;
-use hs_core::pos::InSpace;
+use hs_core::{pos::InSpace, rng::Seed};
 use hs_mod::Content;
 use hs_sim::movement::{Abilities, Body, Mover};
 
@@ -12,9 +12,13 @@ use crate::reload::Loaded;
 
 /// What the client loads when it is started normally.
 pub fn loaded() -> Loaded {
+    loaded_with(Seed(0))
+}
+
+pub fn loaded_with(seed: Seed) -> Loaded {
     let mods = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mods");
     xtask::build_mods(&mods).unwrap();
-    Loaded::from(&[mods]).unwrap()
+    Loaded::from(&[mods], seed).unwrap()
 }
 
 pub fn sandbox() -> Arc<Content> {

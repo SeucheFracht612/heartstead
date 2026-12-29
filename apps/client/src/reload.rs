@@ -12,9 +12,14 @@ use std::{
     time::Duration,
 };
 
-use hs_core::id::Name;
-use hs_mod::{Content, Problems, Stamp, sandbox::Limits, stamp};
-use hs_server::Mods;
+use hs_core::{id::Name, rng::Seed};
+use hs_mod::{
+    Content, Problems, Stamp,
+    sandbox::Limits,
+    stamp,
+    worldgen::{self, Worldgen},
+};
+use hs_server::{Beginning, Mods};
 use hs_sim::movement::Abilities;
 
 /// How often to look for edited files.
@@ -25,28 +30,41 @@ pub struct Loaded {
     pub content: Arc<Content>,
     pub abilities: Abilities,
     pub mods: Mods,
+    pub worldgen: Worldgen,
+    pub beginning: Beginning,
+    seed: Seed,
     folders: Vec<PathBuf>,
     /// From just before they were read, so that no edit can be missed.
     stamp: Stamp,
 }
 
 impl Loaded {
-    /// Loads all mods in these folders. Reports everything that is wrong with them.
-    pub fn from(folders: &[PathBuf]) -> Result<Self, Problems> {
-        Self::replacing(None, folders)
+    /// Loads all mods in these folders, and finds out where their world with this seed begins.
+    /// Reports everything that is wrong with them, in words for their author.
+    pub fn from(folders: &[PathBuf], seed: Seed) -> Result<Self, String> {
+        Self::replacing(None, folders, seed)
     }
 
-    fn replacing(old: Option<&Content>, folders: &[PathBuf]) -> Result<Self, Problems> {
+    fn replacing(old: Option<&Content>, folders: &[PathBuf], seed: Seed) -> Result<Self, String> {
+        let words = |problems: Problems| problems.to_string();
         let stamp = stamp(folders);
-        let content = Content::load(folders)?;
+        let content = Content::load(folders).map_err(words)?;
         let content = Arc::new(match old {
-            Some(old) => content.after(old)?,
+            Some(old) => content.after(old).map_err(words)?,
             None => content,
         });
+        let abilities = content.player().map_err(words)?;
+        let mods = Mods::load(content.clone(), Limits::default()).map_err(words)?;
+        let worldgen = Worldgen::load(&content, seed, worldgen::Settings::default());
+        let worldgen = worldgen.map_err(words)?;
+        let materials = Arc::new(content.materials());
         Ok(Self {
-            abilities: content.player()?,
-            mods: Mods::load(content.clone(), Limits::default())?,
+            beginning: Beginning::find(&worldgen, &materials, &abilities)?,
+            abilities,
+            mods,
+            worldgen,
             content,
+            seed,
             folders: folders.to_vec(),
             stamp,
         })
@@ -71,7 +89,7 @@ impl Watcher {
         // Only one, because nobody needs old versions while the game is busy.
         let (results, ready) = sync_channel(1);
         let (mut content, mut seen) = (now.content.clone(), now.stamp.clone());
-        let folders = now.folders.clone();
+        let (folders, seed) = (now.folders.clone(), now.seed);
         let watch = move || {
             while stopped.recv_timeout(CHECK_TIME) == Err(RecvTimeoutError::Timeout) {
                 let stamp = stamp(&folders);
@@ -80,8 +98,7 @@ impl Watcher {
                 }
                 seen = stamp;
                 let load = || -> New {
-                    let new = Loaded::replacing(Some(&content), &folders);
-                    let new = new.map_err(|problems| problems.to_string())?;
+                    let new = Loaded::replacing(Some(&content), &folders, seed)?;
                     let commands = new.mods.check_commands(&native);
                     commands.map_err(|error| error.to_string())?;
                     Ok(new)

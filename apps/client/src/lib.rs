@@ -13,7 +13,6 @@ pub mod reload;
 pub mod report;
 pub mod sandbox;
 pub mod scene;
-pub mod terrain;
 #[cfg(test)]
 mod testing;
 pub mod times;

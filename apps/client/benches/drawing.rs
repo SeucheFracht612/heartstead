@@ -15,7 +15,6 @@ use client::{
     Button, Client, Hold, Input,
     game::{self, Game},
     reload::Loaded,
-    terrain::Terrain,
     tools::Size,
 };
 use glam::Vec3;
@@ -89,13 +88,8 @@ fn make_meshes() -> Result<(), Box<dyn Error>> {
         space: SpaceId::DEFAULT,
         pos: ChunkPos::new(x, y, z).expect("it is close to the origin"),
     };
-    let content = loaded()?.content;
-    let rules = Rules {
-        max_refined: DEFAULT_MAX_REFINED,
-        materials: content.materials().into(),
-    };
-    let terrain = Terrain::new(&content, rules)?;
-    let from_terrain = |at: InSpace<ChunkPos>| terrain.generate(at).expect("there is terrain");
+    let worldgen = loaded()?.worldgen;
+    let from_terrain = |at: InSpace<ChunkPos>| worldgen.chunk(at.pos).expect("it can be made");
     let checkered = |_: InSpace<ChunkPos>| {
         let solids: Vec<_> = (0..32_768)
             .map(|i| MaterialId(((i + i / 32 + i / 1024) % 2) as u16))
@@ -229,10 +223,20 @@ fn play() -> Result<bool, Box<dyn Error>> {
     // Down to the ground, where there is something to hit. The first click captures the mouse.
     client.fly(None);
     client.input(Input::Go(0));
-    client.view.look.pitch = -1.0;
+    // Straight down, because there is always something below whoever stands. Beside them, there
+    // may be a cave.
+    client.view.look.pitch = -std::f32::consts::FRAC_PI_2;
     client.input(Input::Button(Button::Left, true));
     client.input(Input::Button(Button::Left, false));
     let mut frames = Frames::default();
+    let start = Instant::now();
+    let is_back = |client: &Client| (client.view.feet).is_some_and(|at| at.x == 0.5);
+    while !is_back(&client) {
+        if start.elapsed() > Duration::from_secs(10) {
+            return Err("the player never comes back".into());
+        }
+        frames.draw(&mut client, &mut renderer)?;
+    }
     // The server decides about the rough hole. Everything else is visible before it knows.
     for (name, size) in [("voxel", Size::Voxel), ("rough hole", Size::Hole)] {
         client.view.size = size;
@@ -242,15 +246,15 @@ fn play() -> Result<bool, Box<dyn Error>> {
                 let player = client.game().player();
                 player.is_some_and(|player| player.body().on_ground)
             };
+            // Not always at the same moment of a tick, and never before they fall into the hole.
+            for _ in 0..5 + times.len() % 7 {
+                frames.draw(&mut client, &mut renderer)?;
+            }
             let start = Instant::now();
             while !(complete(&client) && stands(&client)) {
                 if start.elapsed() > Duration::from_secs(10) {
                     return Err("the player never lands".into());
                 }
-                frames.draw(&mut client, &mut renderer)?;
-            }
-            // Not always at the same moment of a tick.
-            for _ in 0..times.len() % 7 {
                 frames.draw(&mut client, &mut renderer)?;
             }
             let before = client.game().surfaces().stats().rounds;
@@ -265,7 +269,6 @@ fn play() -> Result<bool, Box<dyn Error>> {
             }
             times.push(start.elapsed());
             rounds.push(client.game().surfaces().stats().last_round);
-            client.view.look.yaw += 0.3;
         }
         times.sort();
         rounds.sort();
@@ -402,7 +405,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
 fn loaded() -> Result<Loaded, Box<dyn Error>> {
     let mods = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mods");
     xtask::build_mods(&mods)?;
-    Ok(Loaded::from(&[mods])?)
+    Ok(Loaded::from(&[mods], Seed(0))?)
 }
 
 /// Sees almost nothing of the world.

@@ -17,3 +17,9 @@ color = "#a09687"
 [material.bush]
 color = "#3f7a34"
 solid = false
+
+[material.wood]
+color = "#6a4e32"
+
+[material.leaves]
+color = "#4f8a3c"

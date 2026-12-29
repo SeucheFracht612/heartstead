@@ -53,8 +53,8 @@ fn run() -> Result<(), Error> {
         println!("{HELP}");
         return Ok(());
     }
-    let loaded = Loaded::from(&options.mods).map_err(|problems| {
-        format!("{problems}\n\nUse --mods to load mods from another folder.")
+    let loaded = Loaded::from(&options.mods, options.seed).map_err(|mistakes| {
+        format!("{mistakes}\n\nUse --mods to load mods from another folder.")
     })?;
     if options.check {
         print!("{}", check::text(&loaded.content));

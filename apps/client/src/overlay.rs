@@ -8,7 +8,7 @@ use hs_client::surfaces;
 use hs_core::pos::InSpace;
 use hs_mod::Content;
 use hs_render_vk::Stats;
-use hs_server::ModStatus;
+use hs_server::{ModStatus, Unmade};
 use hs_sim::movement::STEP;
 use hs_world::material::MaterialId;
 
@@ -45,6 +45,8 @@ pub struct View {
     pub refusal: Option<String>,
     /// How all mods that have code were doing a moment ago.
     pub mods: Vec<ModStatus>,
+    /// What was missing in the world a moment ago, because the mods could not make it.
+    pub unmade: Unmade,
     /// What is wrong with the files of the mods, so that the game still uses older ones.
     pub mistake: Option<String>,
     /// Whether the overlay is visible.
@@ -137,6 +139,11 @@ impl View {
             memory += &format!(", no room for {} chunks", surfaces.left_out);
         }
         facts.push(("Surfaces", memory));
+        if self.unmade.count > 0 {
+            facts.push(("Missing", format!("{} chunks", self.unmade.count)));
+            let why = self.unmade.last.as_deref();
+            facts.extend(why.map(|why| ("", short(why))));
+        }
         if surfaces.rounds > 0 {
             let time = ms(surfaces.last_round);
             facts.push(("Last change", format!("visible after {time}")));
@@ -166,7 +173,6 @@ impl View {
     pub fn mods(&self) -> String {
         /// Nobody reads more than this.
         const MAX_LINES: usize = 20;
-        const MAX_LENGTH: usize = 80;
         let mut lines = vec![];
         for one in self.content.mods() {
             let Some(status) = self.mods.iter().find(|status| status.id == one.id) else {
@@ -189,13 +195,7 @@ impl View {
         if more > 0 {
             lines.push(format!("and {more} more lines"));
         }
-        let short = lines.iter().map(|line| {
-            let line = line.lines().next().unwrap_or_default();
-            match line.char_indices().nth(MAX_LENGTH) {
-                Some((end, _)) => format!("{}...", &line[..end]),
-                None => line.to_owned(),
-            }
-        });
+        let short = lines.iter().map(|line| short(line));
         short.collect::<Vec<_>>().join("\n")
     }
 
@@ -221,6 +221,16 @@ impl View {
             Some(distance) => format!("{count} times, the last by {distance:.2} m"),
             None => format!("{count} times"),
         }
+    }
+}
+
+/// The first line of a message from a mod, as far as it fits.
+fn short(message: &str) -> String {
+    const MAX_LENGTH: usize = 80;
+    let line = message.lines().next().unwrap_or_default();
+    match line.char_indices().nth(MAX_LENGTH) {
+        Some((end, _)) => format!("{}...", &line[..end]),
+        None => line.to_owned(),
     }
 }
 

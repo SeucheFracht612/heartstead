@@ -1,7 +1,7 @@
 //! The whole client, drawing to a renderer that only checks what it gets.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
     process, slice,
@@ -17,7 +17,6 @@ use client::{
     reload::{Loaded, Watcher},
     sandbox::FLYING,
     scene::SITES,
-    terrain::{STONE, Terrain},
     tools::Size,
 };
 use glam::{DVec3, dvec3};
@@ -25,19 +24,20 @@ use hs_core::{
     pos::{ChunkPos, InSpace, MicroPos, SpaceId, VoxelPos},
     rng::{Rng, Seed},
 };
-use hs_mod::{Content, Source};
+use hs_mod::{
+    Content, Source,
+    worldgen::{self, Worldgen},
+};
 use hs_net::memory::Link;
 use hs_render::{Color, Drawn, Frame, Mesh, Overlay};
 use hs_render_headless::Headless;
 use hs_render_vk::Stats;
-use hs_server::ModStatus;
+use hs_server::{ModStatus, Unmade};
 use hs_sim::movement::STEP;
-use hs_world::{
-    chunk::Solid,
-    grid::{DEFAULT_MAX_REFINED, Rules},
-    material::MaterialId,
-};
+use hs_world::{chunk::Solid, material::MaterialId};
 
+const SEED: Seed = Seed(0);
+const STONE: &str = "sandbox:stone";
 const SIZE: [u32; 2] = [1280, 720];
 /// Straight down.
 const DOWN: f32 = -std::f32::consts::FRAC_PI_2;
@@ -59,7 +59,7 @@ fn sandbox() -> Content {
 
 /// The same, and two mods that want stone to have other colours.
 fn with_other_stones() -> Loaded {
-    Loaded::from(&[folder("tests/mods"), SANDBOX.clone()]).unwrap()
+    Loaded::from(&[folder("tests/mods"), SANDBOX.clone()], SEED).unwrap()
 }
 
 fn stone() -> MaterialId {
@@ -89,7 +89,8 @@ impl Tester {
     }
 
     fn with(settings: Settings) -> Self {
-        Self::playing(Loaded::from(slice::from_ref(&*SANDBOX)).unwrap(), settings)
+        let loaded = Loaded::from(slice::from_ref(&*SANDBOX), SEED);
+        Self::playing(loaded.unwrap(), settings)
     }
 
     fn playing(loaded: Loaded, settings: Settings) -> Self {
@@ -145,6 +146,20 @@ impl Tester {
         }
     }
 
+    /// Goes where anybody can come back to, in contrast to where the world begins.
+    fn go_to_first_site(&mut self) {
+        let (_, [x, _, z]) = SITES[0];
+        self.client.input(Input::Go(0));
+        self.play_until("they are there", |client| {
+            let player = client.game().player();
+            player.is_some_and(|player| {
+                let at = player.voxel().pos;
+                [at.x(), at.z()] == [x, z]
+            })
+        });
+        self.land();
+    }
+
     fn hold(&mut self, key: Hold, on: bool) {
         self.client.input(Input::Hold(key, on));
     }
@@ -173,55 +188,68 @@ impl Tester {
     }
 
     /// Flies up, builds a pillar right below, and goes back far enough to see its side. Returns
-    /// the middle of each voxel. The first one only fills what is empty in the ground.
+    /// the middle of each voxel. The first one is where the player stood.
     fn build_pillar(&mut self, materials: [MaterialId; 3]) -> [DVec3; 3] {
         let start = self.feet();
         let fly = |game: &mut Self, key, done: &dyn Fn(DVec3) -> bool| {
-            game.hold(key, true);
-            game.play_until("they fly there", |client| done(feet(client) - start));
-            game.hold(key, false);
-            game.play_until("they stop", |client| client.view.moving == 0.0);
+            // A server without enough time moves them back a little.
+            for attempt in 0.. {
+                assert!(attempt < 10, "they are always moved back");
+                game.hold(key, true);
+                game.play_until("they fly there", |client| done(feet(client) - start));
+                game.hold(key, false);
+                game.play_until("they stop", |client| client.view.moving == 0.0);
+                let stopped = Instant::now();
+                game.play_until("the server knows that they stopped", |client| {
+                    let unconfirmed = client.game().unconfirmed() as f64 * STEP;
+                    unconfirmed + 0.1 < stopped.elapsed().as_secs_f64()
+                });
+                if done(game.feet() - start) {
+                    break;
+                }
+            }
         };
         self.client.fly(Some(3.0));
-        fly(self, Hold::Jump, &|way| way.y > 3.5);
         self.client.view.look.pitch = DOWN;
-        for material in materials {
+        let places = [0.5, 1.5, 2.5].map(|up| start.with_y(start.y.floor() + up));
+        for (below, (material, at)) in (1..).zip(materials.into_iter().zip(places)) {
+            fly(self, Hold::Jump, &|way| way.y > f64::from(below) + 0.1);
             self.client.view.material = material;
             self.click(Button::Right);
-            self.live();
+            // The next one goes on top of it.
+            self.play_until("the block is there", |client| {
+                material_at(client, at) == material
+            });
         }
         fly(self, Hold::Back, &|way| way.z > 2.5);
         fly(self, Hold::Crouch, &|way| way.y < 1.2);
-        let places = [0.5, 1.5, 2.5].map(|up| start.with_y(start.y.floor() + up));
-        assert_eq!(places.map(|at| self.material(at))[1..], materials[1..]);
+        assert_eq!(places.map(|at| self.material(at)), materials);
         places
     }
 
     fn material(&self, at: DVec3) -> MaterialId {
-        let at = voxel(at);
-        let cell = self.client.game().grid().cell(at);
-        cell.expect("it is loaded").solid.material()
+        material_at(&self.client, at)
     }
 
     /// Waits until the server has sent every chunk in view, and all of them are shown.
     fn arrive(&mut self) {
-        let settings = |client: &Client| {
+        let view = |client: &Client| -> BTreeSet<ChunkPos> {
             let center = center(client);
             let settings = client.game().settings();
             let (radius, height) = (i64::from(settings.radius), i64::from(settings.height));
-            let along = |center: i64, reach: i64| {
-                let all = center - reach..=center + reach;
-                all.filter(|n| (ChunkPos::MIN.x()..=ChunkPos::MAX.x()).contains(n))
-                    .count()
-            };
-            along(center.x(), radius) * along(center.y(), height) * along(center.z(), radius)
+            let along = |center: i64, reach: i64| center - reach..=center + reach;
+            let all = along(center.y(), height).flat_map(move |y| {
+                along(center.z(), radius)
+                    .flat_map(move |z| along(center.x(), radius).map(move |x| [x, y, z]))
+            });
+            // Nothing is beyond the edge of the world.
+            all.filter_map(|[x, y, z]| ChunkPos::new(x, y, z).ok())
+                .collect()
         };
         self.play_until("everything is there", |client| {
-            let grid = client.game().grid();
-            let center = center(client);
-            grid.positions().count() == settings(client)
-                && grid.positions().any(|at| at.pos == center)
-                && client.game().surfaces().is_quiet()
+            // Right after a long way, there are old chunks while some of the new ones are missing.
+            let loaded = client.game().grid().positions().map(|at| at.pos);
+            client.game().surfaces().is_quiet() && loaded.collect::<BTreeSet<_>>() == view(client)
         });
         // The outermost chunks have to wait for others.
         let game = self.client.game();
@@ -257,6 +285,11 @@ impl Tester {
     }
 }
 
+fn material_at(client: &Client, at: DVec3) -> MaterialId {
+    let cell = client.game().grid().cell(voxel(at));
+    cell.expect("it is loaded").solid.material()
+}
+
 fn feet(client: &Client) -> DVec3 {
     let player = client.game().player();
     player.expect("the server has said where").body().at
@@ -282,19 +315,14 @@ fn center(client: &Client) -> ChunkPos {
 
 /// What the generator would put there, if nobody had changed it.
 fn untouched(at: DVec3) -> MaterialId {
-    let InSpace { space, pos } = voxel(at);
-    let chunk = InSpace {
-        space,
-        pos: pos.chunk(),
-    };
-    let content = sandbox();
-    let rules = Rules {
-        max_refined: DEFAULT_MAX_REFINED,
-        materials: content.materials().into(),
-    };
-    let chunk = Terrain::new(&content, rules).unwrap().generate(chunk);
-    let chunk = chunk.unwrap();
+    static WORLDGEN: LazyLock<Worldgen> = LazyLock::new(|| worldgen(&Arc::new(sandbox())));
+    let pos = voxel(at).pos;
+    let chunk = WORLDGEN.chunk(pos.chunk()).unwrap();
     chunk.cell(pos.local()).solid.material()
+}
+
+fn worldgen(content: &Arc<Content>) -> Worldgen {
+    Worldgen::load(content, SEED, worldgen::Settings::default()).unwrap()
 }
 
 #[test]
@@ -302,14 +330,14 @@ fn the_overlay_is_there_from_the_start() {
     let mut game = Tester::new();
     let frame = game.frame();
     let at = frame.camera.at.voxel;
-    let (_, [x, y, z]) = SITES[0];
-    assert_eq!([at.x(), at.z()], [x, z]);
-    // Depends on whether the server has already said where the eyes are.
-    assert!((y..=y + 1).contains(&at.y()), "{}", at.y());
+    // Until the server has said where the player is.
+    assert_eq!([at.x(), at.y(), at.z()], SITES[0].1);
+    let dirt = sandbox().find("sandbox:dirt").unwrap();
+    assert_eq!(game.client.view.material, dirt, "the first solid one");
     let green = Color([106, 150, 74]);
     let grass = sandbox().find("sandbox:grass").unwrap();
     assert_eq!(game.renderer.materials()[usize::from(grass.0)], green);
-    assert_eq!(game.renderer.materials().len(), 7);
+    assert_eq!(game.renderer.materials().len(), 9);
     // `egui` measures new windows for one frame before it shows them.
     let frame = game.frame();
     assert!(!frame.overlay.parts.is_empty());
@@ -364,7 +392,6 @@ fn a_player_walks_through_the_real_terrain() {
     game.land();
     let start = game.feet();
     assert!(start.y < 60.0, "they never fell");
-    assert_eq!((start.x, start.z), (0.5, 0.5));
     for (key, way) in [
         (Hold::Forward, dvec3(0.0, 0.0, -1.0)),
         (Hold::Right, dvec3(1.0, 0.0, 0.0)),
@@ -395,10 +422,23 @@ impl Edited {
         let name = format!("{name}-{}", process::id());
         let new = Self(Path::new(env!("CARGO_TARGET_TMPDIR")).join(name));
         fs::create_dir_all(new.0.join("sandbox/data")).unwrap();
-        for file in ["mod.toml", MATERIALS, PLAYER] {
+        for file in ["mod.toml", MATERIALS, PLAYER, WORLD] {
             new.write(file, new.original(file));
         }
         new
+    }
+
+    /// Puts another mod next to it that makes land as well.
+    fn add_lands(&self) {
+        let mods = folder("../../sdk/tests/mods");
+        xtask::build_mods(&mods).unwrap();
+        // As a whole, as every file.
+        let new = self.0.with_extension("lands");
+        fs::create_dir_all(new.join("data")).unwrap();
+        for file in ["mod.toml", "data/lands.toml", WORLD] {
+            fs::copy(mods.join("lands").join(file), new.join(file)).unwrap();
+        }
+        fs::rename(new, self.0.join("lands")).unwrap();
     }
 
     fn original(&self, file: &str) -> Vec<u8> {
@@ -422,12 +462,13 @@ impl Drop for Edited {
 
 const MATERIALS: &str = "data/materials.toml";
 const PLAYER: &str = "data/player.toml";
+const WORLD: &str = "world.wasm";
 
 #[test]
 fn mods_can_be_edited_while_the_game_runs() {
     const NEW: &str = "data/new.toml";
     let mods = Edited::new("edited");
-    let loaded = Loaded::from(slice::from_ref(&mods.0)).unwrap();
+    let loaded = Loaded::from(slice::from_ref(&mods.0), SEED).unwrap();
     let settings = Settings {
         threads: 2,
         radius: 1,
@@ -495,8 +536,9 @@ fn mods_can_be_edited_while_the_game_runs() {
     });
 
     // Whatever is wrong, the game goes on, and says why it does so with the mods from before.
-    let nonsense: [(&str, &[u8], &str); 4] = [
+    let nonsense: [(&str, &[u8], &str); 5] = [
         ("server.wasm", b"nonsense", "server.wasm"),
+        (WORLD, b"nonsense", WORLD),
         (NEW, b"[material.amber]\ncolor = 1", "new.toml:2"),
         (
             NEW,
@@ -534,9 +576,65 @@ fn mods_can_be_edited_while_the_game_runs() {
 }
 
 #[test]
+fn the_land_changes_while_the_game_runs() {
+    let mods = Edited::new("land");
+    let loaded = Loaded::from(slice::from_ref(&mods.0), SEED).unwrap();
+    let settings = Settings {
+        threads: 2,
+        radius: 1,
+        height: 1,
+        ..Settings::default()
+    };
+    let mut game = Tester::playing(loaded, settings);
+    game.land();
+    game.capture();
+    // Everything that nobody has changed is what the mods make.
+    let differs = |client: &Client, worldgen: &Worldgen| {
+        let grid = client.game().grid();
+        let mut all: Vec<_> = grid.positions().collect();
+        all.retain(|at| *grid.chunk(*at).unwrap() != worldgen.chunk(at.pos).unwrap());
+        all
+    };
+    let before = game.client.view.content.clone();
+    let old = worldgen(&before);
+    game.arrive();
+    assert_eq!(differs(&game.client, &old), []);
+    let pillar = game.build_pillar([stone(); 3]);
+    let changed: BTreeSet<_> = pillar.map(|at| here(voxel(at).pos.chunk())).into();
+
+    mods.add_lands();
+    let content = Content::load(slice::from_ref(&mods.0)).unwrap();
+    let new = worldgen(&Arc::new(content.after(&before).unwrap()));
+    game.play_until("there is new land", |client| {
+        let rest = differs(client, &new);
+        !rest.is_empty() && rest.iter().all(|at| changed.contains(at))
+    });
+    assert_eq!(pillar.map(|at| game.material(at)), [stone(); 3]);
+    assert!(!differs(&game.client, &old).is_empty());
+    assert_eq!(game.client.view.mistake, None);
+    assert_eq!(game.fact("Missing"), None);
+}
+
+#[test]
+fn the_overlay_says_what_is_missing_in_the_world() {
+    let mut game = Tester::new();
+    game.land();
+    assert_eq!(game.fact("Missing"), None);
+    game.client.view.unmade = Unmade {
+        count: 12,
+        last: Some("sandbox: `ground` gave up: no\nmore".into()),
+    };
+    assert_eq!(game.fact("Missing").as_deref(), Some("12 chunks"));
+    assert_eq!(
+        game.fact("").as_deref(),
+        Some("sandbox: `ground` gave up: no")
+    );
+}
+
+#[test]
 fn every_mistake_is_reported_once() {
     let mods = Edited::new("mistakes");
-    let loaded = Loaded::from(slice::from_ref(&mods.0)).unwrap();
+    let loaded = Loaded::from(slice::from_ref(&mods.0), SEED).unwrap();
     let watcher = Watcher::new(&loaded, ["sandbox:blast".parse().unwrap()].into());
     let next = || {
         let start = Instant::now();
@@ -569,10 +667,15 @@ fn gravel_that_a_player_places_in_the_air_lands() {
     game.land();
     game.capture();
     let gravel = sandbox().find("sandbox:gravel").unwrap();
-    let [_, low, high] = game.build_pillar([stone(); 3]);
+    let [_, _, high] = game.build_pillar([stone(); 3]);
     game.client.view.material = gravel;
     // Beside the pillar, with nothing below it.
-    let [placed, landed] = [high, low].map(|at| at + DVec3::Z);
+    let placed = high + DVec3::Z;
+    let mut landed = placed;
+    while game.material(landed - DVec3::Y) == MaterialId::AIR {
+        landed -= DVec3::Y;
+    }
+    assert_ne!(placed, landed);
     game.click_at(high + DVec3::Z * 0.5, Button::Right);
     game.play_until("it lands", |client| {
         let grid = client.game().grid();
@@ -624,8 +727,9 @@ fn the_overlay_lists_all_mods_and_what_is_wrong_with_them() {
 #[test]
 fn a_player_digs_a_tunnel_and_builds_a_pillar_in_it() {
     let mut game = Tester::new();
-    game.land();
+    game.go_to_first_site();
     game.capture();
+    game.client.view.material = stone();
     let start = game.feet();
 
     // Straight down.
@@ -654,9 +758,7 @@ fn a_player_digs_a_tunnel_and_builds_a_pillar_in_it() {
     }
 
     // Back to the shaft, and up again on a pillar.
-    game.client.input(Input::Go(0));
-    game.play_until("they are back", |client| feet(client).z > start.z - 1.0);
-    game.land();
+    game.go_to_first_site();
     let bottom = game.feet();
     assert!(bottom.y < start.y - 4.0, "the shaft is gone");
     game.client.view.look.pitch = DOWN;
@@ -867,6 +969,8 @@ fn the_winner_is_what_everyone_sees() {
     game.frame();
     assert_eq!(game.client.view.aimed, None);
     // There is more to say about stone, because the mods do not agree about it.
+    game.client.view.material = stone;
+    game.frame();
     assert!(shown(&mut game) > about_ground + 100);
     game.client.input(Input::ToggleInspector);
     assert_eq!(shown(&mut game), without);
@@ -1008,6 +1112,7 @@ fn the_wheel_changes_the_size_and_the_middle_button_the_material() {
     let mut game = Tester::new();
     game.land();
     game.capture();
+    game.client.view.material = stone();
     assert_eq!(game.client.view.size, Size::Voxel);
     // Half steps add up.
     game.client.input(Input::Wheel(-0.5));
@@ -1049,7 +1154,7 @@ fn the_wheel_changes_the_size_and_the_middle_button_the_material() {
 #[test]
 fn a_player_can_fly_through_everything_and_walk_again() {
     let mut game = Tester::new();
-    game.land();
+    game.go_to_first_site();
     let start = game.feet();
     game.client.input(Input::ToggleFlight);
     game.play_until("they fly", |client| {
@@ -1287,7 +1392,7 @@ fn the_facts_are_exact_at_negative_positions() {
         ("Region", "-1, 0, -2097152"),
         ("Direction", "57° right of -z, 29° down"),
         ("Speed", "5.00 m/s"),
-        ("Tools", "whole voxels, sandbox:stone"),
+        ("Tools", "whole voxels, sandbox:dirt"),
         ("Server", "200 ms behind (12 steps)"),
         ("Corrected", "3 times, the last by 0.13 m"),
         ("Refused", "no"),
@@ -1530,7 +1635,7 @@ fn an_edge_stops_whoever_crouches_until_they_press_again() {
 #[test]
 fn a_hole_is_still_there_after_a_long_flight() {
     let mut game = Tester::with_view(4, 2);
-    game.land();
+    game.go_to_first_site();
     game.arrive();
     let untouched = game.meshes();
     let top = game.feet();
@@ -1544,8 +1649,15 @@ fn a_hole_is_still_there_after_a_long_flight() {
     game.play_until("the hole is there", |client| stats(client).rounds > before);
     // More than the three circles that show how large the hole will be.
     assert!(game.frame().lines.len() > 96, "nothing is outlined");
-    // Only for a moment.
-    (0..40).for_each(|_| _ = game.frame());
+    // Only for a moment, once nothing changes any more.
+    let mut frames = 0;
+    while frames < 40 {
+        game.frame();
+        frames += 1;
+        if !game.client.game().surfaces().redone().is_empty() {
+            frames = 0;
+        }
+    }
     assert_eq!(game.frame().lines.len(), 96, "it stays outlined");
     let settle = |game: &mut Tester| {
         game.play_until("they are in the hole", |client| {
@@ -1561,7 +1673,8 @@ fn a_hole_is_still_there_after_a_long_flight() {
     let blasted = game.meshes();
     let changed = blasted
         .iter()
-        .filter(|(at, mesh)| untouched.get(at) != Some(mesh));
+        // Others appear at the lower end of the view, if the hole leads into another chunk.
+        .filter(|(at, mesh)| untouched.get(at).is_some_and(|old| old != *mesh));
     let changed: Vec<_> = changed.map(|(at, _)| *at).collect();
     assert!((1..=4).contains(&changed.len()), "{changed:?}");
     let time = game.fact("Last change").unwrap();
@@ -1597,7 +1710,9 @@ fn a_hole_is_still_there_after_a_long_flight() {
     let now = game.meshes();
     let center = center(&game.client);
     for (at, old) in &blasted {
-        let new = now.get(at).expect("everything is still there");
+        let Some(new) = now.get(at) else {
+            panic!("{at:?} is gone, seen from {center:?}");
+        };
         // Further away, the detail also depends on where the camera comes from.
         if at.distance_squared(center) <= 2 * 2 {
             assert!(old.quads() == new.quads(), "{at} looks different now");

@@ -2,10 +2,13 @@
 
 use std::{path::PathBuf, time::Duration};
 
+use hs_core::rng::Seed;
+
 pub const HELP: &str = "\
 Usage: heartstead [options]
 
   --mods FOLDER   Load the mods in FOLDER instead of those in `mods`. Can be used several times
+  --seed NUMBER   Play in the world that belongs to this number, instead of number 0
   --check         Look for mistakes in the mods and for materials that exist twice, and end
   --gpu NAME      Use the graphics card whose name contains NAME
   --no-vsync      Draw as many frames as possible
@@ -19,6 +22,7 @@ Usage: heartstead [options]
 pub struct Options {
     /// Each folder in one of these is a mod.
     pub mods: Vec<PathBuf>,
+    pub seed: Seed,
     pub check: bool,
     pub gpu: Option<String>,
     pub vsync: bool,
@@ -36,6 +40,7 @@ impl Options {
     pub fn read(words: impl IntoIterator<Item = String>) -> Result<Self, String> {
         let mut options = Self {
             mods: vec![],
+            seed: Seed(0),
             check: false,
             gpu: None,
             vsync: true,
@@ -51,6 +56,12 @@ impl Options {
                 "--mods" => {
                     let folder = words.next().ok_or("--mods needs the name of a folder.")?;
                     options.mods.push(folder.into());
+                }
+                "--seed" => {
+                    let seed = words.next().and_then(|word| word.parse().ok());
+                    let seed =
+                        seed.ok_or("--seed needs a number from 0 to 18446744073709551615.")?;
+                    options.seed = Seed(seed);
                 }
                 "--check" => options.check = true,
                 "--gpu" => {
@@ -97,6 +108,7 @@ mod tests {
     fn everything_has_a_default() {
         let expected = Options {
             mods: vec!["mods".into()],
+            seed: Seed(0),
             check: false,
             gpu: None,
             vsync: true,
@@ -113,6 +125,7 @@ mod tests {
     fn everything_can_be_set() {
         let expected = Options {
             mods: vec!["my mods".into(), "more".into()],
+            seed: Seed(u64::MAX),
             check: true,
             gpu: Some("Intel Arc".to_owned()),
             vsync: false,
@@ -126,6 +139,8 @@ mod tests {
             "--mods",
             "my mods",
             "--report",
+            "--seed",
+            "18446744073709551615",
             "--check",
             "--gpu",
             "Intel Arc",
@@ -151,9 +166,13 @@ mod tests {
         assert!(read(&["fast"]).unwrap_err().contains("fast"));
         assert!(read(&["--report", "--gpu"]).unwrap_err().contains("--gpu"));
         assert!(read(&["--mods"]).unwrap_err().contains("--mods"));
-        for (option, most) in [("--delay", "10000"), ("--loss", "90")] {
+        for (option, most) in [
+            ("--delay", "10000"),
+            ("--loss", "90"),
+            ("--seed", "18446744073709551615"),
+        ] {
             assert!(read(&[option, most]).is_ok());
-            for wrong in ["-1", "91000", "a", "3.5"] {
+            for wrong in ["-1", "18446744073709551616", "91000 ", "a", "3.5"] {
                 let message = read(&[option, wrong]).unwrap_err();
                 assert!(message.contains(option) && message.contains(most));
             }
