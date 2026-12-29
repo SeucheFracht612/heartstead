@@ -3,16 +3,13 @@
 //! Client and server use the same rules here. So what the client expects is what happens, unless
 //! somebody else was faster.
 
-use glam::{DVec3, Vec3};
+use glam::DVec3;
 use hs_client::Change;
-use hs_core::{
-    pos::{InSpace, MICRO_SIZE, MicroPos, VoxelPos},
-    rng::Seed,
-};
+use hs_core::pos::{InSpace, MICRO_SIZE, MicroPos, VoxelPos};
 use hs_server::{Failure, Transaction};
 use hs_sim::movement::{Mover, Target};
 use hs_world::{
-    chunk::{Brick, Solid},
+    chunk::Solid,
     grid::Grid,
     material::MaterialId,
     raycast::{Ray, RayEnd},
@@ -38,9 +35,8 @@ pub const SIZES: [Size; 6] = [
     Size::Hole,
 ];
 
-/// The size of the hole, in metres. The wall is up to a quarter of a metre deeper in places.
-const RADIUS: f32 = 3.0;
-const ROUGHNESS: f32 = 0.25;
+/// How far the hole goes at least, in metres.
+pub const RADIUS: f32 = 3.0;
 
 /// What the player points at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -185,74 +181,25 @@ pub fn apply(transaction: &mut Transaction, changes: &[Change]) -> Result<(), Fa
 }
 
 /// The middle of the hole around a microvoxel, and how far it goes at least. Both are in metres.
+/// The hole itself is up to the mod.
 pub fn hole(center: VoxelPos, micro: MicroPos) -> (DVec3, f64) {
     let voxel = DVec3::from([center.x(), center.y(), center.z()].map(|n| n as f64));
     let cell = DVec3::from([micro.x(), micro.y(), micro.z()].map(f64::from));
     (voxel + (cell + 0.5) / MICRO_SIZE as f64, RADIUS.into())
 }
 
-/// Blasts a rough hole around a microvoxel.
-pub fn blast(
-    change: &mut Transaction,
-    center: InSpace<VoxelPos>,
-    micro: MicroPos,
-) -> Result<(), Failure> {
-    // From the lowest corner of the voxel, in metres.
-    let middle = (Vec3::from([micro.x(), micro.y(), micro.z()].map(f32::from)) + 0.5) / 16.0;
-    let reach = (RADIUS + ROUGHNESS).ceil() as i64;
-    for (dx, dy, dz) in cube(reach) {
-        let Some(pos) = center.pos.offset(dx, dy, dz) else {
-            continue;
-        };
-        let at = InSpace { pos, ..center };
-        // Nothing happens to chunks that are not loaded.
-        let Some(cell) = change.grid().cell(at) else {
-            continue;
-        };
-        let low = Vec3::from([dx, dy, dz].map(|n| n as f32)) - middle;
-        let farthest = low.abs().max((low + 1.0).abs()).length();
-        let nearest = low.max(Vec3::ZERO).max(-low - 1.0).length();
-        if nearest > RADIUS + ROUGHNESS {
-            continue;
-        }
-        if farthest < RADIUS {
-            change.set(at, MaterialId::AIR)?;
-            continue;
-        }
-        let parent = cell.solid.material();
-        let mut brick = match cell.solid {
-            Solid::Whole(material) => Brick::filled(material),
-            Solid::Refined { brick, .. } => brick.clone(),
-        };
-        let mut rng = Seed(9).at(pos.x(), pos.y(), pos.z());
-        for micro in (0..MicroPos::COUNT).filter_map(MicroPos::from_index) {
-            let place = Vec3::from([micro.x(), micro.y(), micro.z()].map(f32::from)) + 0.5;
-            let depth = RADIUS + rng.unit_f32() * ROUGHNESS;
-            if (low + place / 16.0).length() < depth {
-                brick.set(micro, MaterialId::AIR);
-            }
-        }
-        change.set_brick(at, parent, brick)?;
-    }
-    Ok(())
-}
-
-fn cube(reach: i64) -> impl Iterator<Item = (i64, i64, i64)> {
-    let all = move || -reach..=reach;
-    all().flat_map(move |x| all().flat_map(move |y| all().map(move |z| (x, y, z))))
-}
 #[cfg(test)]
 mod tests {
     use std::f64::consts::TAU;
 
     use hs_core::{
         pos::{ChunkPos, SpaceId},
-        rng::Rng,
+        rng::{Rng, Seed},
     };
     use hs_server::{Server, Settings, World};
     use hs_sim::movement::{Abilities, Body};
     use hs_world::{
-        chunk::Chunk,
+        chunk::{Brick, Chunk},
         grid::{DEFAULT_MAX_REFINED, Rules},
     };
 
@@ -273,11 +220,17 @@ mod tests {
         here(VoxelPos::new(x, y, z).unwrap())
     }
 
-    fn server(material: MaterialId) -> Server {
+    fn cube(reach: i64) -> impl Iterator<Item = (i64, i64, i64)> {
+        let all = move || -reach..=reach;
+        all().flat_map(move |x| all().flat_map(move |y| all().map(move |z| (x, y, z))))
+    }
+
+    /// A small world without anything in it.
+    fn server() -> Server {
         let mut world = World::new(Grid::new(Rules::all_solid(DEFAULT_MAX_REFINED)));
         for (x, y, z) in cube(1) {
             let at = here(ChunkPos::new(x, y, z).unwrap());
-            world.grid.insert(at, Chunk::uniform(material));
+            world.grid.insert(at, Chunk::uniform(MaterialId::AIR));
         }
         Server::new(world, Settings::default(), |_| sandbox::spawn())
     }
@@ -331,7 +284,7 @@ mod tests {
     #[test]
     fn it_points_at_the_first_solid_thing_and_the_empty_place_before_it() {
         let mut rng = Rng::new(Seed(1));
-        let mut server = server(MaterialId::AIR);
+        let mut server = server();
         rubble(&mut server, &mut rng);
         let grid = &server.world().grid;
         let (mut hits, mut misses, mut inside) = (0, 0, 0);
@@ -402,7 +355,7 @@ mod tests {
     #[test]
     fn the_player_has_to_reach_it_wherever_the_picture_is_seen_from() {
         let mut rng = Rng::new(Seed(4));
-        let mut server = server(MaterialId::AIR);
+        let mut server = server();
         rubble(&mut server, &mut rng);
         let grid = &server.world().grid;
         let everywhere = Abilities {
@@ -430,7 +383,7 @@ mod tests {
     #[test]
     fn it_only_changes_what_belongs_to_the_part() {
         let mut rng = Rng::new(Seed(2));
-        let mut server = server(MaterialId::AIR);
+        let mut server = server();
         rubble(&mut server, &mut rng);
         let mut wholes = 0;
         for _ in 0..600 {
@@ -520,71 +473,5 @@ mod tests {
         assert_eq!(Part::of(&target(None), Size::Cube(4)), None);
         assert_eq!(Part::of(&target(micro), Size::Voxel), None);
         assert_eq!(Part::of(&target(micro), Size::Hole), None);
-    }
-
-    #[test]
-    fn no_two_holes_look_the_same() {
-        let mut server = server(STONE);
-        let micro = MicroPos::new(8, 8, 8).unwrap();
-        let holes = [-16, 16].map(|x| {
-            let result: Result<_, Failure> =
-                server.transact(|change| blast(change, voxel(x, 0, 0), micro));
-            result.unwrap();
-            let grid = &server.world().grid;
-            let dug = |at| micros().map(move |micro| material(grid, at, micro) == MaterialId::AIR);
-            let hole = cube(4).flat_map(|(dx, dy, dz)| dug(voxel(x + dx, dy, dz)));
-            hole.collect::<Vec<bool>>()
-        });
-        let [a, b] = &holes;
-        let different = a.iter().zip(b).filter(|(a, b)| a != b).count();
-        assert!(different > 10_000, "{different}");
-    }
-
-    #[test]
-    fn it_leaves_a_round_hole_with_a_rough_wall() {
-        let mut server = server(STONE);
-        // One in each corner of a voxel, so that the later ones cut into the others.
-        let mut holes: Vec<Vec3> = vec![];
-        for (at, corner) in [
-            (voxel(0, 31, 0), 0),
-            (voxel(4, 31, 0), 15),
-            (voxel(0, 31, 4), 8),
-        ] {
-            let micro = MicroPos::new(corner, corner, corner).unwrap();
-            let result: Result<_, Failure> = server.transact(|change| blast(change, at, micro));
-            result.unwrap();
-            let low = Vec3::from([at.pos.x(), at.pos.y(), at.pos.z()].map(|n| n as f32));
-            holes.push(low + (f32::from(corner) + 0.5) / 16.0);
-
-            let mut rough = 0;
-            for (dx, dy, dz) in cube(9) {
-                let solid = (server.world().grid)
-                    .cell(voxel(dx, 31 + dy, dz))
-                    .unwrap()
-                    .solid;
-                let low = Vec3::from([dx, 31 + dy, dz].map(|n| n as f32));
-                for cell in (0..MicroPos::COUNT).filter_map(MicroPos::from_index) {
-                    let place = Vec3::from([cell.x(), cell.y(), cell.z()].map(f32::from)) + 0.5;
-                    let place = low + place / 16.0;
-                    let distances = holes.iter().map(|hole| hole.distance(place));
-                    let distance = distances.fold(f32::INFINITY, f32::min);
-                    let material = match solid {
-                        Solid::Whole(material) => material,
-                        Solid::Refined { parent, brick } => {
-                            assert_eq!(parent, STONE);
-                            brick.get(cell)
-                        }
-                    };
-                    match distance {
-                        ..2.99 => assert_eq!(material, MaterialId::AIR, "{place}"),
-                        3.26.. => assert_eq!(material, STONE, "{place}"),
-                        3.1..3.2 => rough += i32::from(material == STONE) * 2 - 1,
-                        _ => {}
-                    }
-                }
-            }
-            // About as much of the wall is there as is missing.
-            assert!(rough.abs() < 20_000 * holes.len() as i32, "{rough}");
-        }
     }
 }

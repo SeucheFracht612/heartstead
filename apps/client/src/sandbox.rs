@@ -9,7 +9,7 @@ use hs_world::{grid::Grid, material::MaterialId};
 
 use crate::{
     scene,
-    tools::{self, Part, SIZES, Size},
+    tools::{self, Part, RADIUS, SIZES, Size},
 };
 
 pub const ABILITIES: Abilities = Abilities {
@@ -41,7 +41,10 @@ const FASTER: f64 = 5.0;
 /// Something that the player wants to do, apart from walking.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Request {
+    /// Not with the size of the hole.
     Dig(Target, Size),
+    /// Blasts a rough hole. A mod does that, not the engine.
+    Blast(Target),
     Place(Target, Size, MaterialId),
     /// Flies with this speed, or walks.
     Fly(Option<f64>),
@@ -51,6 +54,8 @@ pub enum Request {
 
 const DIG: &str = "sandbox:dig";
 const PLACE: &str = "sandbox:place";
+/// The only command here that is not registered below.
+const BLAST: &str = "sandbox:blast";
 const FLY: &str = "sandbox:fly";
 const GO: &str = "sandbox:go";
 
@@ -58,6 +63,7 @@ impl Request {
     pub fn name(&self) -> Name {
         let name = match self {
             Self::Dig(..) => DIG,
+            Self::Blast(_) => BLAST,
             Self::Place(..) => PLACE,
             Self::Fly(_) => FLY,
             Self::Go(_) => GO,
@@ -67,7 +73,7 @@ impl Request {
 
     pub fn target(&self) -> Option<Target> {
         match self {
-            Self::Dig(target, _) | Self::Place(target, ..) => Some(*target),
+            Self::Dig(target, _) | Self::Blast(target) | Self::Place(target, ..) => Some(*target),
             Self::Fly(_) | Self::Go(_) => None,
         }
     }
@@ -79,6 +85,7 @@ impl Request {
         };
         match self {
             Self::Dig(_, size) => vec![number(size)],
+            Self::Blast(_) => RADIUS.to_le_bytes().to_vec(),
             Self::Place(_, size, material) => {
                 let [low, high] = material.0.to_le_bytes();
                 vec![number(size), low, high]
@@ -92,7 +99,8 @@ impl Request {
     /// player would be in the way.
     pub fn guess(&self, grid: &Grid, player: &Mover) -> Option<Vec<Change>> {
         let (part, material) = match *self {
-            Self::Dig(_, Size::Hole) | Self::Fly(_) | Self::Go(_) => return Some(vec![]),
+            // Only the server knows what will happen.
+            Self::Blast(_) | Self::Fly(_) | Self::Go(_) => return Some(vec![]),
             Self::Dig(target, size) => (Part::of(&target, size)?, MaterialId::AIR),
             Self::Place(target, size, material) => {
                 let part = Part::of(&target, size)?;
@@ -135,10 +143,7 @@ fn dig(change: &mut Transaction, caller: &Caller, content: &[u8]) -> Result<(), 
     let (&[number], Some(target)) = (content, caller.target) else {
         return Err(NONSENSE.into());
     };
-    match (size(number)?, target.micro) {
-        (Size::Hole, Some(micro)) => tools::blast(change, target.at, micro),
-        (size, _) => fill(change, &target, size, MaterialId::AIR),
-    }
+    fill(change, &target, size(number)?, MaterialId::AIR)
 }
 
 fn place(change: &mut Transaction, caller: &Caller, content: &[u8]) -> Result<(), Failure> {
@@ -266,6 +271,7 @@ mod tests {
         };
         let handler = match request {
             Request::Dig(..) => dig,
+            Request::Blast(_) => panic!("only a mod can do that"),
             Request::Place(..) => place,
             Request::Fly(_) => fly,
             Request::Go(_) => go,
@@ -297,7 +303,8 @@ mod tests {
             near(2, 1, 0, Some([3, 9, 15])),
             near(2, 0, 0, Some([3, 9, 15])),
         ];
-        for (index, size) in SIZES.into_iter().enumerate().cycle().take(60) {
+        let sizes = SIZES.into_iter().filter(|size| *size != Size::Hole);
+        for (index, size) in sizes.enumerate().cycle().take(60) {
             let target = targets[(index + usize::from(size == Size::Voxel)) % 3];
             for request in [
                 Request::Place(target, size, STONE),
@@ -320,9 +327,6 @@ mod tests {
                 edit.commit();
                 let done = run(&mut server, &request).is_ok();
                 let after = server.world().grid.chunk(chunk_of(&target)).unwrap();
-                if size == Size::Hole {
-                    continue;
-                }
                 assert!(expected.chunk(chunk_of(&target)).unwrap() == after);
                 let again = request.guess(&server.world().grid, &player);
                 assert_eq!(again, None, "there is nothing left to do");
@@ -387,6 +391,8 @@ mod tests {
             (dig(voxel), vec![0]),
             (dig(voxel), vec![5]),
             (dig(micro), vec![4]),
+            // Only a mod can do that.
+            (dig(micro), vec![5]),
             (place(voxel), vec![4]),
             (place(voxel), vec![4, 0, 0]),
             (place(voxel), vec![4, 3, 0]),

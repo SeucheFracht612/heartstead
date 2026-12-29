@@ -478,7 +478,10 @@ impl Client {
         if self.dig.pull(seconds)
             && let Some(aim) = self.aim()
         {
-            self.game.ask(&Request::Dig(aim.dig, size));
+            self.game.ask(&match size {
+                Size::Hole => Request::Blast(aim.dig),
+                _ => Request::Dig(aim.dig, size),
+            });
         }
         if self.place.pull(seconds)
             && let Some(place) = self.aim().and_then(|aim| aim.place)

@@ -520,6 +520,27 @@ fn mods_can_be_edited_while_the_game_runs() {
 }
 
 #[test]
+fn gravel_that_a_player_places_in_the_air_lands() {
+    let mut game = Tester::new();
+    game.land();
+    game.capture();
+    let gravel = sandbox().find("sandbox:gravel").unwrap();
+    let [_, low, high] = game.build_pillar([stone(); 3]);
+    game.client.view.material = gravel;
+    // Beside the pillar, with nothing below it.
+    let [placed, landed] = [high, low].map(|at| at + DVec3::Z);
+    game.click_at(high + DVec3::Z * 0.5, Button::Right);
+    game.play_until("it lands", |client| {
+        let grid = client.game().grid();
+        let now = [placed, landed].map(|at| grid.cell(voxel(at)).unwrap().solid.material());
+        now == [MaterialId::AIR, gravel]
+    });
+    game.live_for(0.3);
+    assert_eq!(game.material(landed), gravel);
+    assert_eq!(game.fact("Refused"), None);
+}
+
+#[test]
 fn the_overlay_lists_all_mods_and_what_is_wrong_with_them() {
     let mut game = Tester::playing(with_other_stones(), Settings::default());
     game.frame();
