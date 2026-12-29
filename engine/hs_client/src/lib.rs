@@ -460,7 +460,7 @@ mod tests {
     };
     use hs_sim::movement::{Abilities, Body};
     use hs_world::{
-        chunk::{Brick, Chunk},
+        chunk::{Brick, Chunk, Solid},
         material::MaterialId,
     };
 
@@ -814,6 +814,44 @@ mod tests {
     }
 
     #[test]
+    fn a_guess_that_fails_halfway_leaves_nothing_for_the_next_one() {
+        let (mut client, mut server) = welcomed();
+        server.say(&update(6, vec![whole(1)]));
+        client.poll().unwrap();
+        let voxel = |x| InSpace {
+            space: SpaceId::DEFAULT,
+            pos: at(x).pos.voxel(LocalPos::from_index(4).unwrap()),
+        };
+        let a = "test:a".parse().unwrap();
+        // Nobody knows the other chunk.
+        let half = [1, 7].map(|x| Change::Voxel(voxel(x), MaterialId(2)));
+        client.command(&a, None, vec![], &half).unwrap();
+        let micro = MicroPos::new(1, 2, 3).unwrap();
+        let next = [Change::Micro(voxel(1), micro, MaterialId::AIR)];
+        client.command(&a, None, vec![], &next).unwrap();
+        let Solid::Refined { parent, brick } = client.grid().cell(voxel(1)).unwrap().solid else {
+            panic!("there is no hole in it");
+        };
+        let other = MicroPos::new(0, 0, 0).unwrap();
+        let found = [parent, brick.get(micro), brick.get(other)];
+        assert_eq!(found, [STONE, MaterialId::AIR, STONE]);
+    }
+
+    #[test]
+    fn a_player_who_only_moves_differently_is_corrected_too() {
+        let (mut client, mut server) = welcomed();
+        let mut velocity = DVec3::ZERO;
+        for (time, faster, corrected) in [(6, 0.0, false), (7, 1.0, true), (8, 0.0, false)] {
+            velocity.x += faster;
+            let mut you = you(time);
+            you.body.velocity = velocity;
+            server.say(&tell(Update { you, ..empty(time) }));
+            let applied = client.poll().unwrap().unwrap();
+            assert_eq!(applied.corrected.is_some(), corrected, "{time}");
+        }
+    }
+
+    #[test]
     fn guesses_survive_when_their_chunk_is_sent_again_and_end_when_it_leaves() {
         const WOOD: MaterialId = MaterialId(2);
         let (mut client, mut server) = welcomed();
@@ -1093,6 +1131,14 @@ mod tests {
             );
         }
 
+        // Steps never become unconfirmed again.
+        let (mut client, mut server) = welcomed();
+        for (time, step) in [(6, 5), (7, 4)] {
+            let you = you(step);
+            server.say(&tell(Update { you, ..empty(time) }));
+        }
+        assert!(client.poll().unwrap().is_some());
+        assert!(matches!(client.poll(), Err(Disconnected::Unexpected(_))));
         let (mut client, mut server) = welcomed();
         server.0.send(Kind::Reliable, vec![99]).unwrap();
         assert_eq!(

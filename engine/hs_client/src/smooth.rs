@@ -227,8 +227,11 @@ mod tests {
             (dvec3(0.5, -0.5, 1.0), 0, false),
             (dvec3(0.0, 2.5, 0.0), 0, true),
             (DVec3::ZERO, 1, true),
+            (dvec3(0.5, -0.5, 1.0), 1, true),
         ] {
-            let mut smooth = Smooth::new(&player(at));
+            let mut smooth = Smooth::new(&player(at - dvec3(0.1, 0.1, 0.0)));
+            smooth.stepped(&player(at));
+            // In the middle of a step.
             let old = smooth.eyes(0.3).pos;
             let body = Body::new(at + way);
             let moved = Mover::new(SpaceId(space), body, ABILITIES).unwrap();
@@ -240,6 +243,7 @@ mod tests {
                 continue;
             }
             assert!(smooth.eyes(0.3).pos.distance(old) < ROUNDING);
+            let distance = |smooth: &Smooth| smooth.eyes(1.0).pos.distance(moved.eyes());
             let whole = distance(&smooth);
             smooth.advance(0.1);
             assert!(distance(&smooth) < whole * 0.2);

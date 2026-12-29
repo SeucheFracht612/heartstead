@@ -69,7 +69,8 @@ pub struct Game {
     surfaces: Surfaces,
     /// `None` until the server has said where the player is.
     smooth: Option<Smooth>,
-    /// Steps that are due, but not made yet. The last one usually only in part.
+    /// The part of the next step that has passed. At most one step, because the others are made
+    /// at once.
     due: f64,
     corrections: Corrections,
     /// Why the server refused something, and when.
@@ -227,7 +228,7 @@ impl Game {
     /// Where the picture is seen from.
     pub fn eyes(&self) -> Option<InSpace<DVec3>> {
         let smooth = self.smooth.as_ref()?;
-        Some(smooth.eyes(self.due.min(1.0)))
+        Some(smooth.eyes(self.due))
     }
 
     /// How many steps the server has not confirmed yet.

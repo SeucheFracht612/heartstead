@@ -8,7 +8,7 @@ use std::{
 use client::{
     Button, Client, Hold, Input,
     game::{Game, Settings},
-    sandbox::FLYING,
+    sandbox::{ABILITIES, FLYING},
     scene::SITES,
     terrain::{self, MATERIALS},
     tools::Size,
@@ -249,7 +249,8 @@ fn the_overlay_can_be_hidden_and_shown_again() {
     }
     assert!(size(&mut game) < whole / 10);
     game.client.input(Input::ToggleOverlay);
-    assert_eq!(size(&mut game), whole);
+    // Some numbers in it may have become longer or shorter.
+    assert!(size(&mut game).abs_diff(whole) < whole / 10);
 }
 
 #[test]
@@ -569,6 +570,80 @@ fn a_player_can_fly_through_everything_and_walk_again() {
     });
     game.land();
     assert_eq!(game.feet(), start);
+}
+
+#[test]
+fn the_picture_moves_evenly_between_steps() {
+    let mut game = Tester::new();
+    game.land();
+    game.client.input(Input::ToggleFlight);
+    game.hold(Hold::Forward, true);
+    game.play_until("they fly", |client| {
+        let player = client.game().player().unwrap();
+        player.abilities().flying.is_some()
+    });
+    let mut last = None;
+    for frame in 0..200 {
+        // The steps are three times as long.
+        let drawn = (game.client).frame(STEP / 3.0, SIZE, 1.0, &mut game.renderer);
+        assert_eq!(drawn.unwrap(), Drawn::Shown);
+        let eyes = game.client.game().eyes().unwrap().pos;
+        let way = last.map(|last: DVec3| last.distance(eyes));
+        last = Some(eyes);
+        // The server answers at its own pace. If that takes too long, the player has to wait.
+        if game.client.game().unconfirmed() > 100 {
+            game.live_for(0.1);
+            last = None;
+        }
+        if let Some(way) = way.filter(|_| frame > 10) {
+            let expected = 10.0 * STEP / 3.0;
+            assert!((way - expected).abs() < 0.2 * expected, "{frame}: {way}");
+        }
+    }
+}
+
+#[test]
+fn the_eyes_follow_the_player_but_not_at_once() {
+    let mut game = Tester::new();
+    game.land();
+    game.live_for(0.5);
+    let eyes = |game: &Tester| game.client.game().eyes().unwrap().pos.y - game.feet().y;
+    let standing = eyes(&game);
+    assert!((standing - ABILITIES.eyes).abs() < 0.01, "{standing}");
+    game.hold(Hold::Crouch, true);
+    // Exactly one step, so that the player crouches.
+    for _ in 0..2 {
+        let drawn = (game.client).frame(STEP / 2.0, SIZE, 1.0, &mut game.renderer);
+        assert_eq!(drawn.unwrap(), Drawn::Shown);
+    }
+    assert!(game.client.game().player().unwrap().body().crouched);
+    assert!(eyes(&game) > standing - 0.4, "they jumped down");
+    game.live_for(0.5);
+    let lower = ABILITIES.height - ABILITIES.crouched_height;
+    let crouched = standing - eyes(&game);
+    assert!((crouched - lower).abs() < 0.01, "{crouched}");
+}
+
+#[test]
+fn whoever_goes_far_away_is_there_at_once() {
+    let mut game = Tester::new();
+    game.land();
+    let mut count = game.client.game().corrections().count;
+    for (index, (name, place)) in SITES.iter().enumerate().rev() {
+        game.client.input(Input::Go(index));
+        let expected = DVec3::from(place.map(|n| n as f64));
+        let start = Instant::now();
+        while game.feet().distance(expected) > 10.0 {
+            assert!(start.elapsed() < Duration::from_secs(20), "never: {name}");
+            game.live();
+            // The picture is never somewhere on the way.
+            let eyes = game.client.game().eyes().unwrap().pos;
+            assert!(eyes.distance(game.feet()) < 5.0, "{name}: {eyes}");
+        }
+        let corrections = game.client.game().corrections();
+        assert!(corrections.count > count, "{name}: {corrections:?}");
+        count = corrections.count;
+    }
 }
 
 #[test]

@@ -179,10 +179,8 @@ impl Prediction {
                 Open::Guess { .. } => {}
             }
         }
-        // Comparing a refined voxel takes a while, so none may be listed twice.
-        self.guessed.sort_unstable();
-        self.guessed.dedup();
         changed.extend(&self.guessed);
+        // Comparing a refined voxel takes a while, so none may be listed twice.
         changed.sort_unstable();
         changed.dedup();
         let mut show = shown.edit();

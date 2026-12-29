@@ -559,5 +559,12 @@ mod tests {
         let facts = client.view.facts();
         let fact = facts.into_iter().find(|(name, _)| *name == "Refused");
         assert_eq!(fact.unwrap().1, "there is no such place");
+        // It goes away again.
+        while client.view.refusal.is_some() {
+            assert!(start.elapsed() < Duration::from_secs(30));
+            let drawn = client.frame(0.001, [800, 600], 1.0, &mut renderer);
+            assert_eq!(drawn.unwrap(), Drawn::Shown);
+            thread::sleep(Duration::from_millis(1));
+        }
     }
 }

@@ -205,9 +205,7 @@ pub fn blast(
         let low = Vec3::from([dx, dy, dz].map(|n| n as f32)) - middle;
         let farthest = low.abs().max((low + 1.0).abs()).length();
         let nearest = low.max(Vec3::ZERO).max(-low - 1.0).length();
-        if cell.solid.material() == MaterialId::AIR && matches!(cell.solid, Solid::Whole(_))
-            || nearest > RADIUS + ROUGHNESS
-        {
+        if nearest > RADIUS + ROUGHNESS {
             continue;
         }
         if farthest < RADIUS {
@@ -245,7 +243,7 @@ mod tests {
         rng::Rng,
     };
     use hs_server::{Server, Settings, World};
-    use hs_sim::movement::Body;
+    use hs_sim::movement::{Abilities, Body};
     use hs_world::chunk::Chunk;
 
     use super::*;
@@ -392,6 +390,42 @@ mod tests {
     }
 
     #[test]
+    fn the_player_has_to_reach_it_wherever_the_picture_is_seen_from() {
+        let mut rng = Rng::new(Seed(4));
+        let mut server = server(MaterialId::AIR);
+        rubble(&mut server, &mut rng);
+        let grid = &server.world().grid;
+        let everywhere = Abilities {
+            reach: 100.0,
+            ..ABILITIES
+        };
+        let (mut near, mut far, mut beside) = (0, 0, 0);
+        for _ in 0..5000 {
+            let mut some = |most: f64| (f64::from(rng.unit_f32()) * 2.0 - 1.0) * most;
+            let [eyes, direction] = [5.0, 1.0].map(|n| DVec3::new(some(n), some(n), some(n)));
+            // The picture can lag behind by up to 2 m.
+            let away = DVec3::new(some(1.1), some(1.1), some(1.1));
+            let player = player(eyes + away);
+            let giant = Mover::new(player.space(), *player.body(), everywhere).unwrap();
+            let size = SIZES[rng.below(6) as usize];
+            let aim = |player| aim(grid, player, here(eyes), direction, size);
+            let expected = aim(&giant).filter(|aim| player.reaches(&aim.dig));
+            let expected = expected.map(|aim| Aim {
+                place: aim.place.filter(|place| player.reaches(place)),
+                ..aim
+            });
+            assert_eq!(aim(&player), expected);
+            near += u32::from(expected.is_some());
+            far += u32::from(expected.is_none() && aim(&giant).is_some());
+            beside += u32::from(expected.is_some_and(|aim| aim.place.is_none()));
+        }
+        assert!(
+            near > 2000 && far > 200 && beside > 100,
+            "{near} {far} {beside}"
+        );
+    }
+
+    #[test]
     fn it_only_changes_what_belongs_to_the_part() {
         let mut rng = Rng::new(Seed(2));
         let mut server = server(MaterialId::AIR);
@@ -413,6 +447,10 @@ mod tests {
             let before = server.world().grid.chunk(here(at.pos.chunk())).unwrap();
             let before = before.clone();
             let changes = part.changes(&server.world().grid, new).unwrap();
+            let is_whole = matches!(server.world().grid.cell(at).unwrap().solid, Solid::Whole(_));
+            if size == Size::Voxel && (is_whole || new == MaterialId::AIR) {
+                assert!(changes.len() <= 1, "a single change is enough");
+            }
             wholes += usize::from(matches!(changes[..], [Change::Voxel(..)]));
             let done: Result<_, Failure> = server.transact(|change| apply(change, &changes));
             done.unwrap();

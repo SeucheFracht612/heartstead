@@ -307,6 +307,8 @@ mod tests {
                     continue;
                 }
                 assert!(expected.chunk(chunk_of(&target)).unwrap() == after);
+                let again = request.guess(&server.world().grid, &player);
+                assert_eq!(again, None, "there is nothing left to do");
                 // Whatever the client does not even ask for would change nothing.
                 assert!(guess.is_some() && done || after == &before);
             }
