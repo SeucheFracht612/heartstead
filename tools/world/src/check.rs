@@ -102,8 +102,7 @@ pub fn check(
         Worldgen::load(content, seed, settings)
     };
     let first = load(false, false)?;
-    let cubes = cubes(&first, seed, places);
-    let chunks: Vec<_> = cubes.into_iter().flat_map(chunks_of).collect();
+    let chunks = chunks(&first, seed, places);
     let expected = for_all(threads, &chunks, |at| one(&first, *at));
 
     let compare = |index: usize, made: &Made| Compared {
@@ -149,7 +148,7 @@ pub fn check(
     let mut findings = Findings {
         seed,
         chunks: chunks.len(),
-        hash: hash(&expected),
+        hash: hash_of(expected.iter().map(|[_, chunk]| chunk)),
         differences: BTreeMap::new(),
         missing: BTreeMap::new(),
         beginning: Beginning::find(&first, &Arc::new(content.materials()), &abilities).map(drop),
@@ -173,6 +172,12 @@ pub fn check(
         }
     }
     Ok(findings)
+}
+
+/// All chunks to look at, one cube after the other.
+fn chunks(worldgen: &Worldgen, seed: Seed, places: usize) -> Vec<ChunkPos> {
+    let cubes = cubes(worldgen, seed, places).into_iter();
+    cubes.flat_map(chunks_of).collect()
 }
 
 /// The lowest chunk of each cube. The ground goes through most of them.
@@ -268,12 +273,18 @@ fn difference(content: &Content, at: ChunkPos, made: &Made, expected: &Made) -> 
     })
 }
 
-/// Stands for all finished chunks, and is the same on every computer.
-fn hash(all: &[Made]) -> u64 {
+/// Stands for the chunks that [`check`] looks at, as this generator makes them. The same world has
+/// the same one on every computer. Leaves out what cannot be made.
+pub fn hash(worldgen: &Worldgen, seed: Seed, Extent { places, threads }: Extent) -> u64 {
+    let chunks = chunks(worldgen, seed, places);
+    hash_of(&for_all(threads, &chunks, |at| worldgen.chunk(*at)))
+}
+
+fn hash_of<'a>(all: impl IntoIterator<Item = &'a Result<Chunk, Failure>>) -> u64 {
     let mut hasher = FixedHasher::default();
     let mut solids = vec![MaterialId::AIR; LocalPos::COUNT];
     let mut micros = vec![MaterialId::AIR; MicroPos::COUNT];
-    for chunk in all.iter().filter_map(|[_, chunk]| chunk.as_ref().ok()) {
+    for chunk in all.into_iter().flatten() {
         chunk.read_solids(&mut solids);
         solids
             .iter()

@@ -13,6 +13,8 @@ hs_world.workspace = true
 png.workspace = true
 
 [dev-dependencies]
+heartstead.workspace = true
+sandbox_world = { path = "../../mods/sandbox/world" }
 xtask = { path = "../../xtask" }
 
 [lints]

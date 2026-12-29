@@ -3754,11 +3754,13 @@ dependencies = [
 name = "world_tool"
 version = "0.1.0"
 dependencies = [
+ "heartstead",
  "hs_core",
  "hs_mod",
  "hs_server",
  "hs_world",
  "png",
+ "sandbox_world",
  "xtask",
 ]
 
