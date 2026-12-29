@@ -1151,13 +1151,16 @@ dependencies = [
 name = "heartstead"
 version = "0.1.0"
 dependencies = [
+ "actions",
  "glam",
  "hs_core",
  "hs_mod",
+ "hs_net",
  "hs_server",
  "hs_sim",
  "hs_world",
  "wit-bindgen",
+ "xtask",
 ]
 
 [[package]]

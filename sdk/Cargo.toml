@@ -19,6 +19,12 @@ hs_server.workspace = true
 hs_sim.workspace = true
 hs_world.workspace = true
 
+[dev-dependencies]
+actions = { path = "tests/mods/actions/code" }
+hs_net.workspace = true
+hs_server = { workspace = true, features = ["wasm"] }
+xtask = { path = "../xtask" }
+
 # The generated code that connects a mod to the engine needs `unsafe`.
 [lints.rust]
 unsafe_code = "deny"
