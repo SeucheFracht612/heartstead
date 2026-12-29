@@ -15,6 +15,7 @@ pub struct Headless {
     prepared: Prepared,
     last: Option<Frame>,
     meshes: HashMap<MeshId, Arc<Mesh>>,
+    materials: Vec<Color>,
 }
 
 impl Headless {
@@ -40,6 +41,11 @@ impl Headless {
         self.meshes.get(&mesh)
     }
 
+    /// The colours of the materials.
+    pub fn materials(&self) -> &[Color] {
+        &self.materials
+    }
+
     /// How many meshes there are.
     pub fn meshes(&self) -> usize {
         self.meshes.len()
@@ -61,7 +67,9 @@ impl Renderer for Headless {
     }
 
     fn set_materials(&mut self, colors: &[Color]) -> Result<(), RenderError> {
-        Ok(self.checker.materials(colors)?)
+        self.checker.materials(colors)?;
+        self.materials = colors.to_vec();
+        Ok(())
     }
 
     fn draw(&mut self, frame: &Frame) -> Result<Drawn, RenderError> {

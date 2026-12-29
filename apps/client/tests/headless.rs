@@ -9,6 +9,7 @@ use client::{
     Client, Hold, Input,
     game::{Game, Settings},
     scene::SITES,
+    terrain,
 };
 use hs_core::{
     pos::{ChunkPos, VoxelPos},
@@ -120,6 +121,7 @@ fn the_overlay_is_there_from_the_start() {
     let frame = game.frame();
     let at = frame.camera.at.voxel;
     assert_eq!([at.x(), at.y(), at.z()], SITES[0].1);
+    assert_eq!(game.renderer.materials(), terrain::COLORS);
     // `egui` measures new windows for one frame before it shows them.
     let frame = game.frame();
     assert!(!frame.overlay.parts.is_empty());
@@ -566,6 +568,9 @@ fn a_blast_leaves_a_hole_that_is_still_there_after_a_long_flight() {
     let stats = |client: &Client| client.game().surfaces().stats();
     game.play_until("the hole is there", |client| stats(client).rounds == 1);
     assert!(!game.frame().lines.is_empty(), "nothing is outlined");
+    // Only for a moment.
+    (0..40).for_each(|_| _ = game.frame());
+    assert!(game.frame().lines.is_empty(), "it stays outlined");
     game.arrive();
     let blasted = game.meshes();
     let changed = blasted

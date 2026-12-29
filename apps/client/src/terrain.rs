@@ -272,7 +272,7 @@ mod tests {
                 // Generating a chunk takes a while, so only a few of them.
                 if found % 500 == 0 {
                     let middle = expected.floor() as i64;
-                    let top = (middle - 1..=middle + 1).filter_map(refined).last();
+                    let top = (middle - 1..=middle + 1).filter_map(refined).next_back();
                     let above = top.expect("there is rough ground") - expected;
                     assert!((-0.1..0.3).contains(&above), "{above}");
                 }
