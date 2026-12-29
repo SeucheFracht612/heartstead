@@ -93,8 +93,13 @@ pub(crate) enum Replaced {
 
 impl Brick {
     /// See [`Chunk::materials`].
-    pub(crate) fn materials(&self) -> impl Iterator<Item = MaterialId> {
+    pub fn materials(&self) -> impl Iterator<Item = MaterialId> {
         self.cells.values().iter().copied()
+    }
+
+    /// The material of all microvoxels, if it is the same everywhere.
+    pub fn uniform(&self) -> Option<MaterialId> {
+        self.cells.uniform_value()
     }
 
     pub fn filled(material: MaterialId) -> Self {
@@ -319,7 +324,7 @@ impl Chunk {
         }
         let brick = self.bricks_mut().get_mut(pos).expect("it was just there");
         let old = brick.set(micro, material);
-        let Some(whole) = brick.cells.uniform_value() else {
+        let Some(whole) = brick.uniform() else {
             return Ok(Some(Replaced::Micro {
                 micro,
                 material: old,
@@ -343,7 +348,7 @@ impl Chunk {
         brick: Brick,
         limit: usize,
     ) -> Result<Option<Replaced>, TooManyRefined> {
-        if let Some(whole) = brick.cells.uniform_value() {
+        if let Some(whole) = brick.uniform() {
             return Ok(self.set(pos, whole));
         }
         let old = self.brick(pos);

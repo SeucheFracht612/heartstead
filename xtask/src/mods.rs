@@ -49,7 +49,7 @@ pub fn build_mods(folder: &Path) -> Result<(), String> {
         .args(["--profile", PROFILE, "--target-dir"])
         .arg(&target)
         // Nobody who gets the mod has to know where it was built. It also makes messages short.
-        .env("CARGO_ENCODED_RUSTFLAGS", short_paths(&root));
+        .env("CARGO_ENCODED_RUSTFLAGS", compiler_flags(&root));
     for (one, _) in &mods {
         cargo.args(["--package", &one.name]);
     }
@@ -70,8 +70,9 @@ pub fn build_mods(folder: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Paths in this repository begin at its root, and those of other crates with `cargo`.
-fn short_paths(root: &Path) -> String {
+/// Paths in this repository begin at its root, and those of other crates with `cargo`. SIMD makes
+/// rows of voxels much faster, and has the same results everywhere.
+fn compiler_flags(root: &Path) -> String {
     let separator = std::path::MAIN_SEPARATOR;
     let cargo = env::var_os("CARGO_HOME").map(PathBuf::from);
     let cargo = cargo.or_else(|| Some(env::home_dir()?.join(".cargo")));
@@ -80,6 +81,7 @@ fn short_paths(root: &Path) -> String {
         root.display()
     )];
     flags.extend(cargo.map(|cargo| format!("--remap-path-prefix={}=cargo", cargo.display())));
+    flags.push("-Ctarget-feature=+simd128".to_owned());
     flags.join("\x1f")
 }
 

@@ -17,7 +17,7 @@ pub(super) struct Area {
     pub low: [i64; 3],
     /// How many samples there are along each side.
     pub size: i64,
-    /// How far they are apart, in metres.
+    /// How far they are apart, in metres. A power of two.
     pub step: i64,
 }
 
@@ -40,9 +40,10 @@ impl Area {
 
     /// The number of the sample along an axis, if there is one at this place.
     fn sample(&self, axis: usize, n: i64) -> Option<i64> {
+        // Generators ask this several times for each voxel, so it does without a division.
         let distance = n.checked_sub(self.low[axis])?;
-        let sample = distance.div_euclid(self.step);
-        let is_there = distance.rem_euclid(self.step) == 0 && (0..self.size).contains(&sample);
+        let sample = distance >> self.step.trailing_zeros();
+        let is_there = distance & (self.step - 1) == 0 && (0..self.size).contains(&sample);
         is_there.then_some(sample)
     }
 

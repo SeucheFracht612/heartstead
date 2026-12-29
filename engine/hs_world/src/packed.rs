@@ -122,6 +122,34 @@ impl<V: Copy + Eq> Packed<V> {
     }
 }
 
+/// Puts numbers of `WIDTH` bits next to each other.
+fn pack<const WIDTH: u32>(slots: &[u8]) -> Box<[u64]> {
+    let eights = slots.as_chunks::<8>().0;
+    let words = eights.chunks_exact(8 / WIDTH as usize).map(|eights| {
+        let parts = eights.iter().zip((0..).step_by(8 * WIDTH as usize));
+        parts.fold(0, |word, (slots, shift)| {
+            let mut fields = u64::from_le_bytes(*slots);
+            // Eight numbers with zeros in between, then four of twice the size, and so on.
+            if WIDTH < 8 {
+                fields = (fields | fields >> (8 - WIDTH)) & ones(2 * WIDTH, 16);
+                fields = (fields | fields >> (16 - 2 * WIDTH)) & ones(4 * WIDTH, 32);
+                fields = (fields | fields >> (32 - 4 * WIDTH)) & ones(8 * WIDTH, 64);
+            }
+            word | fields << shift
+        })
+    });
+    words.collect()
+}
+
+/// This many ones at the lower end of every `period` bits.
+const fn ones(count: u32, period: u32) -> u64 {
+    if period == 64 {
+        return (1 << count) - 1;
+    }
+    let half = ones(count, 2 * period);
+    half | half << period
+}
+
 /// Moves the fields of `width` bits in the lower half of a word apart, to twice their distance.
 fn spread(half: u64, width: u32) -> u64 {
     let mut fields = half;
@@ -153,14 +181,17 @@ impl<V: Copy + Eq, const CELLS: usize> PackedGrid<V, CELLS> {
     pub fn from_cells(cells: &[V]) -> Self {
         let () = Self::FITS;
         assert_eq!(cells.len(), CELLS);
-        let mut values = Vec::new();
-        let mut uses = Vec::new();
+        let mut value = cells[0];
+        let mut values = vec![value];
+        let mut uses = vec![0];
         let mut slots = vec![0u8; CELLS];
-        let mut slot = 0;
-        for (cell, stored) in cells.iter().zip(&mut slots) {
-            // Most cells equal the one before.
-            if values.get(slot) != Some(cell) {
-                slot = match values.iter().position(|v| v == cell) {
+        let (mut slot, mut since) = (0, 0);
+        for (index, (cell, stored)) in cells.iter().zip(&mut slots).enumerate() {
+            // Most cells equal the one before, so whole runs of them are counted at once.
+            if *cell != value {
+                uses[slot] += (index - since) as u16;
+                (value, since) = (*cell, index);
+                slot = match values.iter().position(|v| *v == value) {
                     Some(slot) => slot,
                     None if values.len() == MAX_PALETTE => {
                         return Self {
@@ -168,26 +199,25 @@ impl<V: Copy + Eq, const CELLS: usize> PackedGrid<V, CELLS> {
                         };
                     }
                     None => {
-                        values.push(*cell);
+                        values.push(value);
                         uses.push(0);
                         values.len() - 1
                     }
                 };
             }
             *stored = slot as u8;
-            uses[slot] += 1;
         }
+        uses[slot] += (CELLS - since) as u16;
         if let [value] = values[..] {
             return Self::uniform(value);
         }
         let width = width_for(values.len());
-        let words = slots
-            .chunks_exact((64 / width) as usize)
-            .map(|slots| {
-                let slots = slots.iter().rev();
-                slots.fold(0, |word, slot| word << width | u64::from(*slot))
-            })
-            .collect();
+        let words = match width {
+            1 => pack::<1>(&slots),
+            2 => pack::<2>(&slots),
+            4 => pack::<4>(&slots),
+            _ => pack::<8>(&slots),
+        };
         Self {
             cells: Cells::Packed(Arc::new(Packed {
                 width,

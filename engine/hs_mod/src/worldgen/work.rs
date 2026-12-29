@@ -320,18 +320,18 @@ impl Work {
             let count = MicroPos::COUNT;
             return self.stop(format!("a voxel has exactly {count} microvoxels"));
         }
-        let mut all = cells.iter().chain([&parent]);
-        if !all.all(|material| usize::from(material.0) < materials) {
+        let brick = Brick::from_cells(cells);
+        let is_known = |material: MaterialId| usize::from(material.0) < materials;
+        if !(is_known(parent) && brick.materials().all(is_known)) {
             return self.stop("it uses a material that does not exist");
         }
         // Like everywhere else, a voxel of only one material is a whole one.
-        let is_whole = cells.iter().all(|material| *material == cells[0]);
-        self.write_cell(index, if is_whole { cells[0] } else { parent })?;
-        if is_whole {
-            return Ok(());
+        if let Some(whole) = brick.uniform() {
+            return self.write_cell(index, whole);
         }
+        self.write_cell(index, parent)?;
         let (area, ground) = self.ground()?;
-        ground.bricks.insert(index, Brick::from_cells(cells));
+        ground.bricks.insert(index, brick);
         // Which chunk of a larger area has how many is only known in the end.
         if ground.bricks.len() > max_refined * area.chunk_count() as usize {
             return self.stop(too_many_refined(max_refined));
