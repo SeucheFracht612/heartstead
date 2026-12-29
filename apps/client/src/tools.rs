@@ -96,7 +96,7 @@ pub fn aim(
     });
     player.reaches(&dig).then_some(Aim {
         dig,
-        place: beside.filter(|beside| player.reaches(beside)),
+        place: beside,
         material: hit.material,
     })
 }
@@ -399,7 +399,7 @@ mod tests {
             reach: 100.0,
             ..ABILITIES
         };
-        let (mut near, mut far, mut beside) = (0, 0, 0);
+        let (mut near, mut far) = (0, 0);
         for _ in 0..5000 {
             let mut some = |most: f64| (f64::from(rng.unit_f32()) * 2.0 - 1.0) * most;
             let [eyes, direction] = [5.0, 1.0].map(|n| DVec3::new(some(n), some(n), some(n)));
@@ -410,19 +410,11 @@ mod tests {
             let size = SIZES[rng.below(6) as usize];
             let aim = |player| aim(grid, player, here(eyes), direction, size);
             let expected = aim(&giant).filter(|aim| player.reaches(&aim.dig));
-            let expected = expected.map(|aim| Aim {
-                place: aim.place.filter(|place| player.reaches(place)),
-                ..aim
-            });
             assert_eq!(aim(&player), expected);
             near += u32::from(expected.is_some());
             far += u32::from(expected.is_none() && aim(&giant).is_some());
-            beside += u32::from(expected.is_some_and(|aim| aim.place.is_none()));
         }
-        assert!(
-            near > 2000 && far > 200 && beside > 100,
-            "{near} {far} {beside}"
-        );
+        assert!(near > 2000 && far > 200, "{near} {far}");
     }
 
     #[test]

@@ -380,10 +380,12 @@ impl Client {
         if let Some(site) = self.view.go.take() {
             self.request(Request::Go(site));
         }
-        if self.game.player().is_some() && self.game.end().is_none() {
-            // If the connection is full, the next frame tries again.
-            self.requests.retain(|request| !self.game.ask(request));
+        if self.game.end().is_some() {
+            // Nobody will ever answer them.
+            self.requests.clear();
         }
+        // If the connection is full, the next frame tries again.
+        self.requests.retain(|request| !self.game.ask(request));
         self.view.eyes = self.game.eyes().unwrap_or(self.view.eyes);
         self.use_tools(seconds);
 
@@ -473,10 +475,11 @@ impl Client {
 mod tests {
     use std::{thread, time::Instant};
 
+    use hs_net::memory::Link;
     use hs_render_headless::Headless;
 
     use super::*;
-    use crate::game::Settings;
+    use crate::{game::Settings, scene::SITES};
 
     #[test]
     fn the_overlay_says_why_the_game_has_ended() {
@@ -509,8 +512,47 @@ mod tests {
         assert!(!reason.is_empty());
         // What was there can still be looked at.
         client.input(Input::Hold(Hold::Forward, true));
+        client.input(Input::ToggleFlight);
         frame(&mut client);
         assert_eq!(client.view.surfaces.chunks, 27);
+        assert_eq!(client.requests, [], "nobody answers them any more");
+    }
+
+    #[test]
+    fn a_request_waits_while_the_connection_is_full() {
+        let game = Game::start(Settings {
+            threads: 1,
+            radius: 1,
+            height: 1,
+            link: Link {
+                delay: Duration::from_millis(100),
+                capacity: 1000,
+                ..Link::default()
+            },
+        });
+        let mut client = Client::new(game.unwrap());
+        let mut renderer = Headless::new([800, 600]);
+        let start = Instant::now();
+        let mut frame = |client: &mut Client| {
+            assert!(start.elapsed() < Duration::from_secs(60));
+            let drawn = client.frame(0.001, [800, 600], 1.0, &mut renderer);
+            assert_eq!(drawn.unwrap(), Drawn::Shown);
+            thread::sleep(Duration::from_millis(1));
+        };
+        while client.game.player().is_none() {
+            frame(&mut client);
+        }
+        let mut sent = 0;
+        while client.game.ask(&Request::Go(200)) {
+            sent += 1;
+        }
+        assert!((5..60).contains(&sent), "{sent}");
+        client.input(Input::Go(2));
+        let [x, _, z] = SITES[2].1.map(|n| n as f64);
+        while (client.view.feet).is_none_or(|at| (at.x - x).abs() > 9.0 || (at.z - z).abs() > 9.0) {
+            frame(&mut client);
+        }
+        assert_eq!(client.requests, []);
     }
 
     #[test]

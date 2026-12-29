@@ -579,6 +579,33 @@ fn a_player_can_fly_through_everything_and_walk_again() {
     });
     game.land();
     assert_eq!(game.feet(), start);
+    // The speed is still the one that they chose.
+    game.client.input(Input::ToggleFlight);
+    assert_eq!(game.client.view.flying, Some(FLYING.0));
+}
+
+#[test]
+fn the_picture_stays_with_the_player_when_the_server_is_far_behind() {
+    let mut game = Tester::new();
+    game.land();
+    game.client.input(Input::ToggleFlight);
+    game.play_until("they fly", |client| {
+        let player = client.game().player().unwrap();
+        player.abilities().flying.is_some()
+    });
+    game.hold(Hold::Forward, true);
+    let (start, mut waited) = (Instant::now(), 0);
+    while waited < 10 {
+        assert!(start.elapsed() < Duration::from_secs(60), "they never wait");
+        let before = game.feet();
+        // Much more than the server can do in the same time.
+        let drawn = game.client.frame(0.5, SIZE, 1.0, &mut game.renderer);
+        assert_eq!(drawn.unwrap(), Drawn::Shown);
+        waited += u32::from(game.feet() == before);
+        let player = game.client.game().player().unwrap();
+        let away = (game.client.game().eyes().unwrap().pos).distance(player.eyes());
+        assert!(away < 0.5, "the picture is {away} m away");
+    }
 }
 
 #[test]
