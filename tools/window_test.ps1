@@ -97,7 +97,7 @@ function Press-Key($key, [double]$seconds = 0) {
 
 # In a corner where the overlay never is.
 function Click-Window {
-    $place = (680 -shl 16) -bor 1200
+    $place = (100 -shl 16) -bor 1200
     $null = [WindowTest.Win]::PostMessage($window, $WM_LBUTTONDOWN, 1, $place)
     Start-Sleep -Milliseconds 50
     $null = [WindowTest.Win]::PostMessage($window, $WM_LBUTTONUP, 0, $place)
