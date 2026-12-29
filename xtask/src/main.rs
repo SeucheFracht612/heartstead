@@ -39,7 +39,9 @@ fn check() -> ExitCode {
                 "warnings",
             ])
         }),
-        ("tests", || cargo(&["test", "--workspace", "--locked"])),
+        ("tests", || {
+            cargo(&["test", "--workspace", "--locked", "--no-fail-fast"])
+        }),
     ];
     let mut failed = Vec::new();
     for (name, run) in steps {
