@@ -382,9 +382,12 @@ impl Client {
             }
         }
         if let Some(aim) = aim {
-            // For a hole, this only shows where its middle is.
-            let part = Part::of(&aim.dig, self.view.size).unwrap_or(Part::voxel(&aim.dig));
-            lines.extend(scene::frame(&part.bounds()));
+            if let Some(part) = Part::of(&aim.dig, self.view.size) {
+                lines.extend(scene::frame(&part.bounds()));
+            } else if let Some(micro) = aim.dig.micro {
+                let (middle, radius) = tools::hole(aim.dig.at.pos, micro);
+                lines.extend(scene::ball(middle, radius));
+            }
         }
         let drawn = renderer.draw(&Frame {
             camera,

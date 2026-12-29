@@ -1176,7 +1176,7 @@ fn an_edge_stops_whoever_crouches_until_they_press_again() {
         (look.yaw, look.pitch) = (f32::from(yaw) * 0.4, pitch);
         game.frame().lines.len()
     };
-    let is_flat = |yaw: &u8| lines(*yaw, -0.3) == 0 && lines(*yaw, -0.45) == 12;
+    let is_flat = |yaw: &u8| lines(*yaw, -0.3) == 0 && lines(*yaw, -0.45) == 96;
     (0..16).find(is_flat).expect("it is flat somewhere");
     let digs = |client: &Client| client.game().surfaces().stats().rounds;
     let before = digs(&game.client);
@@ -1217,11 +1217,11 @@ fn a_hole_is_still_there_after_a_long_flight() {
     let before = stats(&game.client).rounds;
     game.click(Button::Left);
     game.play_until("the hole is there", |client| stats(client).rounds > before);
-    // More than the twelve lines around the target.
-    assert!(game.frame().lines.len() > 12, "nothing is outlined");
+    // More than the three circles that show how large the hole will be.
+    assert!(game.frame().lines.len() > 96, "nothing is outlined");
     // Only for a moment.
     (0..40).for_each(|_| _ = game.frame());
-    assert!(game.frame().lines.len() <= 12, "it stays outlined");
+    assert_eq!(game.frame().lines.len(), 96, "it stays outlined");
     let settle = |game: &mut Tester| {
         game.play_until("they are in the hole", |client| {
             let player = client.game().player().unwrap();

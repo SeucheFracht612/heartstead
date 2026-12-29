@@ -1,5 +1,7 @@
 //! Places to visit, and lines that show the borders of chunks and regions.
 
+use std::f64::consts::TAU;
+
 use glam::DVec3;
 use hs_core::pos::{CHUNK_SIZE, ChunkPos, InSpace, REGION_SIZE, SpaceId, VoxelPos, WORLD_LIMIT};
 use hs_render::{Color, Line, Point};
@@ -97,6 +99,29 @@ pub fn frame(part: &Aabb) -> Vec<Line> {
             color: Color([20, 20, 20]),
         })
         .collect()
+}
+
+/// Three circles around a place, one across each axis.
+pub fn ball(middle: DVec3, radius: f64) -> Vec<Line> {
+    const PARTS: u32 = 32;
+    let circles = [
+        (DVec3::X, DVec3::Y),
+        (DVec3::Y, DVec3::Z),
+        (DVec3::Z, DVec3::X),
+    ];
+    let line = |(right, up): (DVec3, DVec3), part: u32| {
+        let point = |part: u32| {
+            let (sin, cos) = (f64::from(part) / f64::from(PARTS) * TAU).sin_cos();
+            camera::point(middle + (right * cos + up * sin) * radius)
+        };
+        Line {
+            from: point(part),
+            to: point(part + 1),
+            color: Color([20, 20, 20]),
+        }
+    };
+    let parts = circles.map(|circle| (0..PARTS).map(move |part| line(circle, part)));
+    parts.into_iter().flatten().collect()
 }
 
 /// All lines along which the given planes meet.

@@ -103,7 +103,7 @@ One new crate, `hs_sim`, with the movement that client and server share. Sweepin
 - WASD walks, Space jumps and mantles, Ctrl sprints, and Shift crouches. A click captures the mouse, and Escape releases it. F switches to flying and back. The keys 1 to 8 still jump to the test sites.
 - The left button digs and the right one places, repeated while held. The middle one picks the material that you look at.
 - The wheel changes the size: cubes of 1, 2, 4, or 8 microvoxels, a whole voxel, or a rough hole of 3 m. The latter replaces the blast from chunk 6. While flying, the wheel changes the speed, as before.
-- A cross in the middle, and an outline around what would be changed.
+- A cross in the middle, and an outline around what would be changed. For a rough hole, three circles show its size.
 - `--delay` and `--loss` make the connection worse, to try it out. The overlay shows how far the server is behind, and how often and how much it corrected the player.
 
 **Dependencies:** none.

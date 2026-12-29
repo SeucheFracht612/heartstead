@@ -184,6 +184,13 @@ pub fn apply(transaction: &mut Transaction, changes: &[Change]) -> Result<(), Fa
     Ok(())
 }
 
+/// The middle of the hole around a microvoxel, and how far it goes at least. Both are in metres.
+pub fn hole(center: VoxelPos, micro: MicroPos) -> (DVec3, f64) {
+    let voxel = DVec3::from([center.x(), center.y(), center.z()].map(|n| n as f64));
+    let cell = DVec3::from([micro.x(), micro.y(), micro.z()].map(f64::from));
+    (voxel + (cell + 0.5) / MICRO_SIZE as f64, RADIUS.into())
+}
+
 /// Blasts a rough hole around a microvoxel.
 pub fn blast(
     change: &mut Transaction,
