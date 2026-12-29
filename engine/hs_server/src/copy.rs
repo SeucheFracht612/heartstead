@@ -144,6 +144,7 @@ impl ClientCopy {
             changed: vec![],
             entered: vec![],
             answers: vec![],
+            commands: vec![],
         };
         self.change_view(&world.grid, can_be_loaded);
         self.add_changes(&mut update, &world.grid, codec, settings.change_bytes);

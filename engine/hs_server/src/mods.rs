@@ -1,7 +1,7 @@
 //! Tells mods what has happened, and lets their handlers change the world.
 
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -14,7 +14,7 @@ use hs_mod::{Content, Problem, Problems};
 use hs_world::{grid::ChunkChange, material::MaterialId};
 
 use crate::{
-    server::{Caller, Settings},
+    server::{BadCommands, Caller, Settings},
     transaction::{Limits, Transaction, World, WriteError},
 };
 
@@ -231,6 +231,14 @@ impl Mods {
     /// The names of all commands.
     pub fn commands(&self) -> impl Iterator<Item = &Name> {
         self.commands.keys()
+    }
+
+    /// Fails if one of them has the name of a command that does not belong to a mod.
+    pub fn check_commands(&self, native: &BTreeSet<Name>) -> Result<(), BadCommands> {
+        match self.commands().find(|name| native.contains(name)) {
+            Some(name) => Err(BadCommands::Taken(name.clone())),
+            None => Ok(()),
+        }
     }
 
     /// All mods that have code, in the order in which they load.

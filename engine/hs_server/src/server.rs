@@ -1,6 +1,6 @@
 //! The world, everyone who is connected to it, and the commands that can change it.
 
-use std::{fmt, mem, sync::Arc, time::Duration};
+use std::{collections::BTreeSet, fmt, mem, sync::Arc, time::Duration};
 
 use hs_core::{
     id::{Name, PlayerId},
@@ -154,8 +154,6 @@ impl Server {
 
     /// Adds a command. The handler runs in a transaction, and failing takes back its changes.
     ///
-    /// Clients that have already been welcomed do not hear of it.
-    ///
     /// # Panics
     /// If there already is a command with this name, or if there are too many.
     pub fn register(
@@ -166,32 +164,52 @@ impl Server {
         let taken = self.commands.iter().any(|(other, _)| *other == name);
         assert!(!taken, "the command {name} already exists");
         assert!(self.commands.len() < MAX_COMMANDS, "too many commands");
-        self.commands.push((name, Some(Box::new(handler))));
+        self.add_commands(vec![(name, Some(Box::new(handler)))]);
     }
 
-    /// From now on, these mods react to changes and commands instead of those before.
-    ///
-    /// Clients that have already been welcomed do not hear of new commands.
-    pub fn use_mods(&mut self, mut mods: Mods) -> Result<(), BadCommands> {
-        let mut new = vec![];
-        for name in mods.commands() {
-            match self.commands.iter().find(|(other, _)| other == name) {
-                Some((_, Some(_))) => return Err(BadCommands::Taken(name.clone())),
-                // The number stays the same for everyone who knows it.
-                Some((_, None)) => {}
-                None => new.push((name.clone(), None)),
+    fn add_commands(&mut self, new: Vec<(Name, Option<Handler>)>) {
+        for session in &mut self.sessions {
+            // The others learn of them when they are welcomed.
+            if session.player().is_some() {
+                session.add_commands(new.iter().map(|(name, _)| name.clone()));
             }
         }
+        self.commands.extend(new);
+    }
+
+    /// From now on, these mods react to changes and commands instead of those before, and the
+    /// materials are those of their content. Everything that is in the world has to be among them,
+    /// with the same number as before.
+    ///
+    /// Clients hear of new commands, but not of new materials.
+    pub fn use_mods(&mut self, mut mods: Mods) -> Result<(), BadCommands> {
+        mods.check_commands(&self.native_commands())?;
+        // The number of the others stays the same for everyone who knows it.
+        let known: BTreeSet<_> = self.commands.iter().map(|(name, _)| name).collect();
+        let new = mods.commands().filter(|name| !known.contains(name));
+        let new: Vec<_> = new.map(|name| (name.clone(), None)).collect();
         if self.commands.len() + new.len() > MAX_COMMANDS {
             return Err(BadCommands::TooMany);
         }
-        self.commands.extend(new);
+        self.add_commands(new);
         if let Some(content) = mods.content() {
             self.world.memory.use_content(content);
+            self.world.grid.set_materials(Arc::new(content.materials()));
+            let rules = self.world.grid.rules();
+            self.codec = Codec::new(rules.clone());
+            if let Some(loader) = &mut self.loader {
+                loader.set_rules(rules.clone());
+            }
         }
         mods.take_over(mem::take(&mut self.mods));
         self.mods = mods;
         Ok(())
+    }
+
+    /// The names of all commands that do not belong to a mod.
+    pub fn native_commands(&self) -> BTreeSet<Name> {
+        let native = self.commands.iter().filter(|(_, native)| native.is_some());
+        native.map(|(name, _)| name.clone()).collect()
     }
 
     /// How all mods that have code are doing.

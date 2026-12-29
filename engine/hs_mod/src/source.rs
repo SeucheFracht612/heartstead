@@ -10,11 +10,11 @@ use std::{
 
 use crate::problem::{Problems, Report};
 
-const MAX_MODS: usize = 1000;
+pub(crate) const MAX_MODS: usize = 1000;
 /// Files per mod.
-const MAX_FILES: usize = 10_000;
+pub(crate) const MAX_FILES: usize = 10_000;
 /// How many folders can be inside each other, below `data`.
-const MAX_DEPTH: usize = 16;
+pub(crate) const MAX_DEPTH: usize = 16;
 /// Bytes per file.
 const MAX_FILE: u64 = 4 << 20;
 /// Bytes of the code of a mod.
@@ -23,11 +23,11 @@ const MAX_CODE: u64 = 32 << 20;
 const MAX_TOTAL: u64 = 256 << 20;
 
 pub(crate) const MANIFEST: &str = "mod.toml";
-const DATA: &str = "data";
+pub(crate) const DATA: &str = "data";
 /// The code of a mod as its author wrote it.
-const CODE: &str = "code";
+pub(crate) const CODE: &str = "code";
 /// What was built from it.
-const BUILT: &str = "server.wasm";
+pub(crate) const BUILT: &str = "server.wasm";
 
 /// The files of one mod.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

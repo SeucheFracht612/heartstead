@@ -164,6 +164,19 @@ impl Client {
         }
     }
 
+    /// From now on, there are more materials, or the same ones are different. The server must not
+    /// use a new one before that, and every number still has to mean the same.
+    pub fn set_materials(&mut self, materials: Arc<Materials>) {
+        self.grid.set_materials(materials.clone());
+        if let Some(Welcome {
+            codec, confirmed, ..
+        }) = &mut self.welcome
+        {
+            confirmed.set_materials(materials);
+            *codec = Codec::new(confirmed.rules().clone());
+        }
+    }
+
     /// From now on, unpacks new chunks in the background. Updates still take effect as a whole and
     /// in order, so those with new chunks hold up all others for a moment.
     pub fn unpack_with(&mut self, pool: &JobPool) {
@@ -371,7 +384,9 @@ impl Client {
 
     fn apply(&mut self, incoming: Incoming) -> Result<Applied, Disconnected> {
         let Some(Welcome {
-            codec, confirmed, ..
+            commands,
+            codec,
+            confirmed,
         }) = &mut self.welcome
         else {
             return Err(Disconnected::Unexpected("an update before the welcome"));
@@ -381,6 +396,11 @@ impl Client {
             return Err(Disconnected::Unexpected("an update from the past"));
         }
         self.time = update.time;
+        for name in update.commands {
+            let number = commands.len().try_into();
+            let number = number.map_err(|_| Disconnected::Unexpected("too many commands"))?;
+            commands.insert(name, number);
+        }
 
         const MISSING: Disconnected = Disconnected::Unexpected("a change to a missing chunk");
         for at in &update.left {
@@ -532,6 +552,7 @@ mod tests {
             changed: vec![],
             entered: vec![],
             answers: vec![],
+            commands: vec![],
         }
     }
 
@@ -636,7 +657,18 @@ mod tests {
         );
         assert_eq!(send(&mut client, &b, vec![3]), Ok(1));
         assert_eq!(send(&mut client, &a, vec![0; MAX_COMMAND]), Ok(2));
-        for (expected, kind, content) in [(1, 1, vec![3]), (2, 0, vec![0; MAX_COMMAND])] {
+        server.say(&tell(Update {
+            commands: vec!["test:0".parse().unwrap(), c.clone()],
+            ..empty(6)
+        }));
+        client.poll().unwrap();
+        assert_eq!(send(&mut client, &c, vec![4]), Ok(3));
+        let sent = [
+            (1, 1, vec![3]),
+            (2, 0, vec![0; MAX_COMMAND]),
+            (3, 3, vec![4]),
+        ];
+        for (expected, kind, content) in sent {
             let command = ToServer::Command {
                 number: expected,
                 after: 0,
@@ -1112,6 +1144,49 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_client_can_learn_about_new_materials_later() {
+        let pool = JobPool::new(1, 100).unwrap();
+        for in_background in [false, true] {
+            let (mut client, mut server) = knowing(Materials::new([true]), Link::default());
+            if in_background {
+                client.unpack_with(&pool);
+            }
+            server.say(&welcome());
+            server.say(&update(6, vec![whole(1)]));
+            assert_eq!(wait(&mut client).unwrap().entered, [at(1)]);
+            client.set_materials(Arc::new(Materials::new([true, false])));
+            let is_solid = |grid: &Grid| grid.rules().materials.is_solid(MaterialId(2));
+            assert!(!is_solid(client.grid()) && !is_solid(client.confirmed().unwrap()));
+            assert_eq!(client.confirmed().unwrap().rules().max_refined, 10);
+
+            // Now it can be part of a change and of a new chunk.
+            let new = ChunkBytes {
+                at: at(2),
+                bytes: Codec::new(Rules::all_solid(10)).write_chunk(&Chunk::uniform(MaterialId(2))),
+            };
+            server.say(&tell(Update {
+                changed: vec![patch(1)],
+                entered: vec![new],
+                ..empty(7)
+            }));
+            wait(&mut client).unwrap();
+            let changed = client.grid().chunk(at(1)).unwrap();
+            let changed = changed.cell(LocalPos::from_index(4).unwrap());
+            assert_eq!(changed.solid.material(), MaterialId(2));
+            assert_eq!(
+                client.grid().chunk(at(2)),
+                Some(&Chunk::uniform(MaterialId(2)))
+            );
+        }
+        // Before the welcome, nothing is lost either.
+        let (mut client, mut server) = knowing(Materials::new([]), Link::default());
+        client.set_materials(Arc::new(Materials::new([true])));
+        server.say(&welcome());
+        server.say(&update(6, vec![whole(1)]));
+        assert!(wait(&mut client).is_ok());
     }
 
     #[test]

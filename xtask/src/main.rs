@@ -13,13 +13,17 @@ use xtask::{MOD_TARGET, build_mods, packages};
 type Step = (&'static str, fn() -> bool);
 
 fn main() -> ExitCode {
-    match std::env::args().nth(1).as_deref() {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
         Some("check") => check(),
+        Some("play") => play(&args[1..]),
         Some("mods") => mods(),
         _ => {
             eprintln!(
                 "usage: cargo xtask <command>\n\n\
                  check   run every check\n\
+                 play    build the mods, start the game, and build them again whenever their code\n        \
+                 changes; the game gets all other arguments, such as --help\n\
                  mods    build the code of the mods in `mods`"
             );
             ExitCode::FAILURE
@@ -30,6 +34,17 @@ fn main() -> ExitCode {
 fn mods() -> ExitCode {
     match build_mods(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../mods")) {
         Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("{error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn play(args: &[String]) -> ExitCode {
+    match xtask::play(args) {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
         Err(error) => {
             eprintln!("{error}");
             ExitCode::FAILURE

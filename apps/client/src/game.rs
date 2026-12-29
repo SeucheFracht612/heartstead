@@ -24,11 +24,12 @@ use hs_net::{
     memory::{Link, pair},
 };
 use hs_render::{RenderError, Renderer};
-use hs_server::{Server, ServerThread, World};
+use hs_server::{ModStatus, Server, ServerThread, World};
 use hs_sim::movement::{Input, Mover, STEP};
 use hs_world::grid::{DEFAULT_MAX_REFINED, Grid, Rules};
 
 use crate::{
+    reload::{Loaded, Watcher},
     sandbox::{self, Request},
     terrain::Terrain,
 };
@@ -79,9 +80,12 @@ pub struct Game {
     corrections: Corrections,
     /// Why the server refused something, and when.
     refusal: Option<(String, Instant)>,
+    watcher: Watcher,
+    /// Why the game still uses mods that are older than their files.
+    mistake: Option<String>,
     end: Option<Disconnected>,
     // Ends when it is dropped, as does the work in the background.
-    _server: ServerThread,
+    server: ServerThread,
     _pool: JobPool,
 }
 
@@ -94,7 +98,10 @@ pub struct Corrections {
 }
 
 impl Game {
-    pub fn start(content: Arc<Content>, settings: Settings) -> Result<Self, Box<dyn Error>> {
+    /// From now on, the files of the mods are watched, and the game goes on with every new
+    /// version that has no mistakes.
+    pub fn start(loaded: Loaded, settings: Settings) -> Result<Self, Box<dyn Error>> {
+        let content = loaded.content.clone();
         let rules = Rules {
             max_refined: DEFAULT_MAX_REFINED,
             materials: Arc::new(content.materials()),
@@ -104,6 +111,8 @@ impl Game {
         let world = World::new(Grid::new(rules.clone()));
         let mut server = Server::new(world, hs_server::Settings::default(), |_| sandbox::spawn());
         sandbox::register(&mut server);
+        let watcher = Watcher::new(&loaded, server.native_commands());
+        server.use_mods(loaded.mods)?;
         server.load_with(&pool, move |at| terrain.generate(at));
         let server = ServerThread::start(server);
         let (ours, theirs) = pair(&Clock::real(), settings.link);
@@ -120,14 +129,24 @@ impl Game {
             due: 0.0,
             corrections: Corrections::default(),
             refusal: None,
+            watcher,
+            mistake: None,
             end: None,
-            _server: server,
+            server,
             _pool: pool,
         })
     }
 
-    /// Takes in what the server has sent.
+    /// Takes in new versions of mods, and what the server has sent.
     pub fn listen(&mut self) {
+        match self.watcher.poll() {
+            None => {}
+            Some(Ok(loaded)) => self.reload(loaded),
+            Some(Err(mistake)) => {
+                tracing::error!("the game goes on with the mods from before:\n{mistake}");
+                self.mistake = Some(mistake);
+            }
+        }
         while self.end.is_none() {
             match self.client.poll() {
                 Ok(Some(applied)) => self.take_in(&applied),
@@ -138,6 +157,15 @@ impl Game {
                 }
             }
         }
+    }
+
+    fn reload(&mut self, loaded: Loaded) {
+        // First, because the server can send new materials as soon as it knows them.
+        (self.client).set_materials(Arc::new(loaded.content.materials()));
+        self.server.use_mods(loaded.mods);
+        self.content = loaded.content;
+        self.mistake = None;
+        tracing::info!("the mods have been loaded again");
     }
 
     fn take_in(&mut self, applied: &Applied) {
@@ -217,7 +245,17 @@ impl Game {
         self.surfaces.update(self.client.grid(), camera, renderer)
     }
 
-    /// Everything that the mods define.
+    /// How all mods that have code were doing a moment ago.
+    pub fn mods(&self) -> Vec<ModStatus> {
+        self.server.mods()
+    }
+
+    /// What is wrong with the files of the mods, so that the game still uses older ones.
+    pub fn mistake(&self) -> Option<&str> {
+        self.mistake.as_deref()
+    }
+
+    /// Everything that the mods define. After somebody has edited a mod, this is a new one.
     pub fn content(&self) -> &Arc<Content> {
         &self.content
     }
@@ -270,7 +308,7 @@ impl Game {
             settings,
             |_| sandbox::spawn(),
         );
-        self._server = ServerThread::start(other);
+        self.server = ServerThread::start(other);
     }
 
     /// Why the game has ended, if it has.

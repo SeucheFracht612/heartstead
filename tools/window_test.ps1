@@ -22,6 +22,8 @@ $SC_MOVE = 0xF010
 $MINIMIZE, $RESTORE = 7, 4                  # Both without taking the keyboard away.
 $SIZE_ONLY, $NOT_WAITING = 0x16, 0x4000     # Keep position, order, and keyboard.
 
+cargo xtask mods
+if ($LASTEXITCODE) { exit 1 }
 cargo build --release -p client --locked
 if ($LASTEXITCODE) { exit 1 }
 

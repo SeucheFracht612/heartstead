@@ -60,6 +60,11 @@ impl Loader {
         }
     }
 
+    /// Chunks that are finished from now on are checked with these.
+    pub fn set_rules(&mut self, rules: Rules) {
+        self.rules = rules;
+    }
+
     pub fn is_hopeless(&self, at: InSpace<ChunkPos>) -> bool {
         self.hopeless.contains(&at)
     }

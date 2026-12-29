@@ -9,6 +9,7 @@ pub mod inspector;
 pub mod keys;
 pub mod options;
 pub mod overlay;
+pub mod reload;
 pub mod report;
 pub mod sandbox;
 pub mod scene;

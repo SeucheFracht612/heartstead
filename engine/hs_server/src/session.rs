@@ -1,7 +1,7 @@
 //! One client, as the server sees it.
 
 use hs_core::{
-    id::PlayerId,
+    id::{Name, PlayerId},
     pos::{ChunkPos, InSpace},
 };
 use hs_net::{
@@ -25,6 +25,8 @@ pub struct Session {
     last_number: u64,
     /// Go out with the next update.
     answers: Vec<Answer>,
+    /// The same for commands that the client does not know yet.
+    new_commands: Vec<Name>,
     pub copy: ClientCopy,
     pub walk: Walk<Command>,
     /// How far the player wants to see, and how far up and down. `None` until they say so.
@@ -73,6 +75,7 @@ impl Session {
             player: None,
             last_number: 0,
             answers: Vec::new(),
+            new_commands: Vec::new(),
             copy: ClientCopy::default(),
             walk: Walk::default(),
             sight: None,
@@ -136,6 +139,11 @@ impl Session {
         self.answers.push(answer);
     }
 
+    /// Only for a client that has been welcomed.
+    pub fn add_commands(&mut self, names: impl Iterator<Item = Name>) {
+        self.new_commands.extend(names);
+    }
+
     pub fn send(&mut self, message: &ToClient) {
         let sent = self
             .connection
@@ -187,6 +195,7 @@ impl Session {
         self.abilities = abilities;
         let mut update = (self.copy).update(you, world, codec, settings, can_be_loaded);
         update.answers = std::mem::take(&mut self.answers);
+        update.commands = std::mem::take(&mut self.new_commands);
         self.send(&ToClient::Update(Box::new(update)));
     }
 

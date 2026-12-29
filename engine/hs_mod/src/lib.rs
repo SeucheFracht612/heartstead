@@ -15,6 +15,7 @@ pub mod sandbox;
 mod source;
 mod state;
 mod value;
+mod watch;
 
 pub use content::{Content, Field, Mod, Origin, Setting};
 pub use order::Reason;
@@ -22,3 +23,4 @@ pub use problem::{Problem, Problems};
 pub use source::{Module, Source, read};
 pub use state::{Owner, State, StateField, Visible};
 pub use value::{Kind, Value};
+pub use watch::{Stamp, stamp};

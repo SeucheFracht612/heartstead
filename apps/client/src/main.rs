@@ -9,9 +9,9 @@ use client::{
     game::{self, Game},
     keys,
     options::{HELP, Options},
+    reload::Loaded,
     report::Report,
 };
-use hs_mod::Content;
 use hs_net::memory::Link;
 use hs_render::Drawn;
 use hs_render_vk::{Problems, Settings, WindowRenderer};
@@ -53,18 +53,18 @@ fn run() -> Result<(), Error> {
         println!("{HELP}");
         return Ok(());
     }
-    let content = Content::load(&options.mods).map_err(|problems| {
+    let loaded = Loaded::from(&options.mods).map_err(|problems| {
         format!("{problems}\n\nUse --mods to load mods from another folder.")
     })?;
     if options.check {
-        print!("{}", check::text(&content));
+        print!("{}", check::text(&loaded.content));
         return Ok(());
     }
-    match content.duplicates().len() {
+    match loaded.content.duplicates().len() {
         0 => {}
         count => tracing::info!("{count} materials probably exist twice. --check lists them"),
     }
-    let mut app = App::new(options, content)?;
+    let mut app = App::new(options, loaded)?;
     EventLoop::new()?.run_app(&mut app)?;
     if let Some(error) = app.error {
         return Err(error);
@@ -97,7 +97,7 @@ struct Screen {
 }
 
 impl App {
-    fn new(options: Options, content: Content) -> Result<Self, Error> {
+    fn new(options: Options, loaded: Loaded) -> Result<Self, Error> {
         let link = Link {
             delay: options.delay,
             loss: options.loss,
@@ -107,7 +107,7 @@ impl App {
             link,
             ..game::Settings::default()
         };
-        let mut client = Client::new(Game::start(Arc::new(content), settings)?);
+        let mut client = Client::new(Game::start(loaded, settings)?);
         client.view.vsync = options.vsync;
         Ok(Self {
             options,

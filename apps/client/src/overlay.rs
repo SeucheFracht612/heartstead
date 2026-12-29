@@ -2,12 +2,13 @@
 
 use std::{sync::Arc, time::Duration};
 
-use egui::{Color32, Grid, RichText, Sense, Stroke, Window, vec2};
+use egui::{Align2, Color32, Grid, RichText, ScrollArea, Sense, Stroke, Window, vec2};
 use glam::DVec3;
 use hs_client::surfaces;
 use hs_core::pos::InSpace;
 use hs_mod::Content;
 use hs_render_vk::Stats;
+use hs_server::ModStatus;
 use hs_sim::movement::STEP;
 use hs_world::material::MaterialId;
 
@@ -42,6 +43,10 @@ pub struct View {
     pub corrections: Corrections,
     /// Why the server has refused something just now.
     pub refusal: Option<String>,
+    /// How all mods that have code were doing a moment ago.
+    pub mods: Vec<ModStatus>,
+    /// What is wrong with the files of the mods, so that the game still uses older ones.
+    pub mistake: Option<String>,
     /// Whether the overlay is visible.
     pub overlay: bool,
     pub borders: Borders,
@@ -157,6 +162,43 @@ impl View {
         facts
     }
 
+    /// One line for each mod, and more for what is wrong with it.
+    pub fn mods(&self) -> String {
+        /// Nobody reads more than this.
+        const MAX_LINES: usize = 20;
+        const MAX_LENGTH: usize = 80;
+        let mut lines = vec![];
+        for one in self.content.mods() {
+            let Some(status) = self.mods.iter().find(|status| status.id == one.id) else {
+                lines.push(format!("{}: only data", one.id));
+                continue;
+            };
+            let time = ms(status.time);
+            lines.push(match status.failures {
+                0 => format!("{}: {time} per tick", one.id),
+                1 => format!("{}: {time} per tick, failed once", one.id),
+                many => format!("{}: {time} per tick, failed {many} times", one.id),
+            });
+            lines.extend(status.last.iter().map(|why| format!("  {why}")));
+            if !status.off.is_empty() {
+                lines.push(format!("  switched off: {}", status.off.join(", ")));
+            }
+        }
+        let more = lines.len().saturating_sub(MAX_LINES);
+        lines.truncate(MAX_LINES);
+        if more > 0 {
+            lines.push(format!("and {more} more lines"));
+        }
+        let short = lines.iter().map(|line| {
+            let line = line.lines().next().unwrap_or_default();
+            match line.char_indices().nth(MAX_LENGTH) {
+                Some((end, _)) => format!("{}...", &line[..end]),
+                None => line.to_owned(),
+            }
+        });
+        short.collect::<Vec<_>>().join("\n")
+    }
+
     fn tools(&self) -> String {
         let material = self.content.name(self.material);
         match self.size {
@@ -201,6 +243,29 @@ pub fn cross(ui: &mut egui::Ui) {
         painter.hline(middle.x - reach..=middle.x + reach, middle.y, stroke);
         painter.vline(middle.x, middle.y - reach..=middle.y + reach, stroke);
     }
+}
+
+/// Lists the mods. What is wrong with the files of one is visible even without the overlay,
+/// because whoever edits a mod has to see it.
+pub fn show_mods(ui: &mut egui::Ui, view: &View) {
+    if !view.overlay && view.mistake.is_none() {
+        return;
+    }
+    Window::new("Mods")
+        .anchor(Align2::RIGHT_BOTTOM, [-8.0, -8.0])
+        .collapsible(false)
+        .auto_sized()
+        .show(ui.ctx(), |ui| {
+            ui.set_max_width(600.0);
+            ui.label(RichText::new(view.mods()).monospace());
+            if let Some(mistake) = &view.mistake {
+                ui.separator();
+                ui.label("These are still the mods from before, because the files have mistakes:");
+                ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
+                    ui.label(RichText::new(mistake).monospace());
+                });
+            }
+        });
 }
 
 pub fn show(ui: &mut egui::Ui, view: &mut View) {

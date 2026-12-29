@@ -361,6 +361,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "winit",
+ "xtask",
 ]
 
 [[package]]

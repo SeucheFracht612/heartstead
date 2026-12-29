@@ -91,6 +91,8 @@ pub struct Update {
     /// Whole chunks. They replace the ones that the client may have.
     pub entered: Vec<ChunkBytes>,
     pub answers: Vec<Answer>,
+    /// More commands that the server knows from now on. Their numbers follow those from before.
+    pub commands: Vec<Name>,
 }
 
 /// The client's own player at the end of a tick.
@@ -257,6 +259,7 @@ mod tests {
             changed: vec![],
             entered: vec![],
             answers: vec![],
+            commands: vec![],
         }
     }
 
@@ -279,6 +282,7 @@ mod tests {
                 answer(2, Err(Refusal::Unknown)),
                 answer(3, Err(Refusal::Failed("too far away".to_owned()))),
             ],
+            commands: vec!["sandbox:dig".parse().unwrap()],
         };
         vec![
             ToClient::Welcome {

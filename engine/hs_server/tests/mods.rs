@@ -3,10 +3,15 @@
 
 mod common;
 
-use std::{collections::BTreeMap, thread::sleep, time::Duration};
+use std::{
+    collections::BTreeMap,
+    thread::sleep,
+    time::{Duration, Instant},
+};
 
 use hs_core::{
     id::PlayerId,
+    jobs::JobPool,
     rng::{Rng, Seed},
 };
 use hs_mod::{Owner, Value};
@@ -17,15 +22,19 @@ use hs_net::{
     message::{self, Answer, Refusal, Step, ToClient, ToServer, VERSION},
 };
 use hs_server::{
-    BadCommands, Call, Caller, Code, Failure, Fault, Mods, Server, Settings, Transaction, World,
-    WriteError,
+    BadCommands, Call, Caller, Code, Failure, Fault, Mods, Server, ServerThread, Settings,
+    Transaction, World, WriteError,
 };
 use hs_sim::movement::{Input, Mover};
-use hs_world::{chunk::Chunk, grid::Grid, material::MaterialId};
+use hs_world::{
+    chunk::Chunk,
+    grid::{EditError, Grid},
+    material::MaterialId,
+};
 
 use common::{
-    Heard, SAND, STONE, WOOD, chunk, content, listener, middle, mods, names, patient, script,
-    server, set, voxel,
+    Heard, SAND, STONE, WOOD, chunk, content, content_with, listener, middle, mods, mods_with,
+    names, patient, script, server, set, voxel,
 };
 
 const ALICE: PlayerId = PlayerId(1);
@@ -640,8 +649,16 @@ fn new_mods_take_over_where_the_old_ones_stopped() {
     server.tick();
     server.tick();
     assert_eq!(heard.take(), [(2, 1, 1), (2, 2, 2)]);
-    // Everyone still knows the old numbers.
-    client.hear();
+    // Everyone still knows the old numbers, and hears of the new command.
+    let new = client
+        .hear()
+        .into_iter()
+        .filter_map(|message| match message {
+            ToClient::Update(update) => Some(update.commands),
+            _ => None,
+        });
+    let new: Vec<_> = new.flatten().collect();
+    assert_eq!(new, ["a:b".parse().unwrap()]);
     for kind in 0..4 {
         client.command(0, kind, &[kind as u8]);
     }
@@ -650,6 +667,80 @@ fn new_mods_take_over_where_the_old_ones_stopped() {
     assert_eq!(heard.take(), [(2, -1, 3), (2, -2, 4)]);
     let answers = [Err(Refusal::Unknown), Ok(()), Ok(()), Err(Refusal::Unknown)];
     assert_eq!(client.answers(), answers);
+}
+
+#[test]
+fn new_mods_can_bring_new_materials() {
+    const NEW: MaterialId = MaterialId(4);
+    let pool = JobPool::new(1, 100).unwrap();
+    let mut server = server(patient(), mods(vec![]));
+    // Everything far away consists of it.
+    server.load_with(&pool, |at| {
+        let material = if at.pos.x() < 9 { STONE } else { NEW };
+        Some(Chunk::uniform(material))
+    });
+    let mut client = Client::new(&mut server);
+    client.say(&ToServer::Look {
+        radius: 0,
+        height: 0,
+    });
+    let mut go = |server: &mut Server, x: i64| {
+        let moved: Result<_, WriteError> =
+            server.transact(|change| change.move_player(ALICE, middle(chunk(x))));
+        moved.unwrap();
+        // Long enough for a chunk to be made.
+        for _ in 0..500 {
+            server.tick();
+            client.hear();
+            if server.world().grid.chunk(chunk(x)).is_some() {
+                return true;
+            }
+            sleep(Duration::from_millis(1));
+        }
+        false
+    };
+    // In the middle of a chunk that the player is in.
+    let use_new = |server: &mut Server, x: i64| {
+        let at = voxel(x * 32 + 5);
+        let result: Result<bool, WriteError> = server.transact(|change| change.set(at, STONE));
+        assert!(result.is_ok(), "{result:?}");
+        let result: Result<bool, WriteError> = server.transact(|change| change.set(at, NEW));
+        result
+    };
+    assert!(go(&mut server, 1));
+    let unknown = WriteError::Edit(EditError::UnknownMaterial(NEW));
+    assert_eq!(use_new(&mut server, 1), Err(unknown));
+    assert!(!go(&mut server, 10));
+
+    let content = content_with(&["m1", "m2", "m3", "m4"]);
+    server.use_mods(mods_with(content, vec![])).unwrap();
+    assert!(go(&mut server, 20));
+    assert_eq!(use_new(&mut server, 20), Ok(true));
+}
+
+#[test]
+fn a_running_server_can_get_new_mods() {
+    let code =
+        |name: &'static str| script(&[name], &[], |_, _, _| Err(Fault::Refused("no".into())));
+    let mut server = server(patient(), mods(vec![code("old")]));
+    set(&mut server, 1, WOOD);
+    let thread = ServerThread::start(server);
+    let start = Instant::now();
+    let wait_for = |expected: &str| {
+        while thread.mods()[0].last.as_deref() != Some(expected) {
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "never: {expected}"
+            );
+            sleep(Duration::from_millis(1));
+        }
+    };
+    wait_for("old: no");
+    thread.use_mods(mods(vec![code("new")]));
+    let mut server = thread.stop();
+    set(&mut server, 2, WOOD);
+    server.tick();
+    assert_eq!(server.mods()[0].last.as_deref(), Some("new: no"));
 }
 
 /// The caller of a native command is the same as that of a mod.

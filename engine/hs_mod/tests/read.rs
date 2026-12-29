@@ -6,7 +6,7 @@ use std::{
     sync::atomic::{AtomicU32, Ordering},
 };
 
-use hs_mod::{Module, Source, read};
+use hs_mod::{Module, Source, Stamp, read, stamp};
 
 /// A folder that disappears in the end.
 struct Folder(PathBuf);
@@ -115,6 +115,56 @@ fn a_mod_can_have_code() {
     large.set_len((32 << 20) + 1).unwrap();
     let expected = ["mods/c/server.wasm: the file has more than 32 MiB"];
     assert_eq!(folder.read().unwrap_err(), expected);
+}
+
+#[test]
+fn every_edit_of_a_mod_can_be_noticed() {
+    let folder = Folder::new();
+    folder.write("a/mod.toml", "");
+    folder.write("a/data/deep/x.toml", "x = 1");
+    folder.write("a/code/src/lib.rs", "");
+    let now = || stamp(std::slice::from_ref(&folder.0));
+    let mut before = now();
+    let mut has_changed = |what: &str| {
+        let after = now();
+        let has_changed = std::mem::replace(&mut before, after.clone()) != after;
+        assert_eq!(now(), after, "{what}");
+        has_changed
+    };
+    assert!(!has_changed("nothing"));
+    // None of this is ever read.
+    folder.write("a/code/src/other.rs", "");
+    folder.write("a/readme.md", "?");
+    folder.write("a/server.wasm.123", "?");
+    assert!(!has_changed("other files"));
+
+    for (what, path, content) in [
+        ("a longer file", "a/data/deep/x.toml", "x = 10"),
+        ("a new file", "a/data/y.toml", ""),
+        ("a new folder", "a/data/deeper/x.toml", ""),
+        ("code", "a/server.wasm", "1"),
+        ("the manifest", "a/mod.toml", "id = 1"),
+        ("a new mod", "b/mod.toml", ""),
+        ("code that is not built", "b/code/x.rs", ""),
+    ] {
+        folder.write(path, content);
+        assert!(has_changed(what), "{what}");
+    }
+    // As long as before, but written later.
+    let file = folder.0.join("a/data/deep/x.toml");
+    let written = fs::metadata(&file).unwrap().modified().unwrap();
+    fs::write(&file, "x = 11").unwrap();
+    let file = fs::File::options().write(true).open(&file).unwrap();
+    file.set_modified(written + std::time::Duration::from_millis(20))
+        .unwrap();
+    assert!(has_changed("a file of the same length"));
+
+    fs::remove_file(folder.0.join("a/data/y.toml")).unwrap();
+    assert!(has_changed("a missing file"));
+    fs::remove_dir_all(folder.0.join("b")).unwrap();
+    assert!(has_changed("a missing mod"));
+    let nothing: Stamp = stamp(&[folder.0.join("nothing")]);
+    assert_eq!(nothing, stamp(&[]));
 }
 
 #[test]

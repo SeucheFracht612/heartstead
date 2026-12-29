@@ -14,11 +14,11 @@ egui.workspace = true
 glam.workspace = true
 hs_client.workspace = true
 hs_core.workspace = true
-hs_mod.workspace = true
+hs_mod = { workspace = true, features = ["wasm"] }
 hs_net.workspace = true
 hs_render.workspace = true
 hs_render_vk.workspace = true
-hs_server.workspace = true
+hs_server = { workspace = true, features = ["wasm"] }
 hs_sim.workspace = true
 hs_world.workspace = true
 tracing.workspace = true
@@ -28,6 +28,7 @@ winit.workspace = true
 [dev-dependencies]
 hs_render_headless.workspace = true
 proptest.workspace = true
+xtask = { path = "../../xtask" }
 
 [lints]
 workspace = true

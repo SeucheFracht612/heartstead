@@ -2,8 +2,10 @@
 
 use std::{
     collections::BTreeMap,
+    fs,
     path::{Path, PathBuf},
-    sync::Arc,
+    process, slice,
+    sync::{Arc, LazyLock},
     time::{Duration, Instant},
 };
 
@@ -11,6 +13,7 @@ use client::{
     Button, Client, Hold, Input,
     game::{Game, Settings},
     inspector::{self, Line},
+    reload::Loaded,
     sandbox::{ABILITIES, FLYING},
     scene::SITES,
     terrain::{STONE, Terrain},
@@ -26,6 +29,7 @@ use hs_net::memory::Link;
 use hs_render::{Color, Drawn, Frame, Mesh, Overlay};
 use hs_render_headless::Headless;
 use hs_render_vk::Stats;
+use hs_server::ModStatus;
 use hs_sim::movement::STEP;
 use hs_world::{
     chunk::Solid,
@@ -41,14 +45,20 @@ fn folder(path: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join(path)
 }
 
-/// What the client loads when it is started normally.
+/// The mods that the client loads when it is started normally.
+static SANDBOX: LazyLock<PathBuf> = LazyLock::new(|| {
+    let mods = folder("../../mods");
+    xtask::build_mods(&mods).unwrap();
+    mods
+});
+
 fn sandbox() -> Content {
-    Content::load(&[folder("../../mods")]).unwrap()
+    Content::load(slice::from_ref(&*SANDBOX)).unwrap()
 }
 
 /// The same, and two mods that want stone to have other colours.
-fn with_other_stones() -> Content {
-    Content::load(&[folder("tests/mods"), folder("../../mods")]).unwrap()
+fn with_other_stones() -> Loaded {
+    Loaded::from(&[folder("tests/mods"), SANDBOX.clone()]).unwrap()
 }
 
 fn stone() -> MaterialId {
@@ -78,12 +88,12 @@ impl Tester {
     }
 
     fn with(settings: Settings) -> Self {
-        Self::playing(sandbox(), settings)
+        Self::playing(Loaded::from(slice::from_ref(&*SANDBOX)).unwrap(), settings)
     }
 
-    fn playing(content: Content, settings: Settings) -> Self {
+    fn playing(loaded: Loaded, settings: Settings) -> Self {
         Self {
-            client: Client::new(Game::start(Arc::new(content), settings).unwrap()),
+            client: Client::new(Game::start(loaded, settings).unwrap()),
             renderer: Headless::new(SIZE),
             last: Instant::now(),
         }
@@ -149,6 +159,41 @@ impl Tester {
         self.frame();
         self.click(Button::Left);
         assert!(self.client.captured());
+    }
+
+    /// Looks at this point from wherever the player is, and clicks.
+    fn click_at(&mut self, at: DVec3, button: Button) {
+        let to = (at - self.client.view.eyes.pos).normalize();
+        let look = &mut self.client.view.look;
+        look.pitch = to.y.asin() as f32;
+        look.yaw = to.x.atan2(-to.z) as f32;
+        self.click(button);
+        self.live();
+    }
+
+    /// Flies up, builds a pillar right below, and goes back far enough to see its side. Returns
+    /// the middle of each voxel. The first one only fills what is empty in the ground.
+    fn build_pillar(&mut self, materials: [MaterialId; 3]) -> [DVec3; 3] {
+        let start = self.feet();
+        let fly = |game: &mut Self, key, done: &dyn Fn(DVec3) -> bool| {
+            game.hold(key, true);
+            game.play_until("they fly there", |client| done(feet(client) - start));
+            game.hold(key, false);
+            game.play_until("they stop", |client| client.view.moving == 0.0);
+        };
+        self.client.fly(Some(3.0));
+        fly(self, Hold::Jump, &|way| way.y > 3.5);
+        self.client.view.look.pitch = DOWN;
+        for material in materials {
+            self.client.view.material = material;
+            self.click(Button::Right);
+            self.live();
+        }
+        fly(self, Hold::Back, &|way| way.z > 2.5);
+        fly(self, Hold::Crouch, &|way| way.y < 1.2);
+        let places = [0.5, 1.5, 2.5].map(|up| start.with_y(start.y.floor() + up));
+        assert_eq!(places.map(|at| self.material(at))[1..], materials[1..]);
+        places
     }
 
     fn material(&self, at: DVec3) -> MaterialId {
@@ -341,6 +386,176 @@ fn a_player_walks_through_the_real_terrain() {
     }
 }
 
+/// A copy of the sandbox without its code, which can be edited while it runs.
+struct Edited(PathBuf);
+
+impl Edited {
+    fn new() -> Self {
+        let name = format!("edited-{}", process::id());
+        let new = Self(Path::new(env!("CARGO_TARGET_TMPDIR")).join(name));
+        fs::create_dir_all(new.0.join("sandbox/data")).unwrap();
+        for file in ["mod.toml", MATERIALS] {
+            new.write(file, new.original(file));
+        }
+        new
+    }
+
+    fn original(&self, file: &str) -> Vec<u8> {
+        fs::read(SANDBOX.join("sandbox").join(file)).unwrap()
+    }
+
+    fn write(&self, file: &str, content: impl AsRef<[u8]>) {
+        fs::write(self.0.join("sandbox").join(file), content).unwrap();
+    }
+}
+
+impl Drop for Edited {
+    fn drop(&mut self) {
+        // Only temporary files.
+        _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+const MATERIALS: &str = "data/materials.toml";
+
+#[test]
+fn mods_can_be_edited_while_the_game_runs() {
+    const NEW: &str = "data/new.toml";
+    let mods = Edited::new();
+    let loaded = Loaded::from(slice::from_ref(&mods.0)).unwrap();
+    let settings = Settings {
+        threads: 2,
+        radius: 1,
+        height: 1,
+        ..Settings::default()
+    };
+    let mut game = Tester::playing(loaded, settings);
+    game.land();
+    game.capture();
+    let gravel = sandbox().find("sandbox:gravel").unwrap();
+    let air = MaterialId::AIR;
+    // Without code, the upper one stays where it is.
+    let [ground, low, high] = game.build_pillar([stone(), gravel, gravel]);
+    game.click_at(low, Button::Left);
+    game.live_for(0.5);
+    assert_eq!([low, high].map(|at| game.material(at)), [air, gravel]);
+
+    let text = String::from_utf8(mods.original(MATERIALS)).unwrap();
+    mods.write(MATERIALS, text.replace("#a09687", "#ff0000"));
+    let color = |client: &Client| client.view.content.color(gravel);
+    game.play_until("gravel is red", |client| color(client) == Some([255, 0, 0]));
+    assert_eq!(
+        game.renderer.materials()[usize::from(gravel.0)],
+        Color([255, 0, 0])
+    );
+
+    mods.write(NEW, "[material.amber]\ncolor = \"#ffaa00\"");
+    let find = |client: &Client, name| client.view.content.find(name);
+    game.play_until("there is amber", |client| {
+        find(client, "sandbox:amber").is_some()
+    });
+    let amber = find(&game.client, "sandbox:amber").unwrap();
+    assert_eq!(
+        find(&game.client, "sandbox:gravel"),
+        Some(gravel),
+        "the number is the same"
+    );
+    game.client.view.material = amber;
+    game.click_at(ground + DVec3::Y * 0.5, Button::Right);
+    game.live_for(0.5);
+    assert_eq!([low, high].map(|at| game.material(at)), [amber, gravel]);
+
+    // From now on, gravel falls.
+    mods.write("server.wasm", mods.original("server.wasm"));
+    let before = game.client.view.content.clone();
+    let is_new = |client: &Client| !Arc::ptr_eq(&client.view.content, &before);
+    game.play_until("there is code", is_new);
+    let falls = |game: &mut Tester| {
+        assert_eq!(game.material(high), gravel);
+        game.click_at(low, Button::Left);
+        game.play_until("it falls", |client| {
+            let grid = client.game().grid();
+            let now = [low, high].map(|at| grid.cell(voxel(at)).unwrap().solid.material());
+            now == [gravel, air]
+        });
+    };
+    falls(&mut game);
+
+    // Whatever is wrong, the game goes on, and says why it does so with the mods from before.
+    let nonsense: [(&str, &[u8], &str); 3] = [
+        ("server.wasm", b"nonsense", "server.wasm"),
+        (NEW, b"[material.amber]\ncolor = 1", "new.toml:2"),
+        (
+            NEW,
+            b"[material.glass]\ncolor = \"#ffffff\"",
+            "`sandbox:amber` is gone",
+        ),
+    ];
+    // Without the overlay, there is only the cross.
+    game.client.input(Input::ToggleOverlay);
+    let drawn = |game: &mut Tester| {
+        (0..3).for_each(|_| _ = game.frame());
+        game.frame().overlay.vertices.len()
+    };
+    let cross = drawn(&mut game);
+    for (file, content, why) in nonsense {
+        let right = fs::read(mods.0.join("sandbox").join(file)).unwrap();
+        mods.write(file, content);
+        let before = game.client.view.content.clone();
+        game.play_until(why, |client| {
+            let mistake = client.view.mistake.as_ref();
+            mistake.is_some_and(|mistake| mistake.contains(why))
+        });
+        assert!(Arc::ptr_eq(&game.client.view.content, &before));
+        assert!(drawn(&mut game) > cross + 100, "nobody can see why");
+        game.client.view.material = gravel;
+        game.click_at(low + DVec3::Y * 0.5, Button::Right);
+        falls(&mut game);
+        mods.write(file, right);
+        game.play_until("it is right again", |client| client.view.mistake.is_none());
+        assert_eq!(drawn(&mut game), cross);
+    }
+    assert_eq!(game.fact("Refused"), None);
+    assert_eq!(game.fact("Game over"), None);
+}
+
+#[test]
+fn the_overlay_lists_all_mods_and_what_is_wrong_with_them() {
+    let mut game = Tester::playing(with_other_stones(), Settings::default());
+    game.frame();
+    let normal = game.client.view.mods();
+    let lines: Vec<_> = normal.lines().collect();
+    assert_eq!(
+        lines[1..],
+        ["bright_stone: only data", "dark_stone: only data"]
+    );
+    assert!(lines[0].starts_with("sandbox: ") && lines[0].ends_with(" ms per tick"));
+
+    let status = |failures, last: Option<&str>, off: &[&str]| ModStatus {
+        id: "sandbox".to_owned(),
+        time: Duration::from_micros(1_500),
+        failures,
+        last: last.map(str::to_owned),
+        off: off.iter().map(|name| (*name).to_owned()).collect(),
+    };
+    let mut show = |status| {
+        game.client.view.mods = vec![status];
+        let shown = game.client.view.mods();
+        let (about, _) = shown.split_once("\nbright_stone").unwrap();
+        about.to_owned()
+    };
+    assert_eq!(
+        show(status(1, Some("fall: no\nmore"), &[])),
+        "sandbox: 1.50 ms per tick, failed once\n  fall: no"
+    );
+    assert_eq!(
+        show(status(12, Some("fall: no"), &["fall", "blast"])),
+        "sandbox: 1.50 ms per tick, failed 12 times\n  fall: no\n  switched off: fall, blast"
+    );
+    let long = show(status(1, Some(&"ä".repeat(1_000)), &[]));
+    assert!(long.ends_with("ää...") && long.chars().count() < 130);
+}
+
 #[test]
 fn a_player_digs_a_tunnel_and_builds_a_pillar_in_it() {
     let mut game = Tester::new();
@@ -453,7 +668,7 @@ fn a_player_can_plant_a_bush_around_themselves_and_walk_through_it() {
 
 #[test]
 fn the_inspector_says_who_won_and_why() {
-    let content = with_other_stones();
+    let content = with_other_stones().content;
     let stone = content.find(STONE).unwrap();
     let shown = |path: &str| folder(path).to_string_lossy().replace('\\', "/");
     let value = |field: &str, value: &str| Line::Value(field.into(), value.into());
@@ -551,10 +766,10 @@ fn the_inspector_never_shows_endless_lines() {
 
 #[test]
 fn the_winner_is_what_everyone_sees() {
-    let content = with_other_stones();
-    let stone = content.find(STONE).unwrap();
+    let loaded = with_other_stones();
+    let stone = loaded.content.find(STONE).unwrap();
     let mut game = Tester::playing(
-        content,
+        loaded,
         Settings {
             threads: 2,
             radius: 1,
@@ -1065,7 +1280,7 @@ fn the_overlay_reacts_to_clicks_at_any_scale() {
 }
 
 const ON_THE_OVERLAY: Input = Input::PointerAt([100.0, 100.0]);
-const BESIDE_THE_OVERLAY: Input = Input::PointerAt([1200.0, 700.0]);
+const BESIDE_THE_OVERLAY: Input = Input::PointerAt([1200.0, 100.0]);
 
 #[test]
 fn the_mouse_does_one_thing_at_a_time() {

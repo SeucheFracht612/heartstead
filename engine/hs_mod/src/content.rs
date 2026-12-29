@@ -99,6 +99,17 @@ impl<'a> Field<'a> {
     }
 }
 
+/// The number of each material, also of merged ones.
+fn numbers(materials: &[(Name, Material)]) -> BTreeMap<Name, MaterialId> {
+    let mut numbers = BTreeMap::new();
+    for (number, (name, material)) in materials.iter().enumerate() {
+        let number = MaterialId(number.try_into().expect("their number is limited"));
+        let others = material.merged.iter().map(|(name, _)| name);
+        numbers.extend(others.chain([name]).map(|name| (name.clone(), number)));
+    }
+    numbers
+}
+
 /// Everything that the mods of a world define. Never changes while the world is loaded.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Content {
@@ -136,19 +147,45 @@ impl Content {
         // Everything else stays in the order of the names.
         let air = materials.iter().position(|(name, _)| name.as_str() == AIR);
         materials[..=air.expect("it is always there")].rotate_right(1);
-        let mut numbers = BTreeMap::new();
-        for (number, (name, material)) in materials.iter().enumerate() {
-            let number = MaterialId(number.try_into().expect("their number is limited"));
-            let others = material.merged.iter().map(|(name, _)| name);
-            numbers.extend(others.chain([name]).map(|name| (name.clone(), number)));
-        }
         Ok(Self {
             mods,
             properties: resolved.properties,
+            numbers: numbers(&materials),
             materials,
-            numbers,
             states: resolved.states,
         })
+    }
+
+    /// The same, but it can take the place of `old` while a world is loaded: all materials of
+    /// `old` keep their numbers, and new ones come after them. Fails if one of them is gone, or
+    /// merged into another one.
+    pub fn after(mut self, old: &Self) -> Result<Self, Problems> {
+        let report = Report::default();
+        for (name, _) in &old.materials {
+            if self
+                .numbers
+                .get(name)
+                .is_none_or(|new| self.name(*new) != name)
+            {
+                let from = old.mods.iter().find(|one| one.id == name.namespace());
+                let message = format!(
+                    "the material `{name}` is gone, but the world may still contain it. Start the \
+                     game again to go on without it"
+                );
+                report.about(&from.expect("it is from one of the mods").folder, message);
+            }
+        }
+        report.check()?;
+        self.materials.sort_by_key(|(name, _)| {
+            let number = old
+                .numbers
+                .get(name)
+                .filter(|old_one| old.name(**old_one) == name);
+            // The others stay in the order of their names.
+            number.map_or(usize::MAX, |number| number.0.into())
+        });
+        self.numbers = numbers(&self.materials);
+        Ok(self)
     }
 
     /// In the order in which they load.

@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeSet, VecDeque},
     mem::{discriminant, take},
+    sync::Arc,
     time::Duration,
 };
 
@@ -98,7 +99,7 @@ pub struct Client {
     pub view: View,
     game: Game,
     ui: Ui,
-    /// Whether the renderer knows the colours of the materials.
+    /// Whether the renderer knows the current colours of the materials.
     colored: bool,
     /// Chunks that have just changed, and for how long that will still be visible.
     outlines: VecDeque<(ChunkPos, f64)>,
@@ -172,6 +173,8 @@ impl Client {
                 behind: 0,
                 corrections: game.corrections(),
                 refusal: None,
+                mistake: None,
+                mods: vec![],
                 overlay: true,
                 borders: Borders::None,
                 vsync: true,
@@ -369,6 +372,7 @@ impl Client {
             if self.view.overlay {
                 overlay::show(ui, &mut self.view);
             }
+            overlay::show_mods(ui, &self.view);
             if self.view.inspector {
                 let material = self.view.aimed.unwrap_or(self.view.material);
                 inspector::show(ui, &self.view.content, material);
@@ -405,6 +409,12 @@ impl Client {
     /// Returns what they point at in the end.
     fn play(&mut self, seconds: f64) -> Option<Aim> {
         self.game.listen();
+        if !Arc::ptr_eq(&self.view.content, self.game.content()) {
+            self.view.content = self.game.content().clone();
+            self.colored = false;
+        }
+        self.view.mistake = self.game.mistake().map(str::to_owned);
+        self.view.mods = self.game.mods();
         let steps = self.game.advance(seconds, self.movement());
         if steps > 0 {
             self.pressed.clear();
@@ -521,7 +531,7 @@ mod tests {
     #[test]
     fn the_overlay_says_why_the_game_has_ended() {
         let game = Game::start(
-            testing::sandbox(),
+            testing::loaded(),
             Settings {
                 threads: 1,
                 radius: 1,
@@ -561,7 +571,7 @@ mod tests {
     #[test]
     fn a_request_waits_while_the_connection_is_full() {
         let game = Game::start(
-            testing::sandbox(),
+            testing::loaded(),
             Settings {
                 threads: 1,
                 radius: 1,
@@ -601,7 +611,7 @@ mod tests {
     #[test]
     fn only_the_last_request_of_each_kind_waits() {
         let game = Game::start(
-            testing::sandbox(),
+            testing::loaded(),
             Settings {
                 threads: 1,
                 radius: 1,
@@ -646,7 +656,7 @@ mod tests {
     #[test]
     fn the_overlay_says_why_something_was_refused() {
         let game = Game::start(
-            testing::sandbox(),
+            testing::loaded(),
             Settings {
                 threads: 1,
                 radius: 1,

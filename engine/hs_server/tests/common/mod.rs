@@ -76,8 +76,15 @@ pub fn voxel(x: i64) -> InSpace<VoxelPos> {
     }
 }
 
-/// Two mods, `a` and `b`, which can remember something.
+/// Two mods, `a` and `b`, which can remember something. The first one has all materials.
 pub fn content() -> Arc<Content> {
+    content_with(&["m1", "m2", "m3"])
+}
+
+/// The same with other materials, by number.
+pub fn content_with(materials: &[&str]) -> Arc<Content> {
+    let color = |name: &&str| format!("[material.{name}]\ncolor = \"#000000\"\n");
+    let materials: String = materials.iter().map(color).collect();
     let state = |of: &str, name: &str| {
         format!(
             "[state.{of}]\nversion = 1\n[state.{of}.fields.{name}]\n\
@@ -87,7 +94,12 @@ pub fn content() -> Arc<Content> {
     let data = state("world.all", "count") + &state("player.each", "score");
     let source = |id: &str| {
         let manifest = format!("id = \"{id}\"\nname = \"{id}\"\nversion = \"1.0.0\"");
-        let files = [("mod.toml", manifest), ("data/x.toml", data.clone())];
+        let materials = if id == "a" { &materials[..] } else { "" };
+        let files = [
+            ("mod.toml", manifest),
+            ("data/x.toml", data.clone()),
+            ("data/y.toml", materials.to_owned()),
+        ];
         Source {
             folder: format!("mods/{id}"),
             files: files.map(|(path, text)| (path.to_owned(), text)).into(),
@@ -158,7 +170,11 @@ pub fn listener(
 
 /// Code of the mod `a`, and of the mod `b` if there is a second one.
 pub fn mods(codes: Vec<Box<dyn Code>>) -> Mods {
-    Mods::new(content(), codes.into_iter().enumerate()).unwrap()
+    mods_with(content(), codes)
+}
+
+pub fn mods_with(content: Arc<Content>, codes: Vec<Box<dyn Code>>) -> Mods {
+    Mods::new(content, codes.into_iter().enumerate()).unwrap()
 }
 
 /// Has enough time for everything, no matter how slow the machine is.

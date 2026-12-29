@@ -213,6 +213,12 @@ impl Grid {
         &self.rules
     }
 
+    /// From now on, there are other materials, or the same ones are different. Everything that is
+    /// in the grid still has to be one of them.
+    pub fn set_materials(&mut self, materials: Arc<Materials>) {
+        self.rules.materials = materials;
+    }
+
     /// Loads a chunk, or replaces it as a whole. Returns its revision.
     ///
     /// The chunk has to follow the [rules](Rules::check), because clients refuse others.

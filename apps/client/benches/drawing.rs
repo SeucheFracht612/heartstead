@@ -8,13 +8,13 @@ use std::{
     error::Error,
     path::Path,
     process::ExitCode,
-    sync::Arc,
     time::{Duration, Instant},
 };
 
 use client::{
     Button, Client, Hold, Input,
     game::{self, Game},
+    reload::Loaded,
     terrain::Terrain,
     tools::Size,
 };
@@ -23,7 +23,6 @@ use hs_core::{
     pos::{ChunkPos, InSpace, SpaceId, VoxelPos},
     rng::{Rng, Seed},
 };
-use hs_mod::Content;
 use hs_render::{
     Around, Box3, Color, Detail, Frame, ImageChanges, Line, Mesher, Point, RenderError, Renderer,
     limits,
@@ -90,7 +89,7 @@ fn make_meshes() -> Result<(), Box<dyn Error>> {
         space: SpaceId::DEFAULT,
         pos: ChunkPos::new(x, y, z).expect("it is close to the origin"),
     };
-    let content = content()?;
+    let content = loaded()?.content;
     let rules = Rules {
         max_refined: DEFAULT_MAX_REFINED,
         materials: content.materials().into(),
@@ -165,7 +164,7 @@ fn play() -> Result<bool, Box<dyn Error>> {
     let mut renderer = Offscreen::new(SIZE, &Settings::default())?;
     let settings = game::Settings::default();
     let start = Instant::now();
-    let mut client = Client::new(Game::start(content()?, settings)?);
+    let mut client = Client::new(Game::start(loaded()?, settings)?);
     client.input(Input::ToggleOverlay);
     // So that they stay in the air until the ground is there.
     client.fly(Some(1.0));
@@ -400,9 +399,10 @@ fn run() -> Result<bool, Box<dyn Error>> {
 }
 
 /// What the client loads when it is started normally.
-fn content() -> Result<Arc<Content>, Box<dyn Error>> {
+fn loaded() -> Result<Loaded, Box<dyn Error>> {
     let mods = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mods");
-    Ok(Arc::new(Content::load(&[mods])?))
+    xtask::build_mods(&mods)?;
+    Ok(Loaded::from(&[mods])?)
 }
 
 /// Sees almost nothing of the world.
@@ -413,7 +413,7 @@ fn small_client() -> Result<Client, Box<dyn Error>> {
         height: 1,
         ..game::Settings::default()
     };
-    Ok(Client::new(Game::start(content()?, settings)?))
+    Ok(Client::new(Game::start(loaded()?, settings)?))
 }
 
 fn stand_ins(frame: &Frame) -> ImageChanges {
