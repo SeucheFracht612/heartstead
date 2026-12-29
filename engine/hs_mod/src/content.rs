@@ -12,13 +12,13 @@ use hs_world::material::{MaterialId, Materials};
 use semver::Version;
 
 use crate::{
-    manifest::Manifest,
+    manifest::{ENGINE, Manifest},
     order::{self, Reason},
     problem::{Problems, Report},
     resolve::{self, AIR, COLOR, Material, Property, SOLID},
     source::{self, Source},
     state::State,
-    value::Value,
+    value::{Kind, Value},
 };
 
 /// A mod that is loaded.
@@ -40,6 +40,17 @@ impl Mod {
     /// All other mods that it knows.
     pub fn uses(&self) -> impl Iterator<Item = &String> {
         self.needs.iter().chain(&self.optional)
+    }
+
+    /// Fails in words for its author if it must not use anything from the mod `id`, because it
+    /// does not say that it knows it.
+    pub(crate) fn may_use(&self, id: &str) -> Result<(), String> {
+        match id == self.id || id == ENGINE || self.uses().any(|other| other == id) {
+            true => Ok(()),
+            false => Err(format!(
+                "`{id}` is not one of the mods in `needs` or `optional`"
+            )),
+        }
     }
 }
 
@@ -142,6 +153,18 @@ impl Content {
     /// In the order in which they load.
     pub fn mods(&self) -> &[Mod] {
         &self.mods
+    }
+
+    /// Whether the mod `id` is there, for the mod at place `by`. Fails in words for its author if
+    /// that one does not say that it knows it.
+    pub fn is_there(&self, by: usize, id: &str) -> Result<bool, String> {
+        self.mods[by].may_use(id)?;
+        Ok(id == ENGINE || self.mods.iter().any(|one| one.id == id))
+    }
+
+    /// Which values a property has. `None` if there is no such property.
+    pub fn kind(&self, property: &str) -> Option<&Kind> {
+        Some(&self.properties.get(property)?.kind)
     }
 
     /// Why the mod at place `later` in [`Self::mods`] loads after the one at place `earlier`.

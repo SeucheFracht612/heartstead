@@ -327,6 +327,7 @@ impl Player {
             }
             let change = changes.iter().find(|change| change.at == *at);
             let change = change.expect("a new revision has to be reported");
+            let changed: Vec<_> = change.voxels.iter().map(|voxel| voxel.pos).collect();
             for index in 0..LocalPos::COUNT {
                 let pos = LocalPos::from_index(index).unwrap();
                 let same = match (now.chunk().cell(pos).solid, seen.chunk().cell(pos).solid) {
@@ -336,7 +337,7 @@ impl Player {
                     }
                     _ => false,
                 };
-                assert_eq!(change.voxels.contains(&pos), !same, "{at}, {pos:?}");
+                assert_eq!(changed.contains(&pos), !same, "{at}, {pos:?}");
             }
             *seen = now;
         }

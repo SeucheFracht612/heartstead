@@ -17,6 +17,7 @@ use crate::{
 /// Characters.
 const MAX_TEXT: usize = 1000;
 const MAX_CHOICE: usize = 64;
+const MAX_BYTES: usize = 64 << 10;
 
 /// The value of a field.
 #[derive(Debug, Clone, PartialEq)]
@@ -30,6 +31,8 @@ pub enum Value {
     Material(Name),
     /// Red, green, and blue, in sRGB.
     Color([u8; 3]),
+    /// Cannot stand in a file.
+    Bytes(Arc<[u8]>),
 }
 
 /// As it would stand in a file.
@@ -42,6 +45,7 @@ impl fmt::Display for Value {
             Self::Text(text) | Self::Choice(text) => write!(f, "{text:?}"),
             Self::Material(name) => write!(f, "\"{name}\""),
             Self::Color([red, green, blue]) => write!(f, "\"#{red:02x}{green:02x}{blue:02x}\""),
+            Self::Bytes(bytes) => write!(f, "{} bytes", bytes.len()),
         }
     }
 }
@@ -98,27 +102,51 @@ impl Kind {
         })
     }
 
+    /// What stands behind `type`.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Bool => "bool",
+            Self::Integer { .. } => "integer",
+            Self::Number { .. } => "number",
+            Self::Text => "text",
+            Self::Choice(_) => "choice",
+            Self::Material => "material",
+            Self::Color => "color",
+            Self::Bytes => "bytes",
+        }
+    }
+
+    /// Fails in words for the author of a mod if a field of this kind cannot have this value.
+    /// Whether a material exists has to be checked by others.
+    pub fn check(&self, value: &Value) -> Result<(), String> {
+        match self.fits(value) {
+            true => Ok(()),
+            false => Err(format!("expected {}, found {value}", self.describe())),
+        }
+    }
+
+    fn fits(&self, value: &Value) -> bool {
+        match (self, value) {
+            (Self::Integer { min, max }, Value::Integer(number)) => (min..=max).contains(&number),
+            (Self::Number { min, max }, Value::Number(number)) => (min..=max).contains(&number),
+            (Self::Text, Value::Text(text)) => text.chars().count() <= MAX_TEXT,
+            (Self::Choice(choices), Value::Choice(choice)) => choices.contains(choice),
+            (Self::Bytes, Value::Bytes(bytes)) => bytes.len() <= MAX_BYTES,
+            (Self::Bool, Value::Bool(_))
+            | (Self::Material, Value::Material(_))
+            | (Self::Color, Value::Color(_)) => true,
+            _ => false,
+        }
+    }
+
     /// Reports it if the value does not fit. Whether a material exists has to be checked by others.
     pub(crate) fn value(&self, node: &Node<'_>) -> Option<Value> {
         let value = match self {
             Self::Bool => node.bool().map(Value::Bool),
-            Self::Integer { min, max } => {
-                let fits = |n: &i64| (min..=max).contains(&n);
-                node.integer().filter(fits).map(Value::Integer)
-            }
-            Self::Number { min, max } => {
-                let fits = |n: &f64| (min..=max).contains(&n);
-                node.number().filter(fits).map(Value::Number)
-            }
-            Self::Text => {
-                let fits = |text: &&str| text.chars().count() <= MAX_TEXT;
-                (node.text().filter(fits)).map(|text| Value::Text(text.into()))
-            }
-            Self::Choice(choices) => {
-                let mut choices = choices.iter();
-                let choice = choices.find(|choice| node.text() == Some(choice));
-                choice.cloned().map(Value::Choice)
-            }
+            Self::Integer { .. } => node.integer().map(Value::Integer),
+            Self::Number { .. } => node.number().map(Value::Number),
+            Self::Text => node.text().map(|text| Value::Text(text.into())),
+            Self::Choice(_) => node.text().map(|text| Value::Choice(text.into())),
             Self::Material => {
                 let name = node.text().and_then(|name| Name::from_str(name).ok());
                 name.map(Value::Material)
@@ -126,7 +154,7 @@ impl Kind {
             Self::Color => node.text().and_then(color).map(Value::Color),
             Self::Bytes => None,
         };
-        node.expect(&self.describe(), value)
+        node.expect(&self.describe(), value.filter(|value| self.fits(value)))
     }
 
     fn describe(&self) -> String {
@@ -150,7 +178,7 @@ impl Kind {
             Self::Choice(choices) => one_of(choices),
             Self::Material => "the name of a material like \"some_mod:granite\"".to_owned(),
             Self::Color => "a colour like \"#3c3c46\"".to_owned(),
-            Self::Bytes => "nothing".to_owned(),
+            Self::Bytes => format!("at most {MAX_BYTES} bytes"),
         }
     }
 }

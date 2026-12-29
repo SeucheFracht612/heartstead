@@ -910,6 +910,7 @@ version = "0.1.0"
 dependencies = [
  "glam",
  "hs_core",
+ "hs_mod",
  "hs_net",
  "hs_sim",
  "hs_world",

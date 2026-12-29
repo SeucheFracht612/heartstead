@@ -400,9 +400,9 @@ impl Client {
         }
         let mut changed = vec![];
         for ChunkChange { at, voxels, .. } in edit.commit() {
-            let voxels = voxels.into_iter().map(|local| InSpace {
+            let voxels = voxels.into_iter().map(|voxel| InSpace {
                 space: at.space,
-                pos: at.pos.voxel(local),
+                pos: at.pos.voxel(voxel.pos),
             });
             changed.extend(voxels);
         }

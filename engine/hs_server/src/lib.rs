@@ -4,6 +4,8 @@
 
 mod copy;
 mod loader;
+mod memory;
+mod mods;
 mod pace;
 mod players;
 mod server;
@@ -12,8 +14,10 @@ mod thread;
 mod transaction;
 mod walk;
 
+pub use memory::{FieldId, Memory, MemoryError};
+pub use mods::{Call, Change, Code, Fault, Handlers, ModStatus, Mods};
 pub use pace::{Due, MAX_CATCH_UP, Pace};
 pub use players::Players;
-pub use server::{Caller, Failure, Permission, Server, Settings};
+pub use server::{BadCommands, Caller, Failure, Permission, Server, Settings};
 pub use thread::ServerThread;
 pub use transaction::{Transaction, World, WriteError};

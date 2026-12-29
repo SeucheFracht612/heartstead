@@ -7,7 +7,8 @@
 ## Constraints for every task
 
 - `wit/server.wit` is the only description of the interface. The engine and the SDK both generate their types from it.
-- Only the feature `wasm` of `hs_mod` needs Wasmtime. It is on by default, and the SDK turns it off. So nobody who tests a mod has to compile Wasmtime.
+- Only the feature `wasm` of `hs_mod` and `hs_server` needs Wasmtime. The SDK does without it, so nobody who tests a mod has to compile Wasmtime.
+- Tests of a mod run it on the code of the real server, not on an imitation, so the two cannot drift apart. The server therefore does not care whether the code of a mod is in a sandbox or a part of the program.
 - A mod is data from outside. Whatever it returns or asks for is checked, and never leads to a panic.
 - Everything that a call can use up has a limit: instructions, memory, changes, lines in the log, and the length of texts and values.
 - The game never runs Cargo. Only `xtask` does.
@@ -16,11 +17,11 @@
 
 Each has a test in the task that owns the code.
 
-1. A mod that ignores a refused change and returns success (task 4).
-2. A chain of changes that never ends, such as two handlers that undo each other (task 4).
-3. A change that is still waiting when its chunk is unloaded, or when the mods are replaced (tasks 4 and 6).
-4. A `server.wasm` that is missing, empty, half written, or from another version of the interface (tasks 3 and 6).
-5. A player who leaves while a mod still remembers something about them (task 4).
+1. A mod that ignores a refused change and returns success (task 2).
+2. A chain of changes that never ends, such as two handlers that undo each other (task 2).
+3. A change that is still waiting when its chunk is unloaded, or when the mods are replaced (tasks 2 and 6).
+4. A `server.wasm` that is missing, empty, half written, or from another version of the interface (tasks 4 and 6).
+5. A player who leaves while a mod still remembers something about them (task 2).
 
 ## Task 1: merging materials
 
@@ -28,9 +29,8 @@ Each has a test in the task that owns the code.
 
 ```rust
 Content::find(&str) -> Option<MaterialId>                        // also finds merged names
-Content::merged(MaterialId) -> impl Iterator<Item = (&Name, &Origin)>        // into this one, and who said so
-Content::duplicates() -> Vec<Duplicate>                          // same path in several mods, not merged
-Duplicate { keep: Name, others: Vec<Name> }                      // `keep` is from the mod that loads first
+Content::merged(MaterialId) -> &[(Name, Origin)]                 // into this one, and who said so
+Content::duplicates() -> Vec<(&Name, &Name)>                     // same path in two mods, not merged
 ```
 
 - `[merge.material]`, the name that disappears on the left. The mod has to list both owners, or be one of them. If an optional one is missing, the line does nothing.
@@ -40,16 +40,39 @@ Duplicate { keep: Name, others: Vec<Name> }                      // `keep` is fr
 
 **Proof:** random merges against a second, much simpler program that replaces names in a list until nothing changes.
 
-## Task 2: interface, SDK, and build tool
+## Task 2: the server and its mods
 
-**Files:** `wit/server.wit`, `sdk/{Cargo.toml, src/*}`, `sdk/tests/mods/{trouble, actions}`, `xtask/src/{lib.rs, mods.rs, main.rs}`, `xtask/src/rules.rs`, `Cargo.toml`, `rust-toolchain.toml`, `.gitignore`
+**Files:** `engine/hs_world/src/grid.rs`, `engine/hs_mod/src/{content.rs, value.rs}`, `engine/hs_server/src/{mods.rs, memory.rs, transaction.rs, server.rs, walk.rs}`, `engine/hs_server/tests/{mods.rs, log.rs}`
+
+```rust
+Edit::pause(self) -> Batch;  Grid::resume(&mut self, Batch) -> Edit
+ChunkChange.voxels: Vec<Changed { pos, before: MaterialId }>
+trait Code { start() -> Result<Handlers, String>; call(handler, Call, Transaction) -> (Transaction, Result<(), Fault>); log() -> Vec<String> }
+Call::{Change(Change { at, before }), Command(&Caller, &[u8])};  Fault::{Refused(String), Broken(String)}
+Mods::new(Arc<Content>, codes) -> Result<Mods, Problems>;  Server::use_mods(Mods);  Server::mods() -> Vec<ModStatus>
+ModStatus { id, time: Duration, failures: u64, last: Option<String>, off: Vec<String> }
+Memory::{find(owner, state, field) -> Option<FieldId>, get(FieldId, Option<PlayerId>)};  Transaction::remember(..)
+Settings { mod_time, max_waiting, max_failures, .. }
+```
+
+- A transaction owns the world for as long as it runs, because a sandbox can only be given what it can keep.
+- The order of a tick: players, then waiting changes, then everything else. Changes that handlers make wait for the next tick.
+- A transaction fails if its changes do not fit into the queue any more. Nothing waits if no mod listens.
+- If the time of the mods is used up by commands, players go on in the next tick. At least one change is always told.
+- Failures of a handler count until one call works. A command that refuses has worked.
+
+**Proof:** random changes by random handlers, told in the same order as a simple list says, with and without enough time.
+
+## Task 3: interface, SDK, and build tool
+
+**Files:** `wit/server.wit`, `sdk/{Cargo.toml, src/*}`, `sdk/tests/mods/{trouble, actions}`, `xtask/src/{lib.rs, mods.rs, main.rs, rules.rs}`, `Cargo.toml`, `rust-toolchain.toml`, `.gitignore`
 
 ```rust
 xtask::build_mods(folder: &Path) -> Result<(), String>           // all mods in the folder that have code
 trait Mod: Sized + 'static { fn start(start: &mut Start<Self>) -> Result<Self>; }
 Start::{on_change(fn), on_command(name, fn), material(name), has(id), property::<T>(name), world_value::<T>(state, field), player_value::<T>(state, field)}
-World::{cell, is, set, micro, set_micro, brick, set_brick, players, time, get, put, get_of, put_of, log}
-Place { space: u32, x: i64, y: i64, z: i64 }                     // may lie outside the world, where nothing is
+World::{cell, is, set, micro, set_micro, brick, set_brick, players, time, get, put, get_of, put_of}
+testing::Game::<M>::{new(), world(|world| ..), tick(), command(name, &Caller, &[u8]), material(name), join(Player)}
 ```
 
 - The crate in `sdk/` is called `heartstead`. The code of a mod is in `<mod>/code`, and all of them belong to the workspace.
@@ -58,55 +81,25 @@ Place { space: u32, x: i64, y: i64, z: i64 }                     // may lie outs
 - `cargo xtask mods` builds the mods in `mods/` and ends.
 - `cargo xtask check` also runs the lints for the Wasm target.
 
-## Task 3: loading and limiting code
+## Task 4: loading and limiting code
 
-**Files:** `engine/hs_mod/src/{code.rs, source.rs}`, `engine/hs_mod/tests/code.rs`
+**Files:** `engine/hs_mod/src/{code.rs, source.rs}`, `engine/hs_server/src/wasm.rs`, `engine/hs_server/tests/wasm.rs`
 
 ```rust
 Limits { instructions: u64, memory: usize }
-Runtime::<T>::new(Limits, content: Arc<Content>, functions: impl FnOnce(&mut Functions<T>)) -> Self
-Functions::add(interface, name, cost, run: Fn(&mut T, P) -> Result<R, String>)      // an error stops the mod
-Runtime::load(&self, by: usize) -> Result<Option<Code<T>>, Problem>
-Code::start(&self, data: T) -> Result<(Running<T>, Handlers), Fault>
-Running::{change(handler, Change), command(handler, Caller, &[u8]), data() -> &mut T} // -> Result<(), Fault>
-Fault::{Refused(String), Broken(String)}                         // after the second, the instance is useless
+Mods::load(Arc<Content>, Limits) -> Result<Mods, Problems>
 ```
 
 - Every call starts with all its instructions. Calls to the engine take some of them, by how much work they are.
-- The text of a `Fault` says what was exceeded, or where the code crashed.
+- The text of a `Fault` says what was exceeded, or where the code crashed. The next call gets a new instance.
 
-**Proof:** loops, crashes, memory, recursion, and nonsense from the mod `trouble`, each with its message. Damaged files never panic.
+**Proof:** loops, crashes, memory, recursion, and nonsense from the mod `trouble`, each with its message. A mod is stopped after a random number of instructions, and the world and all values are as before; then the same call works. Damaged files never panic.
 
-## Task 4: the server and its mods
+## Task 5: the same in tests and in the game
 
-**Files:** `engine/hs_world/src/grid.rs`, `engine/hs_server/src/{mods.rs, guest.rs, values.rs, transaction.rs, server.rs, thread.rs}`, `engine/hs_server/tests/mods.rs`
+**Files:** `sdk/tests/same.rs`
 
-```rust
-Edit::pause(self) -> PausedEdit;  Grid::resume(&mut self, PausedEdit) -> Edit
-Edit::before(&self) -> Vec<(InSpace<VoxelPos>, MaterialId)>      // each changed voxel once, by chunk and place
-Mods::load(Arc<Content>, Limits) -> Result<Mods, Problems>
-Server::use_mods(&mut self, Mods);  Server::mods() -> Vec<ModStatus>
-ModStatus { id, time: Duration, failures: u64, last: Option<String>, off: Vec<String> }
-Settings { mod_time, max_waiting, max_failures, .. }
-```
-
-- The order of a tick: players, then waiting changes, then everything else. Changes that handlers make wait for the next tick.
-- A transaction fails if its changes do not fit into the queue any more. Nothing waits if no mod listens.
-- If the time of the mods is used up by commands, players go on in the next tick. At least one call is always made.
-- Failures of a handler count until one call works. A command that refuses with an error has worked.
-
-**Proof:** a mod is stopped after a random number of instructions, and the world and all values are as before. Then the same call works.
-
-## Task 5: the small world of the SDK
-
-**Files:** `sdk/src/testing.rs`, `sdk/tests/same.rs`
-
-```rust
-Game::<M>::new() -> Self                                         // with the data of all mods in the folder
-Game::{world(|world| ..) -> Result<T>, tick() -> Result, command(name, &Caller, &[u8]) -> Result, material(name), join(Player)}
-```
-
-**Proof:** the mod `actions` carries out random lists of actions, natively in the small world and as Wasm on the server. Everything it sees and everything that is left is the same.
+**Proof:** the mod `actions` carries out random lists of actions, once as a part of the program and once as Wasm. Everything it sees and everything that is left is the same.
 
 ## Task 6: reloading
 

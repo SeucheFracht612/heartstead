@@ -104,8 +104,16 @@ pub struct ChunkChange {
     pub solids: Option<LocalBox>,
     /// Contains every voxel whose fluid changed, and possibly others.
     pub fluids: Option<LocalBox>,
-    /// Every voxel that changed, in order. One that changed several times is repeated.
-    pub voxels: Vec<LocalPos>,
+    /// Every voxel that changed, by position. That includes those that changed back.
+    pub voxels: Vec<Changed>,
+}
+
+/// A voxel that a batch of edits changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Changed {
+    pub pos: LocalPos,
+    /// Its solid material before the batch. For a refined voxel, its parent.
+    pub before: MaterialId,
 }
 
 /// A box of voxels inside a chunk. Both corners belong to it.
@@ -139,6 +147,15 @@ pub enum EditError {
 #[derive(Debug)]
 pub struct Edit<'a> {
     grid: &'a mut Grid,
+    batch: Batch,
+}
+
+/// The state of a batch of edits, for whoever cannot borrow the grid all the time.
+///
+/// It has to be [resumed](Grid::resume) with the same grid, and until then, nobody else may change
+/// that. If it is just dropped, its edits stay, and nobody hears of them.
+#[derive(Debug, Default)]
+pub struct Batch {
     /// Chunks with a later revision have been changed by this batch.
     start: Revision,
     changes: Vec<ChunkChange>,
@@ -247,13 +264,16 @@ impl Grid {
 
     /// Starts a batch of edits, which counts only once it is [committed](Edit::commit).
     pub fn edit(&mut self) -> Edit<'_> {
-        Edit {
+        let batch = Batch {
             start: self.last_revision,
-            grid: self,
-            changes: Vec::new(),
-            before: Vec::new(),
-            log: Vec::new(),
-        }
+            ..Batch::default()
+        };
+        self.resume(batch)
+    }
+
+    /// Goes on with a batch that was [paused](Edit::pause).
+    pub fn resume(&mut self, batch: Batch) -> Edit<'_> {
+        Edit { grid: self, batch }
     }
 
     /// Replaces a chunk by a compacted snapshot of it, unless it has changed since.
@@ -286,13 +306,8 @@ enum Part {
     Fluids,
 }
 
-impl Edit<'_> {
-    /// The world as it is now, including the edits made so far.
-    pub fn grid(&self) -> &Grid {
-        self.grid
-    }
-
-    /// How many changes the batch has made so far.
+impl Batch {
+    /// How many changes it has made so far.
     pub fn len(&self) -> usize {
         self.log.len()
     }
@@ -300,18 +315,61 @@ impl Edit<'_> {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
+}
+
+impl Edit<'_> {
+    /// Lets go of the grid without committing or taking back anything.
+    pub fn pause(mut self) -> Batch {
+        // Nothing is left that could be taken back.
+        mem::take(&mut self.batch)
+    }
+
+    /// The world as it is now, including the edits made so far.
+    pub fn grid(&self) -> &Grid {
+        self.grid
+    }
+
+    /// How many changes the batch has made so far.
+    pub fn len(&self) -> usize {
+        self.batch.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.batch.is_empty()
+    }
 
     /// Keeps the edits, and reports for each chunk what they changed.
     ///
     /// Each of those chunks gets one new revision. The reports are in the order in which the
     /// chunks were first changed.
     pub fn commit(mut self) -> Vec<ChunkChange> {
-        // With an empty log, there is nothing left to take back.
-        for Logged { change, pos, .. } in self.log.drain(..) {
-            self.changes[change].voxels.push(pos);
+        // Nothing is left that could be taken back.
+        let Batch {
+            mut changes, log, ..
+        } = mem::take(&mut self.batch);
+        // By place in `changes`, what was replaced, from the first edit to the last.
+        let mut replaced = vec![Vec::new(); changes.len()];
+        for logged in log {
+            let material = match logged.replaced {
+                Replaced::Voxel { parent, .. } => Some(parent),
+                // These leave the material of the voxel as a whole alone.
+                Replaced::Micro { .. } | Replaced::Fluid(_) => None,
+            };
+            replaced[logged.change].push((logged.pos, material));
         }
-        self.before.clear();
-        mem::take(&mut self.changes)
+        for (change, mut replaced) in changes.iter_mut().zip(replaced) {
+            let chunk = self.grid.chunk(change.at).expect("it was changed");
+            // Several edits of the same voxel stay in order.
+            replaced.sort_by_key(|(pos, _)| *pos);
+            let voxels = replaced.chunk_by(|(a, _), (b, _)| a == b).map(|edits| {
+                let (pos, _) = edits[0];
+                let first = edits.iter().find_map(|(_, material)| *material);
+                let before = first.unwrap_or_else(|| chunk.cell(pos).solid.material());
+                Changed { pos, before }
+            });
+            change.voxels = voxels.collect();
+        }
+        changes
     }
 
     /// Replaces a voxel, and discards its refinement if it had one.
@@ -373,8 +431,8 @@ impl Edit<'_> {
 
     /// Takes back the last changes until only this many are left.
     pub fn undo_to(&mut self, len: usize) {
-        while self.log.len() > len {
-            let logged = self.log.pop().expect("it is not empty");
+        while self.batch.log.len() > len {
+            let logged = self.batch.log.pop().expect("it is not empty");
             let loaded = self.loaded(logged.change);
             loaded.chunk.restore(logged.pos, logged.replaced);
         }
@@ -402,12 +460,12 @@ impl Edit<'_> {
             return Ok(false);
         };
 
-        if loaded.revision <= self.start {
-            self.before.push(loaded.revision);
+        if loaded.revision <= self.batch.start {
+            self.batch.before.push(loaded.revision);
             self.grid.last_revision = self.grid.last_revision.next();
             loaded.revision = self.grid.last_revision;
-            loaded.change = self.changes.len();
-            self.changes.push(ChunkChange {
+            loaded.change = self.batch.changes.len();
+            self.batch.changes.push(ChunkChange {
                 at,
                 revision: loaded.revision,
                 solids: None,
@@ -415,13 +473,13 @@ impl Edit<'_> {
                 voxels: Vec::new(),
             });
         }
-        let change = &mut self.changes[loaded.change];
+        let change = &mut self.batch.changes[loaded.change];
         let area = match part {
             Part::Solids => &mut change.solids,
             Part::Fluids => &mut change.fluids,
         };
         *area = Some(area.map_or(LocalBox::around(pos), |area| area.including(pos)));
-        self.log.push(Logged {
+        self.batch.log.push(Logged {
             change: loaded.change,
             pos,
             replaced,
@@ -430,7 +488,7 @@ impl Edit<'_> {
     }
 
     fn loaded(&mut self, change: usize) -> &mut Loaded {
-        let loaded = self.grid.chunks.get_mut(&self.changes[change].at);
+        let loaded = self.grid.chunks.get_mut(&self.batch.changes[change].at);
         loaded.expect("chunks cannot be unloaded during a batch")
     }
 }
@@ -439,7 +497,7 @@ impl Drop for Edit<'_> {
     /// Takes back everything that was not committed.
     fn drop(&mut self) {
         self.undo_to(0);
-        for (change, revision) in mem::take(&mut self.before).into_iter().enumerate() {
+        for (change, revision) in mem::take(&mut self.batch.before).into_iter().enumerate() {
             self.loaded(change).revision = revision;
         }
     }
@@ -673,7 +731,7 @@ mod tests {
         }
         let (_, changes) = batch(&mut grid, |edit| edit.set(voxel(0, 0, 0), OAK).unwrap());
         assert!(changes[0].revision > used, "a revision was used twice");
-        assert_eq!(changes[0].voxels, [local(0, 0, 0)]);
+        assert_eq!(voxels(&changes[0]), [(local(0, 0, 0), AIR)]);
     }
 
     #[test]
@@ -690,12 +748,40 @@ mod tests {
             assert_eq!(edit.len(), start);
             edit.set(voxel(2, 0, 0), GRANITE).unwrap();
         });
-        assert_eq!(changes[0].voxels, [local(1, 0, 0), local(2, 0, 0)]);
+        let expected = [(local(1, 0, 0), AIR), (local(2, 0, 0), AIR)];
+        assert_eq!(voxels(&changes[0]), expected);
         let Solid::Refined { brick, .. } = grid.cell(voxel(1, 0, 0)).unwrap().solid else {
             panic!("it is refined");
         };
         assert_eq!((brick.get(micro(3)), brick.get(micro(4))), (OAK, AIR));
         assert_eq!(material(&grid, voxel(-1, 0, 0)), Some(AIR));
+    }
+
+    fn voxels(change: &ChunkChange) -> Vec<(LocalPos, MaterialId)> {
+        let voxels = change.voxels.iter();
+        voxels.map(|voxel| (voxel.pos, voxel.before)).collect()
+    }
+
+    #[test]
+    fn a_report_says_what_was_there_before_the_whole_batch() {
+        let mut grid = two_chunks();
+        batch(&mut grid, |edit| {
+            edit.set_brick(voxel(1, 0, 0), GRANITE, half_oak()).unwrap();
+            edit.set_brick(voxel(2, 0, 0), GRANITE, half_oak()).unwrap();
+        });
+        let ((), changes) = batch(&mut grid, |edit| {
+            // Changed twice, and refined before, in between, and only at the end.
+            edit.set(voxel(3, 0, 0), OAK).unwrap();
+            edit.set_micro(voxel(2, 0, 0), micro(0), AIR).unwrap();
+            edit.set_micro(voxel(1, 0, 0), micro(0), AIR).unwrap();
+            edit.set(voxel(1, 0, 0), OAK).unwrap();
+            edit.set_brick(voxel(3, 0, 0), GRANITE, half_oak()).unwrap();
+            edit.set_fluid(voxel(4, 0, 0), Some(WATER)).unwrap();
+            edit.set(voxel(4, 0, 0), OAK).unwrap();
+        });
+        let before = [(1, GRANITE), (2, GRANITE), (3, AIR), (4, AIR)];
+        let expected = before.map(|(x, material)| (local(x, 0, 0), material));
+        assert_eq!(voxels(&changes[0]), expected);
     }
 
     #[test]
@@ -849,7 +935,7 @@ mod tests {
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(60))]
         #[test]
-        fn reports_cover_every_change(before in edits(), batch_edits in edits()) {
+        fn reports_cover_every_change(before in edits(), batch_edits in edits(), pause in 0usize..60) {
             let mut grid = two_chunks();
             let apply = |edit: &mut Edit, edits: &[(i64, i64, i64, u8, u16)]| {
                 for &(x, y, z, kind, material) in edits {
@@ -871,7 +957,28 @@ mod tests {
                 prop_assert_eq!(grid.revision(at), Some(old.revision()));
                 prop_assert!(grid.chunk(at) == Some(old.chunk()), "not taken back");
             }
-            let ((), changes) = batch(&mut grid, |edit| apply(edit, &batch_edits));
+            // A pause makes no difference, whether the batch is taken back or committed.
+            let (first, second) = batch_edits.split_at(pause.min(batch_edits.len()));
+            let half = |grid: &mut Grid| {
+                let mut edit = grid.edit();
+                apply(&mut edit, first);
+                let len = edit.len();
+                let paused = edit.pause();
+                assert_eq!(paused.len(), len);
+                paused
+            };
+            let paused = half(&mut grid);
+            drop(grid.resume(paused));
+            for (at, old) in places.into_iter().zip(&old) {
+                prop_assert!(grid.chunk(at) == Some(old.chunk()), "not taken back after a pause");
+            }
+            let paused = half(&mut grid);
+            let mut edit = grid.resume(paused);
+            apply(&mut edit, second);
+            let changes = edit.commit();
+            for change in &changes {
+                prop_assert!(change.voxels.is_sorted_by(|a, b| a.pos < b.pos));
+            }
             for (at, old) in places.into_iter().zip(old) {
                 let new = grid.snapshot(at).unwrap();
                 let change = changes.iter().find(|change| change.at == at);
@@ -883,8 +990,10 @@ mod tests {
                     if format!("{:?}", a.solid) != format!("{:?}", b.solid) {
                         prop_assert!(inside(change.and_then(|c| c.solids)), "{:?}", pos);
                     }
-                    if format!("{a:?}") != format!("{b:?}") {
-                        prop_assert!(change.is_some_and(|c| c.voxels.contains(&pos)), "{:?}", pos);
+                    let changed = change.and_then(|c| c.voxels.iter().find(|v| v.pos == pos));
+                    prop_assert!(changed.is_some() || format!("{a:?}") == format!("{b:?}"), "{:?}", pos);
+                    if let Some(changed) = changed {
+                        prop_assert_eq!(changed.before, a.solid.material());
                     }
                     if a.fluid != b.fluid {
                         prop_assert!(inside(change.and_then(|c| c.fluids)), "{:?}", pos);

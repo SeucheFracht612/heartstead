@@ -73,8 +73,8 @@ pub struct State {
 #[derive(Debug, Clone, PartialEq)]
 pub struct StateField {
     pub kind: Kind,
-    /// Only bytes have none. They are empty at first.
-    pub default: Option<Value>,
+    /// Bytes are always empty at first.
+    pub default: Value,
     pub visible: Visible,
 }
 
@@ -128,7 +128,7 @@ impl StateField {
             fields.finish();
             return Some(Self {
                 kind,
-                default: None,
+                default: Value::Bytes([].into()),
                 visible: Visible::Server,
             });
         }
@@ -146,7 +146,7 @@ impl StateField {
         fields.finish();
         Some(Self {
             kind,
-            default: Some(default?),
+            default: default?,
             visible: visible?,
         })
     }

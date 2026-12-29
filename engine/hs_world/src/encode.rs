@@ -712,9 +712,7 @@ mod tests {
             let mut rng = Rng::new(Seed(seed ^ 1));
             let (_, changes) = batch(&mut grid, |edit| scribble(edit, &mut rng, 7, 60));
             for change in changes {
-                let mut voxels = change.voxels;
-                voxels.sort_unstable();
-                voxels.dedup();
+                let voxels: Vec<_> = change.voxels.iter().map(|voxel| voxel.pos).collect();
                 let bytes = codec.write_patch(grid.chunk(at()).unwrap(), &voxels);
                 let patch = codec.read_patch(&bytes).unwrap();
                 batch(&mut copy, |edit| edit.apply(at(), &patch).unwrap());

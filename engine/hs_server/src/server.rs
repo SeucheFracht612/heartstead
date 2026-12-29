@@ -1,6 +1,6 @@
 //! The world, everyone who is connected to it, and the commands that can change it.
 
-use std::{fmt, sync::Arc, time::Duration};
+use std::{fmt, mem, sync::Arc, time::Duration};
 
 use hs_core::{
     id::{Name, PlayerId},
@@ -21,6 +21,7 @@ use hs_world::{
 
 use crate::{
     loader::Loader,
+    mods::{ModStatus, Mods, shorten},
     session::{Command, End, Session},
     transaction::{Transaction, World, WriteError},
     walk::Next,
@@ -49,6 +50,12 @@ pub struct Settings {
     pub keep_chunks: u8,
     /// How long the server may work on loading and unloading per tick. The rest waits.
     pub load_time: Duration,
+    /// How long all mods together may work per tick. The rest waits.
+    pub mod_time: Duration,
+    /// How many changes can wait for the reaction of mods. Whatever would go beyond that fails.
+    pub max_waiting: usize,
+    /// After how many failures in a row a handler of a mod is switched off.
+    pub max_failures: u32,
     /// Whether a player may use a command.
     pub allowed: Permission,
 }
@@ -68,6 +75,9 @@ impl Default for Settings {
             change_bytes: 8 << 20,
             keep_chunks: 2,
             load_time: Duration::from_millis(2),
+            mod_time: Duration::from_millis(8),
+            max_waiting: 1_000_000,
+            max_failures: 10,
             allowed: Box::new(|_, _| true),
         }
     }
@@ -91,6 +101,18 @@ impl<T: fmt::Display> From<T> for Failure {
     }
 }
 
+/// Why mods cannot be used.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum BadCommands {
+    #[error("the command {0} exists twice")]
+    Taken(Name),
+    #[error("a server cannot have more than {MAX_COMMANDS} commands")]
+    TooMany,
+}
+
+/// Their numbers have 16 bits.
+const MAX_COMMANDS: usize = 1 << 16;
+
 type Handler = Box<dyn FnMut(&mut Transaction, &Caller, &[u8]) -> Result<(), Failure> + Send>;
 
 type Spawn = Box<dyn FnMut(PlayerId) -> Mover + Send>;
@@ -100,7 +122,9 @@ pub struct Server {
     world: World,
     settings: Settings,
     spawn: Spawn,
-    commands: Vec<(Name, Handler)>,
+    /// By number. Without a handler, it belongs to a mod.
+    commands: Vec<(Name, Option<Handler>)>,
+    mods: Mods,
     sessions: Vec<Session>,
     /// Whose messages are read first in the next tick.
     first: usize,
@@ -121,6 +145,7 @@ impl Server {
             world,
             settings,
             commands: Vec::new(),
+            mods: Mods::default(),
             sessions: Vec::new(),
             first: 0,
             loader: None,
@@ -132,7 +157,7 @@ impl Server {
     /// Clients that have already been welcomed do not hear of it.
     ///
     /// # Panics
-    /// If there already is a command with this name, or if there are more than 65,536.
+    /// If there already is a command with this name, or if there are too many.
     pub fn register(
         &mut self,
         name: Name,
@@ -140,11 +165,38 @@ impl Server {
     ) {
         let taken = self.commands.iter().any(|(other, _)| *other == name);
         assert!(!taken, "the command {name} already exists");
-        assert!(
-            self.commands.len() <= usize::from(u16::MAX),
-            "too many commands"
-        );
-        self.commands.push((name, Box::new(handler)));
+        assert!(self.commands.len() < MAX_COMMANDS, "too many commands");
+        self.commands.push((name, Some(Box::new(handler))));
+    }
+
+    /// From now on, these mods react to changes and commands instead of those before.
+    ///
+    /// Clients that have already been welcomed do not hear of new commands.
+    pub fn use_mods(&mut self, mut mods: Mods) -> Result<(), BadCommands> {
+        let mut new = vec![];
+        for name in mods.commands() {
+            match self.commands.iter().find(|(other, _)| other == name) {
+                Some((_, Some(_))) => return Err(BadCommands::Taken(name.clone())),
+                // The number stays the same for everyone who knows it.
+                Some((_, None)) => {}
+                None => new.push((name.clone(), None)),
+            }
+        }
+        if self.commands.len() + new.len() > MAX_COMMANDS {
+            return Err(BadCommands::TooMany);
+        }
+        self.commands.extend(new);
+        if let Some(content) = mods.content() {
+            self.world.memory.use_content(content);
+        }
+        mods.take_over(mem::take(&mut self.mods));
+        self.mods = mods;
+        Ok(())
+    }
+
+    /// How all mods that have code are doing.
+    pub fn mods(&self) -> Vec<ModStatus> {
+        self.mods.status(&self.settings)
     }
 
     /// From now on, loads all chunks that a player can see, and unloads those that nobody has been
@@ -180,7 +232,12 @@ impl Server {
 
     /// Moves the world ahead by one tick.
     pub fn tick(&mut self) {
+        self.mods.begin_tick();
         self.play();
+        self.mods.begin_telling();
+        while let Some(changes) = self.mods.tell(&mut self.world, &self.settings) {
+            self.note(changes);
+        }
         for session in &mut self.sessions {
             session.look_around(&self.world);
         }
@@ -201,7 +258,8 @@ impl Server {
         &mut self,
         run: impl FnOnce(&mut Transaction) -> Result<T, E>,
     ) -> Result<T, E> {
-        let (result, changes) = self.world.transact(self.settings.max_edits, run)?;
+        let limits = self.mods.limits(&self.settings);
+        let (result, changes) = self.world.transact(limits, run)?;
         self.note(changes);
         Ok(result)
     }
@@ -230,16 +288,16 @@ impl Server {
         Some(removed)
     }
 
-    /// Remembers for every client what is out of date now.
+    /// Remembers for every client what is out of date now, and for mods what has changed.
     fn note(&mut self, changes: Vec<ChunkChange>) {
-        for mut change in changes {
-            change.voxels.sort_unstable();
-            change.voxels.dedup();
+        self.mods.note(&changes);
+        for change in changes {
             if let Some(loader) = &mut self.loader {
                 loader.note_changed(change.at);
             }
             for session in &mut self.sessions {
-                session.copy.note_changed(change.at, &change.voxels);
+                let voxels = change.voxels.iter().map(|voxel| voxel.pos);
+                session.copy.note_changed(change.at, voxels);
             }
         }
     }
@@ -278,6 +336,7 @@ impl Server {
                     return Err(End::Taken);
                 }
                 self.world.players.insert(player, (self.spawn)(player));
+                self.world.memory.meet(player);
                 session.introduce(player);
                 let commands = self.commands.iter().map(|(name, _)| name.clone());
                 session.send(&ToClient::Welcome {
@@ -325,7 +384,19 @@ impl Server {
             return;
         };
         session.walk.begin_tick();
-        while let Some(next) = self.sessions[who].walk.next() {
+        loop {
+            let walk = &mut self.sessions[who].walk;
+            let next = walk.next_command().map(|command| usize::from(command.kind));
+            let is_for_mods = next
+                .and_then(|kind| self.commands.get(kind))
+                .is_some_and(|(_, own)| own.is_none());
+            // Everything after it has to wait, too, or it would happen in the wrong order.
+            if is_for_mods && !self.mods.has_time(&self.settings) {
+                break;
+            }
+            let Some(next) = walk.next() else {
+                break;
+            };
             match next {
                 Next::Command(command) => {
                     let number = command.number;
@@ -343,7 +414,7 @@ impl Server {
 
     fn run(&mut self, player: PlayerId, command: &Command) -> Result<(), Refusal> {
         let kind = usize::from(command.kind);
-        let (name, handler) = self.commands.get_mut(kind).ok_or(Refusal::Unknown)?;
+        let (name, native) = self.commands.get_mut(kind).ok_or(Refusal::Unknown)?;
         if !(self.settings.allowed)(player, name) {
             return Err(Refusal::Forbidden);
         }
@@ -353,17 +424,19 @@ impl Server {
             return Err(Refusal::OutOfReach);
         }
         let caller = Caller { player, target };
-        let run = |transaction: &mut Transaction| handler(transaction, &caller, &command.content);
-        match self.world.transact(self.settings.max_edits, run) {
-            Ok(((), changes)) => {
-                self.note(changes);
-                Ok(())
+        let (world, settings, content) = (&mut self.world, &self.settings, &command.content[..]);
+        let result = match native {
+            Some(handler) => {
+                let limits = self.mods.limits(settings);
+                let result = world.transact(limits, |to| handler(to, &caller, content));
+                (result.map(|((), changes)| changes)).map_err(|Failure(reason)| reason)
             }
-            Err(Failure(mut reason)) => {
-                reason.truncate(reason.floor_char_boundary(MAX_REASON));
-                Err(Refusal::Failed(reason))
-            }
-        }
+            None => (self.mods.command(world, settings, name, &caller, content))
+                .ok_or(Refusal::Unknown)?,
+        };
+        let changes = result.map_err(|reason| Refusal::Failed(shorten(reason)))?;
+        self.note(changes);
+        Ok(())
     }
 
     fn forget_gone(&mut self) {
@@ -374,6 +447,3 @@ impl Server {
         }
     }
 }
-
-/// The most bytes that a handler can tell the player when it fails.
-const MAX_REASON: usize = 1024;

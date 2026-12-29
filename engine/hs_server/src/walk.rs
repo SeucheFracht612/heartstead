@@ -132,14 +132,20 @@ impl<C> Walk<C> {
         };
     }
 
+    /// The command that happens next, unless that is a step.
+    pub fn next_command(&self) -> Option<&C> {
+        let is_full = self.commands.len() > MAX_COMMANDS;
+        let is_due = |waiting: &&Waiting<C>| is_full || waiting.after <= self.done;
+        let next = self.commands.front().filter(is_due);
+        next.map(|waiting| &waiting.command)
+    }
+
     /// What happens next in this tick, if anything.
     pub fn next(&mut self) -> Option<Next<C>> {
-        let is_full = self.commands.len() > MAX_COMMANDS;
-        let is_due = |waiting: &mut Waiting<C>| is_full || waiting.after <= self.done;
-        if let Some(Waiting {
-            number, command, ..
-        }) = self.commands.pop_front_if(is_due)
-        {
+        if self.next_command().is_some() {
+            let Waiting {
+                number, command, ..
+            } = self.commands.pop_front().expect("it was just there");
             self.settled = self.settled.max(number);
             return Some(Next::Command(command));
         }

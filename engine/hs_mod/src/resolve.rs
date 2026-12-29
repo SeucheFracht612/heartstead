@@ -316,16 +316,11 @@ impl Resolver<'_> {
     /// `None` if the mod must not use names of the mod `id`, or if that one is optional and not
     /// there.
     fn check_owner(&self, by: usize, id: &str, node: &Node<'_>) -> Option<()> {
-        let one = &self.mods[by];
-        if id == one.id || id == ENGINE {
-            return Some(());
-        }
-        if !one.uses().any(|other| other == id) {
-            let lists = "`needs` or `optional`";
-            node.report(format!("`{id}` is not one of the mods in {lists}"));
+        if let Err(problem) = self.mods[by].may_use(id) {
+            node.report(problem);
             return None;
         }
-        self.installed.contains(id).then_some(())
+        (id == ENGINE || self.installed.contains(id)).then_some(())
     }
 
     fn patch(&mut self, by: usize, name: &str, node: &Node<'_>) {

@@ -466,17 +466,98 @@ fields.secret = { type = "bool", default = false, visible = "server" }
     assert_eq!(heat.kind, Kind::Integer { min: 0, max: 1000 });
     assert_eq!(
         (&heat.default, heat.visible),
-        (&Some(Value::Integer(20)), Visible::Everyone)
+        (&Value::Integer(20), Visible::Everyone)
     );
     let notes = &burning.fields["notes"];
     assert_eq!(
         (&notes.kind, &notes.default, notes.visible),
-        (&Kind::Bytes, &None, Visible::Server)
+        (&Kind::Bytes, &Value::Bytes([].into()), Visible::Server)
     );
     assert_eq!((mana.owner, mana.name.as_str()), (Owner::Player, "a:mana"));
-    assert_eq!(mana.fields["left"].default, Some(Value::Number(1.0)));
+    assert_eq!(mana.fields["left"].default, Value::Number(1.0));
     assert_eq!(mana.fields["left"].visible, Visible::Owner);
     assert_eq!(mana.fields["secret"].visible, Visible::Server);
+}
+
+#[test]
+fn a_value_from_code_has_to_fit_like_one_from_a_file() {
+    let content = one_mod(
+        r##"
+[property.material]
+level = { type = "integer", min = 1, max = 9 }
+size = { type = "number", max = 2.5 }
+note = { type = "text" }
+tool = { type = "choice", choices = ["axe", "pick"] }
+"##,
+    );
+    let check = |field: &str, value: Value| content.kind(field).unwrap().check(&value);
+    let text = |length: usize| Value::Text("é".repeat(length).into());
+    let choice = |name: &str| Value::Choice(name.into());
+    let fine = [
+        ("a:level", Value::Integer(1)),
+        ("a:level", Value::Integer(9)),
+        ("a:size", Value::Number(-1e300)),
+        ("a:note", text(1000)),
+        ("a:tool", choice("pick")),
+        ("solid", Value::Bool(false)),
+        ("color", Value::Color([1, 2, 3])),
+    ];
+    for (field, value) in fine {
+        assert_eq!(check(field, value), Ok(()), "{field}");
+    }
+    let wrong = [
+        (
+            "a:level",
+            Value::Integer(10),
+            "expected a whole number from 1 to 9, found 10",
+        ),
+        (
+            "a:level",
+            Value::Number(3.0),
+            "expected a whole number from 1 to 9, found 3.0",
+        ),
+        (
+            "a:size",
+            Value::Number(f64::NAN),
+            "expected a number of at most 2.5, found NaN",
+        ),
+        (
+            "a:size",
+            Value::Number(f64::NEG_INFINITY),
+            "expected a number of at most 2.5, found -inf",
+        ),
+        (
+            "a:tool",
+            choice("saw"),
+            "expected one of `axe`, `pick`, found \"saw\"",
+        ),
+        (
+            "a:tool",
+            Value::Text("axe".into()),
+            "expected one of `axe`, `pick`, found \"axe\"",
+        ),
+        (
+            "solid",
+            Value::Integer(1),
+            "expected true or false, found 1",
+        ),
+    ];
+    for (field, value, expected) in wrong {
+        assert_eq!(check(field, value), Err(expected.to_owned()));
+    }
+    let long = check("a:note", text(1001)).unwrap_err();
+    assert!(long.starts_with("expected a text of at most 1000 characters, found \"é"));
+    let bytes = |count: usize| Kind::Bytes.check(&Value::Bytes(vec![0; count].into()));
+    assert_eq!(bytes(65_536), Ok(()));
+    let expected = "expected at most 65536 bytes, found 65537 bytes";
+    assert_eq!(bytes(65_537), Err(expected.to_owned()));
+    assert_eq!(content.kind("a:x"), None);
+    let names = ["a:level", "a:size", "a:note", "a:tool", "solid", "color"];
+    let kinds = names.map(|name| content.kind(name).unwrap().name());
+    assert_eq!(
+        kinds,
+        ["integer", "number", "text", "choice", "bool", "color"]
+    );
 }
 
 /// The other mod is there, but nobody said that it is used.
@@ -504,6 +585,7 @@ fn optional_mods_only_count_if_they_are_there() {
         "[property.material.p]\ntype = \"material\"\n[material.y]\ncolor = \"#ffffff\"",
     );
     let alone = Content::resolve(vec![a.clone()]).unwrap();
+    assert_eq!(alone.is_there(0, "z"), Ok(false));
     let x = alone.find("a:x").unwrap();
     assert_eq!(
         alone.fields(x).map(|field| field.name).collect::<Vec<_>>(),
@@ -511,6 +593,12 @@ fn optional_mods_only_count_if_they_are_there() {
     );
     assert_eq!(alone.value(x, "a:q"), None, "there is no such material");
     let both = Content::resolve(vec![a, z]).unwrap();
+    // `z` loads first, and does not know the other one.
+    for (by, id, expected) in [(1, "z", true), (1, "a", true), (0, "engine", true)] {
+        assert_eq!(both.is_there(by, id), Ok(expected));
+    }
+    let unknown = "`a` is not one of the mods in `needs` or `optional`";
+    assert_eq!(both.is_there(0, "a"), Err(unknown.to_owned()));
     let [x, y] = ["a:x", "z:y"].map(|name| both.find(name).unwrap());
     assert_eq!(
         both.value(x, "z:p"),

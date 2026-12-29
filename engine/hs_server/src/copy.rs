@@ -78,14 +78,14 @@ impl ClientCopy {
     }
 
     /// The voxels have to be sorted, without repetitions.
-    pub fn note_changed(&mut self, at: InSpace<ChunkPos>, voxels: &[LocalPos]) {
+    pub fn note_changed(&mut self, at: InSpace<ChunkPos>, voxels: impl Iterator<Item = LocalPos>) {
         let Some(outdated) = self.known.get_mut(&at) else {
             return;
         };
         let all = match outdated {
             Outdated::Nothing => {
                 self.outdated.push(at);
-                voxels.to_vec()
+                voxels.collect()
             }
             Outdated::Voxels(before) => {
                 let mut all = mem::take(before);

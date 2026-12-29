@@ -8,6 +8,7 @@ publish.workspace = true
 [dependencies]
 glam.workspace = true
 hs_core.workspace = true
+hs_mod.workspace = true
 hs_net.workspace = true
 hs_sim.workspace = true
 hs_world.workspace = true

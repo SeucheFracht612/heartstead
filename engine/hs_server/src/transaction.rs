@@ -1,19 +1,25 @@
 //! Changes that happen as a whole or not at all.
 
+use std::{collections::BTreeMap, mem};
+
 use glam::DVec3;
 use hs_core::{
     id::PlayerId,
     pos::{InSpace, MicroPos, VoxelPos},
     time::WorldTime,
 };
+use hs_mod::Value;
 use hs_sim::movement::{Abilities, BadMover, Mover};
 use hs_world::{
     chunk::{Brick, Fluid},
-    grid::{ChunkChange, Edit, EditError, Grid},
+    grid::{Batch, ChunkChange, Edit, EditError, Grid},
     material::MaterialId,
 };
 
-use crate::players::Players;
+use crate::{
+    memory::{FieldId, Memory, MemoryError},
+    players::Players,
+};
 
 /// Everything that the server owns.
 #[derive(Debug)]
@@ -21,95 +27,176 @@ pub struct World {
     pub grid: Grid,
     pub time: WorldTime,
     pub players: Players,
+    pub memory: Memory,
 }
 
 /// Changes to the world by one handler.
 ///
 /// The handler sees its own changes at once. If it fails, all of them are taken back, and nobody
 /// else ever sees them.
+///
+/// It owns the world for as long as it runs, because the code of a mod can only be given what it
+/// can keep.
 #[derive(Debug)]
-pub struct Transaction<'a> {
-    edit: Edit<'a>,
-    players: &'a mut Players,
-    /// What the players that have changed were like before.
-    before: Vec<(PlayerId, Mover)>,
-    time: WorldTime,
-    max_edits: usize,
+pub struct Transaction {
+    world: World,
+    batch: Batch,
+    /// What everything else that has changed was like before.
+    movers: BTreeMap<PlayerId, Mover>,
+    values: BTreeMap<(FieldId, Option<PlayerId>), Option<Value>>,
+    /// How often a value was changed.
+    remembered: usize,
+    limits: Limits,
     too_many: bool,
 }
 
+/// How much one transaction can change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Limits {
+    pub edits: usize,
+    /// For how many changes of voxels there is still room, until mods have been told about them.
+    pub room: usize,
+}
+
 /// Why a change was refused.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum WriteError {
     #[error(transparent)]
     Edit(#[from] EditError),
     /// Whatever the handler does now, the transaction will fail.
     #[error("a transaction can make at most {limit} changes")]
     TooMany { limit: usize },
+    #[error("too many changes are still waiting for a reaction of mods")]
+    NoRoom,
     #[error(transparent)]
     Mover(#[from] BadMover),
     #[error("this player is not here")]
     NoPlayer,
+    #[error(transparent)]
+    Memory(#[from] MemoryError),
 }
 
 impl World {
-    /// Nobody is there yet, and time has not started.
+    /// Nobody is there yet, nobody remembers anything, and time has not started.
     pub fn new(grid: Grid) -> Self {
         Self {
             grid,
             time: WorldTime::default(),
             players: Players::default(),
+            memory: Memory::default(),
+        }
+    }
+
+    /// Moves the world into a transaction, until that has [ended](Self::end).
+    pub(crate) fn begin(&mut self, limits: Limits) -> Transaction {
+        let nothing = Self::new(Grid::new(self.grid.rules().clone()));
+        let mut world = mem::replace(self, nothing);
+        Transaction {
+            batch: world.grid.edit().pause(),
+            world,
+            movers: BTreeMap::new(),
+            values: BTreeMap::new(),
+            remembered: 0,
+            limits,
+            too_many: false,
+        }
+    }
+
+    /// Takes the world back, with all changes if there is a result, and otherwise without any.
+    pub(crate) fn end<T, E: From<WriteError>>(
+        &mut self,
+        transaction: Transaction,
+        result: Result<T, E>,
+    ) -> Result<(T, Vec<ChunkChange>), E> {
+        let Transaction {
+            world,
+            batch,
+            movers,
+            values,
+            limits,
+            too_many,
+            ..
+        } = transaction;
+        *self = world;
+        let problem = match batch.len() > limits.room {
+            _ if too_many => Some(limits.too_many()),
+            true => Some(WriteError::NoRoom),
+            false => None,
+        };
+        let result = result.and_then(|result| match problem {
+            Some(problem) => Err(problem.into()),
+            None => Ok(result),
+        });
+        let edit = self.grid.resume(batch);
+        match result {
+            Ok(result) => Ok((result, edit.commit())),
+            Err(error) => {
+                // Without a commit, this takes its changes back.
+                drop(edit);
+                for (player, mover) in movers {
+                    self.players.insert(player, mover);
+                }
+                for ((field, player), before) in values {
+                    self.memory.restore(field, player, before);
+                }
+                Err(error)
+            }
         }
     }
 
     pub(crate) fn transact<T, E: From<WriteError>>(
         &mut self,
-        max_edits: usize,
+        limits: Limits,
         run: impl FnOnce(&mut Transaction) -> Result<T, E>,
     ) -> Result<(T, Vec<ChunkChange>), E> {
-        let mut transaction = Transaction {
-            edit: self.grid.edit(),
-            players: &mut self.players,
-            before: Vec::new(),
-            time: self.time,
-            max_edits,
-            too_many: false,
-        };
-        let result = run(&mut transaction).and_then(|result| match transaction.too_many {
-            true => Err(WriteError::TooMany { limit: max_edits }.into()),
-            false => Ok(result),
-        });
-        let Transaction {
-            edit,
-            players,
-            before,
-            ..
-        } = transaction;
-        match result {
-            Ok(result) => Ok((result, edit.commit())),
-            Err(error) => {
-                // Without a commit, dropping the edit takes its changes back.
-                (before.into_iter()).for_each(|(player, mover)| players.insert(player, mover));
-                Err(error)
-            }
-        }
+        let mut transaction = self.begin(limits);
+        let result = run(&mut transaction);
+        self.end(transaction, result)
     }
 }
 
-impl Transaction<'_> {
+impl Limits {
+    fn too_many(self) -> WriteError {
+        WriteError::TooMany { limit: self.edits }
+    }
+}
+
+impl Transaction {
     /// The time does not change during a tick.
     pub fn time(&self) -> WorldTime {
-        self.time
+        self.world.time
     }
 
     /// The world, including the changes made so far.
     pub fn grid(&self) -> &Grid {
-        self.edit.grid()
+        &self.world.grid
     }
 
     /// Everyone who is here, including the changes made so far.
     pub fn players(&self) -> &Players {
-        self.players
+        &self.world.players
+    }
+
+    /// What mods remember, including the changes made so far.
+    pub fn memory(&self) -> &Memory {
+        &self.world.memory
+    }
+
+    /// Changes a value for the mod with this ID. `player` is `None` for a field about the world.
+    pub fn remember(
+        &mut self,
+        by: &str,
+        field: FieldId,
+        player: Option<PlayerId>,
+        value: Value,
+    ) -> Result<(), WriteError> {
+        if !self.too_many {
+            let before = self.world.memory.set(by, field, player, value)?;
+            self.values.entry((field, player)).or_insert(before);
+            self.remembered += 1;
+            self.count();
+        }
+        self.check()
     }
 
     /// Changes what a player can do.
@@ -131,12 +218,11 @@ impl Transaction<'_> {
         player: PlayerId,
         change: impl FnOnce(&mut Mover) -> Result<(), BadMover>,
     ) -> Result<(), WriteError> {
-        let mover = self.players.get_mut(player).ok_or(WriteError::NoPlayer)?;
+        let mover = self.world.players.get_mut(player);
+        let mover = mover.ok_or(WriteError::NoPlayer)?;
         let before = *mover;
         change(mover)?;
-        if !self.before.iter().any(|(other, _)| *other == player) {
-            self.before.push((player, before));
-        }
+        self.movers.entry(player).or_insert(before);
         Ok(())
     }
 
@@ -178,16 +264,24 @@ impl Transaction<'_> {
         &mut self,
         write: impl FnOnce(&mut Edit) -> Result<bool, EditError>,
     ) -> Result<bool, WriteError> {
-        if !self.too_many {
-            let changed = write(&mut self.edit)?;
-            self.too_many = self.edit.len() > self.max_edits;
-            if !self.too_many {
-                return Ok(changed);
-            }
+        self.check()?;
+        let mut edit = self.world.grid.resume(mem::take(&mut self.batch));
+        let result = write(&mut edit);
+        self.batch = edit.pause();
+        self.count();
+        self.check()?;
+        Ok(result?)
+    }
+
+    fn count(&mut self) {
+        self.too_many = self.batch.len() + self.remembered > self.limits.edits;
+    }
+
+    fn check(&self) -> Result<(), WriteError> {
+        match self.too_many {
+            true => Err(self.limits.too_many()),
+            false => Ok(()),
         }
-        Err(WriteError::TooMany {
-            limit: self.max_edits,
-        })
     }
 }
 
@@ -205,6 +299,10 @@ mod tests {
     use super::*;
 
     const STONE: MaterialId = MaterialId(1);
+    const TEN: Limits = Limits {
+        edits: 10,
+        room: usize::MAX,
+    };
 
     fn voxel(x: i64) -> InSpace<VoxelPos> {
         InSpace {
@@ -236,7 +334,7 @@ mod tests {
     #[test]
     fn success_keeps_the_changes_and_reports_them() {
         let mut world = world();
-        let done = world.transact(10, |transaction| {
+        let done = world.transact(TEN, |transaction| {
             assert_eq!(transaction.time(), WorldTime(70));
             transaction.set(voxel(3), STONE)?;
             assert_eq!(material(transaction.grid(), 3), STONE);
@@ -250,7 +348,7 @@ mod tests {
     #[test]
     fn failure_takes_the_changes_back() {
         let mut world = world();
-        let done = world.transact(10, |transaction| {
+        let done = world.transact(TEN, |transaction| {
             transaction.set(voxel(3), STONE)?;
             transaction.set(voxel(99), STONE)?;
             Ok::<_, WriteError>(())
@@ -262,7 +360,7 @@ mod tests {
         assert_eq!(material(&world.grid, 3), MaterialId::AIR);
 
         let unknown = MaterialId(2);
-        let done = world.transact(10, |transaction| {
+        let done = world.transact(TEN, |transaction| {
             transaction.set(voxel(3), STONE)?;
             transaction.set(voxel(4), unknown)
         });
@@ -282,12 +380,12 @@ mod tests {
         };
         assert!(
             world
-                .transact(10, |transaction| change(transaction, 10))
+                .transact(TEN, |transaction| change(transaction, 10))
                 .is_ok()
         );
         world = self::world();
         let error = world
-            .transact(10, |transaction| change(transaction, 11))
+            .transact(TEN, |transaction| change(transaction, 11))
             .unwrap_err();
         assert_eq!(error, WriteError::TooMany { limit: 10 });
         assert_eq!(material(&world.grid, 3), MaterialId::AIR);
