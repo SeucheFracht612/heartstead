@@ -1168,6 +1168,14 @@ fn a_round_that_does_not_fit_beside_the_old_surfaces_ends_well() {
             edit.set(voxel([x * 32 + 5, 5, 5]), MaterialId(7)).unwrap();
         }
     });
+    // Those far away make room, and the closest ones never disappear.
+    while stage.surfaces.stats().rounds == 0 {
+        stage.frame();
+        let shown = stage.surfaces.shown().iter();
+        let close = shown.filter(|at| at.chunk.x() < 40).count();
+        assert_eq!(close, 40);
+        std::thread::yield_now();
+    }
     stage.settle();
     assert_eq!(stage.surfaces.stats().rounds, 1);
     assert_eq!(stage.surfaces.shown().len(), 90);

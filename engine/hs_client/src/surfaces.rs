@@ -780,15 +780,12 @@ impl Surfaces {
     /// The farthest chunk that could be taken off the screen, and how far away it is.
     fn farthest(&self) -> Option<(i64, At)> {
         let center = self.center?;
-        let in_round = |at| (self.round.as_ref()).is_some_and(|round| round.members.contains(at));
+        let is_visible = |state: &State| {
+            let shown = state.shown.as_ref();
+            shown.is_some_and(|shown| shown.mesh.is_some())
+        };
         (self.chunks.iter())
-            .filter(|(at, state)| {
-                let visible = state
-                    .shown
-                    .as_ref()
-                    .is_some_and(|shown| shown.mesh.is_some());
-                visible && !in_round(at)
-            })
+            .filter(|(_, state)| is_visible(state))
             .map(|(at, _)| (distance(center, *at), *at))
             .max()
     }

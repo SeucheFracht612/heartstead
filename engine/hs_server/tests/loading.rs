@@ -574,3 +574,73 @@ fn it_works_in_the_corner_of_the_world_and_in_other_spaces() {
     });
     assert!(players[0].sees().iter().all(|&at| is_loaded(&server, at)));
 }
+
+#[test]
+fn players_take_turns_even_if_there_is_room_for_only_one_chunk_at_a_time() {
+    let pool = JobPool::new(1, 1).unwrap();
+    let mut server = server(Settings::default());
+    let asked = Arc::new(Mutex::new(vec![]));
+    let list = asked.clone();
+    server.load_with(&pool, move |at| {
+        list.lock().unwrap().push(at);
+        Some(Chunk::uniform(MaterialId(1)))
+    });
+    let mut players = vec![
+        Player::new(&mut server, 1, view(chunk(0, 0, 0), 4, 1)),
+        Player::new(&mut server, 2, view(chunk(100, 0, 0), 4, 1)),
+    ];
+    tick_until_all_is_loaded(&mut server, &mut players);
+    let asked = asked.lock().unwrap();
+    let start = asked.iter().take(100);
+    let of_first = start.filter(|at| at.pos.x() < 50).count();
+    assert!((20..=80).contains(&of_first), "{of_first} of 100");
+}
+
+#[test]
+fn a_chunk_by_hand_where_none_can_be_made_comes_back_later() {
+    let pool = JobPool::new(1, 1000).unwrap();
+    let mut server = server(Settings::default());
+    let hole = chunk(1, 0, 0);
+    server.load_with(&pool, move |at| (at != hole).then(|| natural(at)));
+    let (near, far) = (view(chunk(0, 0, 0), 1, 0), view(chunk(50, 0, 0), 1, 0));
+    let mut players = vec![Player::new(&mut server, 1, near)];
+    tick_until(&mut server, &mut players, "the last one is there", |s| {
+        is_loaded(s, chunk(-1, 0, -1)) && is_loaded(s, chunk(1, 0, 1))
+    });
+    for _ in 0..50 {
+        tick(&mut server, &mut players);
+        std::thread::sleep(Duration::from_micros(200));
+    }
+    assert!(!is_loaded(&server, hole));
+    let by_hand = Chunk::uniform(MaterialId(9));
+    server.insert_chunk(hole, by_hand.clone());
+    players[0].look(far);
+    tick_until(&mut server, &mut players, "it is gone", |s| {
+        !is_loaded(s, hole) && is_loaded(s, far.center)
+    });
+    players[0].look(near);
+    tick_until_all_is_loaded(&mut server, &mut players);
+    assert!(server.world().grid.chunk(hole) == Some(&by_hand));
+}
+
+#[test]
+fn chunks_just_out_of_view_stay_loaded() {
+    let pool = JobPool::new(1, 1000).unwrap();
+    let mut server = server(Settings::default());
+    server.load_with(&pool, |at| Some(natural(at)));
+    let center = |x: i64| view(chunk(x, 0, 0), 1, 0);
+    let mut players = vec![Player::new(&mut server, 1, center(0))];
+    tick_until_all_is_loaded(&mut server, &mut players);
+    // Now -1 is three chunks out of view, and 0 only two.
+    players[0].look(center(3));
+    tick_until(&mut server, &mut players, "the farthest are gone", |s| {
+        !is_loaded(s, chunk(-1, 0, 0))
+    });
+    tick_until_all_is_loaded(&mut server, &mut players);
+    for _ in 0..50 {
+        tick(&mut server, &mut players);
+    }
+    for (x, z) in (0..=4).flat_map(|x| [(x, -1), (x, 0), (x, 1)]) {
+        assert!(is_loaded(&server, chunk(x, 0, z)), "{x}, {z}");
+    }
+}

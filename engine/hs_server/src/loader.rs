@@ -103,7 +103,7 @@ impl Loader {
 
         // Half of the time for each, so that neither has to wait for the other.
         let budget = || Budget::new(usize::MAX, settings.load_time / 2);
-        self.collect(world, sessions, budget(), is_needed);
+        self.collect(world, sessions, budget());
         for (at, job) in self.running.values() {
             if !is_needed(*at) {
                 job.cancel();
@@ -113,14 +113,9 @@ impl Loader {
         self.unload(world, sessions, codec, budget(), is_needed);
     }
 
-    /// Puts finished chunks into the world.
-    fn collect(
-        &mut self,
-        world: &mut World,
-        sessions: &mut [Session],
-        mut budget: Budget,
-        is_needed: impl Fn(InSpace<ChunkPos>) -> bool,
-    ) {
+    /// Puts finished chunks into the world. If nobody needs one any more, it is unloaded like all
+    /// others.
+    fn collect(&mut self, world: &mut World, sessions: &mut [Session], mut budget: Budget) {
         while budget.take()
             && let Some(Finished { job, outcome }) = self.lane.try_next()
         {
@@ -138,7 +133,7 @@ impl Loader {
                 continue;
             }
             match made {
-                Ok(Some(chunk)) if is_needed(at) => {
+                Ok(Some(chunk)) => {
                     world.grid.insert(at, chunk);
                     let was_stored = self.stored.remove(&at).is_some();
                     self.loaded.insert(at, was_stored);
@@ -146,7 +141,6 @@ impl Loader {
                         session.copy.note_loaded(at);
                     }
                 }
-                Ok(Some(_)) => {}
                 Ok(None) => self.give_up(at, sessions),
                 Err(reason) => {
                     tracing::error!(?at, reason, "a chunk cannot be loaded");
