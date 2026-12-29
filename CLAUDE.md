@@ -18,9 +18,9 @@ A voxel game engine in Rust, drawn with Vulkan. You build the engine. I build th
 cargo test -p hs_client                                              # one crate
 cargo test -p hs_client --test surfaces no_change_ever_opens_a_gap   # one test
 cargo xtask check                # what CI runs: dependency rules, formatting, lints, all tests
-cargo run --release -p client    # add `-- --help` for the options
+cargo xtask play                 # builds the mods, plays, and builds them again when their code is saved; `--help` lists the options
 pwsh tools/window_test.ps1       # after changes to the renderer or window; needs a screen, takes a minute
-cargo bench -p client            # also hs_client and hs_world; fails above its own limits
+cargo bench -p client            # also hs_client, hs_mod, hs_server, and hs_world; fails above its own limits
 pwsh tools/laptop.ps1 cargo bench -p client   # the same on the Linux laptop; takes any command
 ```
 

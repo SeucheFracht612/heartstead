@@ -276,7 +276,8 @@ features   trees, ores, burrows, structures, generated objects; reads plans and 
 ```
 
 - **A stage writes only to its own chunk.** It may read earlier stages of neighbours within a radius it declares up front. Something crossing a border is evaluated by every chunk it touches, and each writes its own part. No stage sends output to another chunk.
-- The engine schedules stages and their dependencies. Output must be **identical regardless of request or exploration order**.
+- **Several mods can take part.** Their terrain runs in load order, each on what the one before has made, and then their features in the same order. Features only see the finished terrain around them, never other features, because those may not exist yet.
+- The engine schedules stages and their dependencies. Output must be **identical regardless of request or exploration order, and of where chunks begin**.
 - Anything larger than the maximum feature radius must be a plan.
 
 ### 9.2 Contract
@@ -285,7 +286,10 @@ features   trees, ores, burrows, structures, generated objects; reads plans and 
 - **Sampling step:** every terrain request carries a step (1, 2, 4, 8, ...), so distant terrain can be generated coarsely by the same code (13.3).
 - Generation runs **authoritatively on the server**. Clients run it only for distant terrain. Near terrain always comes from the server.
 - Generation also outputs sky exposure (6.1) and generated objects (5.1).
-- **Validation tooling:** The engine provides headless batch generation, maps, and cross-sections so mods can run automated seed validation (starting viability, route connectivity, seam checks).
+- The generator says where the world begins. The engine finds the ground there.
+- A generator can only ask for materials and their properties when it starts, so a save can store the answers with it (12.2).
+- A chunk whose generator fails stays missing. It is never replaced by an empty one, and never saved.
+- **Validation tooling:** Mods validate their worlds in their own tests, which can generate any part of any seed (starting viability, route connectivity). The engine provides maps, cross-sections, and a check of what every generator has to fulfil (9.3, seams).
 
 ### 9.3 What must be deterministic
 
@@ -294,7 +298,7 @@ World generation and lazy processes must produce **bit-identical results across 
 The engine enforces this for mods as follows:
 
 - Relaxed SIMD is off.
-- NaN bit patterns must not reach the output. Floating-point values that generation returns are canonicalized by the engine at the boundary. Wasmtime's own NaN canonicalization stays off in play, because it more than doubles generation time.
+- NaN bit patterns must not reach the output. Generators return materials, not floating-point values, but could hide one in a plan. The contract test finds that. Wasmtime's own NaN canonicalization stays off in play, because it more than doubles generation time.
 - No clock, random, or WASI imports. Randomness derives from the seed.
 - The mod SDK supplies a hash map with fixed ordering. Rust's standard one seeds itself from memory addresses on the Wasm target, which makes iteration order depend on what the instance did before.
 - Native code on these paths uses the `libm` crate for functions such as `sin` and `pow`, and never the platform's version.
@@ -347,11 +351,12 @@ Server-side player profiles, persistent discovery state, structured UTC + `world
 ### 11.2 Sandboxed WebAssembly component runtime
 
 - Behaviour mods—including `mods/base`—compile to **WebAssembly Components** executed by the engine's embedded Wasm runtime (`wasmtime`) against versioned **WIT (WebAssembly Interface Types)** contracts. The world-generation contract is versioned separately, because saves depend on it (12.2).
-- A mod may contain a **server component**, a **client component**, or both.
-  - The **server component** owns gameplay rules and world generation.
+- A mod may contain a **server component**, a **world component**, and a **client component**.
+  - The **server component** owns gameplay rules.
+  - The **world component** generates the world. It is a component of its own, because a save keeps a copy of it forever (12.2), and an edit of gameplay rules must not rebuild the world.
   - The **client component** reads replicated state, responds to named input actions, builds UI from engine widgets, triggers sound and particles, and sends requests to the server. It can never change the world.
 - Mods receive **zero raw access** to the filesystem, network sockets, OS processes, raw Vulkan handles, or arbitrary engine memory.
-- Every invocation runs under a **limit of instructions and a memory limit**; runaway or faulting mods fail visibly without crashing the server. Server handlers count instructions (fuel), and calls to the engine count by how much work they are, so the same call stops at the same place on every computer. World generation decides in roadmap chunk 10 whether it does the same or uses epoch deadlines.
+- Every invocation runs under a **limit of instructions and a memory limit**; runaway or faulting mods fail visibly without crashing the server. Server handlers and world generation count instructions (fuel), and calls to the engine count by how much work they are, so the same call stops at the same place on every computer.
 - **Performance rule:** Engine-to-mod interfaces are **data-oriented and batched** (chunk buffers, query batches). Changes of voxels are told one by one, so that each reaction is its own transaction and one mistake costs only one of them. Hot inner loops (meshing, light, culling, broadphase collision, spatial indexing, pathfinding, compression, network framing) remain native Rust inside `engine/`.
 
 ### 11.3 No lasting state in Wasm memory
@@ -510,7 +515,7 @@ Recorded so they are not reopened by accident. "Old engine" means measurements f
 - **Sizes in 1/1024 m (7.1).** Within the legal range, adding and subtracting them at a surface is exact. In 630,000 random steps, no box ever ended up inside anything. With 0.3 m, up to 2.6% did, and hiding that takes a tolerance everywhere.
 - **Steps wait for commands (10.2).** In a simulation with 100 to 120 ms of delay each way and 3% loss, digging a tunnel gave 58 visible corrections per minute without guessed edits, 30 when commands could arrive late, and none this way.
 - **Double-precision physics (7.2).** Local islands must be created, merged when players meet, and split again. `f64` covers the whole legal range without any of that.
-- **Fuel over epochs for server handlers (11.2).** A deadline also stops healthy mods when the computer is busy, and nobody can reproduce it. In handlers, the cost of counting instructions was too small to measure. World generation is different: there it was 7 to 13%, against 2 to 3% for epochs.
+- **Fuel over epochs (11.2).** A deadline also stops healthy mods when the computer is busy, and nobody can reproduce it. In handlers, the cost of counting instructions was too small to measure. Generating a full view took 1.38 s instead of 1.34 s, and with a deadline, a chunk could be missing just because the computer was busy.
 - **One call per change (11.2).** In batches, one mistake would take back the reactions to hundreds of changes. A call costs about 0.2 us, and separate transactions inside a batch would save only half of that.
 - **Merging instead of groups of materials (11.5).** With "any copper", recipes work, but the ground still has ten kinds of copper ore. Merging leaves one.
 - **Transactions with read-your-own-writes (11.4).** If handlers only returned a list of commands, a mod could not place a block and check it in the same handler.

@@ -127,11 +127,12 @@ heartstead/
 ├── sdk/                        # Rust library that mods are written against
 ├── mods/
 │   ├── base/                   # Official Heartstead game (data + Rust->Wasm components)
-│   └── sandbox/                # Minimal content for testing the engine
+│   └── sandbox/                # Minimal content for testing the engine: `data`, `code`, and `world`
 ├── apps/
 │   ├── client/                 # Graphical client + optional in-process local server
 │   └── server/                 # Headless dedicated server
-├── tools/                      # Headless worldgen validator, save/prototype inspectors
+├── tools/
+│   └── world/                  # Maps, cross-sections, and checks of world generators
 ├── tests/                      # Determinism, boundary-carve, save-reload, & MP contract tests
 └── docs/                       # Specifications, roadmap, and project status
 ```

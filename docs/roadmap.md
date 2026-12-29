@@ -118,7 +118,7 @@ Versioned interfaces, sandbox limits, event handlers as transactions, instances 
 **Done when:** a sandbox mod reacts to a placed voxel. A mod that loops forever or crashes is stopped without harming the world. Editing a mod updates the running game.
 
 ### 10. World generation framework
-Staged generation, sampling steps, and instance pools (§9), plus a windowless tool for validation, maps and cross-sections. What players can do and where they start becomes data of mods.
+Staged generation, sampling steps, and instance pools (§9), plus a windowless tool for validation, maps and cross-sections. What players can do becomes data of mods, and generators say where the world begins.
 **Done when:** the determinism contract test (§9.3) passes, including border-crossing trees and caves, on Windows and Linux with the same hashes.
 
 ### 11. Saves
@@ -130,7 +130,7 @@ SQLite storage, whole modified chunks and the stored generator (§12), autosave,
 ## D. A world with things in it
 
 ### 12. Objects and entities
-Static objects and entities as separate stores (§5), objects spanning chunks, the occupancy layer (§5.3), and one query service for everything (§7.3).
+Static objects and entities as separate stores (§5), objects spanning chunks, the occupancy layer (§5.3), and one query service for everything (§7.3). Game code can read plans of the generator, for example to know the biome of a place.
 **Done when:** a door spanning two chunks survives either one unloading, and generated plants use no save space until touched.
 
 ### 13. Items and containers
