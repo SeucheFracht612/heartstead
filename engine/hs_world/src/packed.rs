@@ -474,6 +474,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
+    use crate::material::MaterialId;
 
     /// Small, so that many cases run quickly, but large enough for more than 256 values.
     const CELLS: usize = 1024;
@@ -657,6 +658,22 @@ mod tests {
         }
         assert_eq!(wide, with_values(5));
         assert_ne!(wide, with_values(6));
+
+        // Whoever sends a grid may use more bits than it needs.
+        let mut bytes = vec![8, 2, 0, 0, 0, 1, 0];
+        bytes.extend((0..CELLS).map(|index| u8::from(index == 1)));
+        let sent = PackedGrid::<MaterialId, CELLS>::from_bytes(&mut Reader::new(&bytes));
+        let sent = sent.unwrap();
+        let mut own = PackedGrid::uniform(MaterialId(0));
+        own.set(1, MaterialId(1));
+        assert!(sent.memory() > own.memory());
+        assert!(sent == own && own == sent);
+
+        // Plain arrays, too, up to the last cell.
+        let mut plain = with_values(300);
+        assert_eq!(plain, with_values(300));
+        plain.set(CELLS - 1, 7);
+        assert_ne!(plain, with_values(300));
     }
 
     #[derive(Debug, Clone)]

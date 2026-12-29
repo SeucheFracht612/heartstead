@@ -1649,16 +1649,17 @@ fn a_hole_is_still_there_after_a_long_flight() {
     game.play_until("the hole is there", |client| stats(client).rounds > before);
     // More than the three circles that show how large the hole will be.
     assert!(game.frame().lines.len() > 96, "nothing is outlined");
-    // Only for a moment, once nothing changes any more.
-    let mut frames = 0;
-    while frames < 40 {
-        game.frame();
-        frames += 1;
-        if !game.client.game().surfaces().redone().is_empty() {
-            frames = 0;
-        }
+    // Only for a moment, once nothing changes any more. Another chunk can come at any time.
+    let mut quiet = 0;
+    let mut lines = 0;
+    while quiet < 40 {
+        lines = game.frame().lines.len();
+        quiet = match game.client.game().surfaces().redone().is_empty() {
+            true => quiet + 1,
+            false => 0,
+        };
     }
-    assert_eq!(game.frame().lines.len(), 96, "it stays outlined");
+    assert_eq!(lines, 96, "it stays outlined");
     let settle = |game: &mut Tester| {
         game.play_until("they are in the hole", |client| {
             let player = client.game().player().unwrap();

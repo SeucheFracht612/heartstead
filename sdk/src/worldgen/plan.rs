@@ -78,18 +78,13 @@ impl<T> Known<T> {
     fn add(&mut self, item: Item<T>) {
         self.0.insert(0, item);
         let mut bytes = 0;
-        let fits = |item: &Item<T>| {
+        let fitting = self.0.iter().take(MAX_KNOWN).take_while(|item| {
             bytes += item.bytes;
             bytes <= MAX_KNOWN_BYTES
-        };
-        let fitting = self.0.iter().take(MAX_KNOWN).take_while(fits_all(fits));
+        });
         let count = fitting.count();
         self.0.truncate(count);
     }
-}
-
-fn fits_all<T>(mut fits: impl FnMut(&T) -> bool) -> impl FnMut(&&T) -> bool {
-    move |item| fits(item)
 }
 
 impl<T: DeserializeOwned> Plan<T> {
@@ -128,5 +123,43 @@ impl<T: DeserializeOwned> Plan<T> {
         };
         self.known.lock().expect(FREE).add(item);
         plan
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::prelude::Seed;
+
+    #[test]
+    fn only_the_cells_that_were_used_last_stay_in_memory() {
+        let mut rng = Seed(1).at(0, 0, 0);
+        for most in [10, 1 << 17, MAX_KNOWN_BYTES + 10] {
+            let sizes: Vec<_> = (0..30).map(|_| rng.below(most as u32) as usize).collect();
+            let mut known = Known::default();
+            // All that were ever used, the last one at the end.
+            let mut used: Vec<usize> = vec![];
+            for _ in 0..500 {
+                let number = rng.below(30) as usize;
+                let place = used.iter().rev().position(|other| *other == number);
+                // It is there if it fits together with all that were used after it.
+                let is_known = place.is_some_and(|place| {
+                    let bytes = used.iter().rev().take(place + 1).map(|other| sizes[*other]);
+                    place < MAX_KNOWN && bytes.sum::<usize>() <= MAX_KNOWN_BYTES
+                });
+                let cell = [number as i64, 7];
+                let found = known.get(cell);
+                assert_eq!(found.map(|plan| *plan), is_known.then_some(number));
+                if !is_known {
+                    known.add(Item {
+                        cell,
+                        plan: Arc::new(number),
+                        bytes: sizes[number],
+                    });
+                }
+                used.retain(|other| *other != number);
+                used.push(number);
+            }
+        }
     }
 }

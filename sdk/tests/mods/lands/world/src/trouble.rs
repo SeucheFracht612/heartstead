@@ -24,6 +24,7 @@ impl Trouble {
             "start: loop" => forever(),
             "start: unknown" => _ = start.material("lands:sand")?,
             "start: other mod" => _ = start.material("other:sand")?,
+            "start: other property" => _ = start.property::<f64>("other:hardness")?,
             "start: look" => _ = start.plan(100, |_, _| Ok(0_u8)).at(0, 0),
             "start: small plan" => _ = start.plan(31, |_, _| Ok(0_u8)),
             "start: short noise" => _ = start.noise("a", 1),
@@ -107,6 +108,14 @@ impl Trouble {
             // Every second copy that is used again does something else.
             "terrain: remember" if self.calls.lock().unwrap().is_multiple_of(2) => {
                 area.fill(|at, before| self.or_stone(at, before));
+            }
+            // Only the longest check has a copy that makes so many.
+            "terrain: remember for long" if *self.calls.lock().unwrap() > 250 => {
+                area.fill(|at, before| self.or_stone(at, before));
+            }
+            // Only several chunks at once are larger.
+            "terrain: large" if area.high()[0] - area.low()[0] >= 32 * area.step() => {
+                panic!("this is too much");
             }
             // What the bits are is up to the processor.
             "terrain: nan" if (black_box(0.0_f32) / black_box(0.0)).to_bits() >> 31 == 1 => {

@@ -1,17 +1,18 @@
 //! Maps and sections, compared with every single voxel.
 
-use std::{cell::RefCell, collections::BTreeMap, path::Path, sync::Arc};
+use std::{cell::RefCell, collections::BTreeMap, marker::PhantomData, path::Path, sync::Arc};
 
+use heartstead::worldgen::{prelude::*, testing::Native};
 use hs_core::{
     pos::{ChunkPos, VoxelPos, WORLD_LIMIT},
     rng::Seed,
 };
 use hs_mod::{
     Content,
-    worldgen::{Settings, Worldgen},
+    worldgen::{Code, Settings, Worldgen},
 };
 use hs_world::{chunk::Chunk, material::MaterialId};
-use world_tool::picture::{Seen, View, map, section};
+use world_tool::picture::{Picture, Seen, View, map, section};
 
 mod common;
 
@@ -121,6 +122,77 @@ fn a_map_from_far_away_shows_the_ground_and_not_what_is_above_it() {
         };
         let part = map.seen.iter().filter(is_top).count() * 100 / map.seen.len();
         assert!(part > 50, "{step}: only {part} % look like the surface");
+    }
+}
+
+/// Flat ground, and more of it high above.
+struct Two {
+    rock: Material,
+}
+
+impl Generator for Two {
+    fn start(start: &mut Start<Self>) -> heartstead::Result<Self> {
+        start.terrain(|this, area| {
+            area.fill(|[_, y, _], _| match y {
+                ..0 | 496..544 => this.rock,
+                _ => Material::AIR,
+            });
+            Ok(())
+        });
+        let rock = start.material("lands:rock")?;
+        Ok(Self { rock })
+    }
+}
+
+/// How far down a block begins makes no difference.
+#[test]
+fn a_map_begins_to_look_at_the_wanted_height() {
+    let code: Box<dyn Code> = Box::new(Native::<Two>(PhantomData));
+    let content = common::lands("nothing");
+    let worldgen = Worldgen::new(&content, Seed(1), Settings::default(), [(0, code)]).unwrap();
+    for (step, wanted, expected) in [
+        (1, 0, -1),
+        (1, 463, -1),
+        (1, 470, 543),
+        (1, 500, 543),
+        (16, 100, -16),
+        (16, 480, 528),
+        (16, 500, 528),
+    ] {
+        let view = View {
+            at: [0, wanted, 0],
+            size: 32 * step,
+            step,
+        };
+        let heights = map(&worldgen, view, 1).heights();
+        assert_eq!(heights, Some((expected, expected)), "{step}, {wanted}");
+    }
+}
+
+#[test]
+fn whatever_faces_the_upper_left_corner_is_brighter() {
+    let content = common::lands("nothing");
+    let material = content.find("lands:rock").unwrap();
+    // Flat, up, and down again.
+    let heights = [0, 0, 1, 3, 2, 2, 0];
+    let row = heights.map(|height| Seen::Voxel { material, height });
+    let picture = Picture {
+        low: [0, 0],
+        width: row.len(),
+        seen: row.repeat(2),
+        failures: vec![],
+    };
+    let flat = picture.colors(&content);
+    let shaded = picture.shaded_colors(&content, 1);
+    for index in 1..row.len() {
+        let light = heights[index].cmp(&heights[index - 1]);
+        let own = shaded[row.len() + index].map(u32::from);
+        let normal = flat[index].map(u32::from);
+        assert_eq!(
+            own[0].cmp(&normal[0]),
+            light,
+            "{index}: {own:?}, {normal:?}"
+        );
     }
 }
 

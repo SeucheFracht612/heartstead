@@ -207,7 +207,11 @@ fn mistakes_at_the_start_are_explained() {
         ("panic", "I cannot do this"),
         ("loop", too_long),
         ("unknown", "`lands:sand`"),
-        ("other mod", "`other`"),
+        ("other mod", "`other` is not one of the mods in `needs`"),
+        (
+            "other property",
+            "`other` is not one of the mods in `needs`",
+        ),
         (
             "look",
             "`start` cannot look at the world, because it is not made yet",
@@ -378,6 +382,9 @@ fn mistakes_in_a_call_are_explained() {
         assert_clean(what);
         // Whatever a mod asks wrongly, it is told where in its own code.
         assert!(!what.contains("sdk/src"), "{trouble}: {what}");
+        if ["terrain: loop", "terrain: recurse", "terrain: abort"].contains(&trouble) {
+            assert!(what.contains(LANDS), "{trouble}: {what}");
+        }
         match trouble.starts_with("plan") {
             true => assert!(place.starts_with("the cell "), "{place}"),
             false => assert_eq!(&place[..], "the chunk at 96, 0, -64"),

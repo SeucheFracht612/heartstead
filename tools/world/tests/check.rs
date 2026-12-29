@@ -1,5 +1,7 @@
 //! Everything that a generator must not do has to be found, and called what it is.
 
+use std::thread;
+
 use hs_core::rng::Seed;
 use hs_mod::worldgen::{Limits, Settings};
 use world_tool::check::{Cause, Extent, Findings, check};
@@ -44,23 +46,29 @@ fn nothing_is_wrong_with_a_good_generator() {
 fn every_mistake_is_found_and_named() {
     let cases = [
         ("terrain: remember", Cause::Memory, "the terrain"),
+        ("terrain: remember for long", Cause::Memory, "the terrain"),
         ("terrain: seam", Cause::Seams, "the terrain"),
         ("features: seam", Cause::Seams, "a feature"),
         #[cfg(target_arch = "x86_64")]
         ("terrain: nan", Cause::Numbers, "the terrain"),
     ];
-    for (trouble, cause, what) in cases {
-        let findings = found(trouble);
-        let text = findings.to_string();
-        assert!(!findings.is_good(), "{trouble}: {text}");
-        let causes: Vec<_> = findings.differences.keys().copied().collect();
-        assert_eq!(causes, [cause], "{trouble}: {text}");
-        assert!(text.contains(&cause.to_string()), "{trouble}: {text}");
-        let place = format!("{what} at ");
-        assert!(text.contains(&place), "{trouble}: {text}");
-        assert!(text.contains("lands:rock"), "{trouble}: {text}");
-        assert!(findings.missing.is_empty(), "{trouble}: {text}");
-    }
+    // One takes a few seconds.
+    thread::scope(|scope| {
+        for (trouble, cause, what) in cases {
+            scope.spawn(move || {
+                let findings = found(trouble);
+                let text = findings.to_string();
+                assert!(!findings.is_good(), "{trouble}: {text}");
+                let causes: Vec<_> = findings.differences.keys().copied().collect();
+                assert_eq!(causes, [cause], "{trouble}: {text}");
+                assert!(text.contains(&cause.to_string()), "{trouble}: {text}");
+                let place = format!("{what} at ");
+                assert!(text.contains(&place), "{trouble}: {text}");
+                assert!(text.contains("lands:rock"), "{trouble}: {text}");
+                assert!(findings.missing.is_empty(), "{trouble}: {text}");
+            });
+        }
+    });
 }
 
 #[test]
@@ -81,6 +89,20 @@ fn whatever_is_missing_is_listed_with_the_reason() {
         assert!(text.contains(&why), "{trouble}: {text}");
         assert!(findings.differences.is_empty(), "{trouble}: {text}");
     }
+}
+
+/// Chunks can also be missing in only one of the ways.
+#[test]
+fn whatever_is_missing_sometimes_is_listed_too() {
+    let findings = found("terrain: large");
+    let text = findings.to_string();
+    assert!(!findings.is_good(), "{text}");
+    let (why, missing) = findings.missing.first_key_value().unwrap();
+    assert!(why.contains("this is too much"), "{text}");
+    assert_eq!(
+        (findings.missing.len(), missing.len()),
+        (1, findings.chunks)
+    );
 }
 
 #[test]

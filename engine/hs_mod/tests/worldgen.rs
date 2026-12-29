@@ -1037,7 +1037,15 @@ fn whatever_a_generator_hands_over_is_checked() {
             .collect();
         (0..count).try_for_each(|index| work.write_brick(index, STONE, &cells).map(drop))
     };
-    let everywhere: [(Do, &str); 14] = [
+    let everywhere: [(Do, &str); 15] = [
+        (
+            // Counting them one by one would take forever.
+            |work| {
+                work.need_plans(0, [-9_999_999; 2], [9_999_999; 2])
+                    .map(drop)
+            },
+            "one call can read at most 256 cells of plans",
+        ),
         (
             |work| work.write_cell(LocalPos::COUNT, STONE),
             "this voxel is not in the area",

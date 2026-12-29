@@ -6,7 +6,7 @@ use std::{
     collections::BTreeMap,
     sync::{
         Arc, Condvar, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -19,7 +19,7 @@ use hs_core::{
 };
 use hs_mod::{
     Content,
-    worldgen::{Failure, Missing},
+    worldgen::{Failure, Missing, Pending},
 };
 use hs_net::{
     clock::Clock,
@@ -896,8 +896,16 @@ fn new_land_comes_after_what_is_missing_and_then_the_nearest_first() {
     let pool = JobPool::new(1, 1000).unwrap();
     let mut server = server(Settings::default());
     server.load_with(&pool, |_| Ok(Chunk::uniform(MaterialId(1))));
-    let near = view(chunk(0, 0, 0), 4, 1);
-    let mut players = vec![Player::new(&mut server, 1, near)];
+    let near = view(chunk(0, 0, 0), 4, 4);
+    // Somebody in another space is not near anything here.
+    let elsewhere = InSpace {
+        space: SpaceId(5),
+        ..chunk(-4, 0, 0)
+    };
+    let mut players = vec![
+        Player::new(&mut server, 1, near),
+        Player::new(&mut server, 2, view(elsewhere, 0, 0)),
+    ];
     tick_until_all_is_loaded(&mut server, &mut players);
     let revision = |server: &Server, at| server.world().grid.revision(at).unwrap();
     let same = chunk(1, 0, 0);
@@ -913,7 +921,7 @@ fn new_land_comes_after_what_is_missing_and_then_the_nearest_first() {
         Ok(Chunk::uniform(MaterialId(material)))
     });
     // Half of what they see now is not there yet.
-    players[0].look(view(chunk(4, 0, 0), 4, 1));
+    players[0].look(view(chunk(4, 0, 0), 4, 4));
     let is_new = |server: &Server, at| {
         let found = server.world().grid.chunk(at);
         found == Some(&Chunk::uniform(MaterialId(2)))
@@ -924,12 +932,15 @@ fn new_land_comes_after_what_is_missing_and_then_the_nearest_first() {
         let mut others = sees.iter().filter(|&&at| at != same && at != changed);
         others.all(|&at| is_new(server, at))
     });
-    let asked = asked.lock().unwrap();
+    let mut asked = asked.lock().unwrap();
+    asked.retain(|at| *at != elsewhere);
+    // More than can be in the making at the same time.
+    let count = 4 * 9 * 9;
     let missing = asked.iter().filter(|at| at.pos.x() > 4);
-    assert_eq!(missing.count(), 4 * 9 * 3);
-    let start = asked.iter().take(4 * 9 * 3 + 64);
+    assert_eq!(missing.count(), count);
+    let start = asked.iter().take(count + 64);
     let missing = start.filter(|at| at.pos.x() > 4).count();
-    assert_eq!(missing, 4 * 9 * 3, "they do not wait for the others");
+    assert_eq!(missing, count, "they do not wait for the others");
     let old: Vec<_> = asked.iter().filter(|at| at.pos.x() <= 4).collect();
     assert!(!old.contains(&&changed));
     let far = |at: &InSpace<ChunkPos>| at.pos.distance_squared(ChunkPos::new(0, 0, 0).unwrap());
@@ -1061,5 +1072,174 @@ fn some_chunks_are_loaded_although_nobody_is_there() {
     server.keep_loaded([second].into());
     tick_until(&mut server, &mut [], "the other one is loaded", |s| {
         is_loaded(s, second) && !is_loaded(s, first)
+    });
+}
+
+#[test]
+fn nothing_is_asked_for_twice() {
+    let pool = JobPool::new(2, 1000).unwrap();
+    let mut server = server(Settings::default());
+    let gate = Key::default();
+    let asked = Arc::new(Mutex::new(BTreeMap::new()));
+    let (door, list) = (gate.0.clone(), asked.clone());
+    let plan = Pending::default();
+    let waits = plan.clone();
+    let [slow, bad] = [chunk(40, 0, 0), chunk(-40, 0, 0)];
+    server.load_with(&pool, move |at| {
+        *list.lock().unwrap().entry(at).or_insert(0) += 1;
+        if at == slow {
+            door.wait();
+        } else if at == bad {
+            return Err(failed("it is bad"));
+        } else if at.pos.z() > 0 {
+            return Err(Missing::Waits(waits.clone()));
+        }
+        Ok(natural(at))
+    });
+    server.keep_loaded([slow, bad].into());
+    // A third of what they see needs a plan that somebody else never finishes.
+    let mut players = vec![Player::new(&mut server, 1, view(chunk(0, 0, 0), 1, 1))];
+    let sees = players[0].sees();
+    tick_until(&mut server, &mut players, "all have been asked for", |_| {
+        asked.lock().unwrap().len() == sees.len() + 2
+    });
+    for _ in 0..50 {
+        tick(&mut server, &mut players);
+    }
+    gate.0.open();
+    tick_until(&mut server, &mut players, "it is there", |server| {
+        is_loaded(server, slow)
+    });
+    for _ in 0..50 {
+        tick(&mut server, &mut players);
+    }
+    let asked = asked.lock().unwrap();
+    assert!(asked.values().all(|count| *count == 1), "{asked:?}");
+}
+
+#[test]
+fn only_so_many_chunks_wait_for_plans() {
+    const LIMIT: usize = 4_096;
+    let pool = JobPool::new(2, 1000).unwrap();
+    let mut server = server(Settings::default());
+    let asked = Arc::new(AtomicUsize::new(0));
+    let list = asked.clone();
+    let plan = Pending::default();
+    server.load_with(&pool, move |_| {
+        list.fetch_add(1, Ordering::Relaxed);
+        Err(Missing::Waits(plan.clone()))
+    });
+    let mut players = vec![Player::new(&mut server, 1, view(chunk(0, 0, 0), 12, 8))];
+    assert!(players[0].sees().len() > 2 * LIMIT);
+    let count = || asked.load(Ordering::Relaxed);
+    tick_until(&mut server, &mut players, "many wait", |_| count() >= LIMIT);
+    // Enough for many more.
+    for _ in 0..50 {
+        tick(&mut server, &mut players);
+        std::thread::sleep(Duration::from_micros(200));
+    }
+    assert_eq!(count(), LIMIT);
+}
+
+/// While their chunks are still there, nobody comes back to old land that stays forever.
+#[test]
+fn old_land_is_replaced_even_if_nobody_is_near_for_a_moment() {
+    let pool = JobPool::new(1, 1000).unwrap();
+    // Chunks disappear one after the other.
+    let mut server = server(Settings {
+        load_time: Duration::ZERO,
+        ..Settings::default()
+    });
+    server.load_with(&pool, |_| Ok(Chunk::uniform(MaterialId(1))));
+    let here = view(chunk(0, 0, 0), 1, 1);
+    let mut players = vec![Player::new(&mut server, 1, here)];
+    tick_until_all_is_loaded(&mut server, &mut players);
+    let gate = Key::default();
+    let door = gate.0.clone();
+    server.generate_anew(move |_| {
+        door.wait();
+        Ok(Chunk::uniform(MaterialId(2)))
+    });
+    tick(&mut server, &mut players);
+    let all = players[0].sees();
+    players[0].look(view(chunk(500, 0, 0), 0, 0));
+    tick_until(&mut server, &mut players, "some are gone", |server| {
+        !all.iter().all(|&at| is_loaded(server, at))
+    });
+    assert!(all.iter().any(|&at| is_loaded(&server, at)));
+    players[0].look(here);
+    tick(&mut server, &mut players);
+    gate.0.open();
+    tick_until(&mut server, &mut players, "all is new", |server| {
+        let new = Chunk::uniform(MaterialId(2));
+        (all.iter()).all(|&at| server.world().grid.chunk(at) == Some(&new))
+    });
+}
+
+#[test]
+fn a_chunk_by_hand_does_not_wait_for_a_plan() {
+    let pool = JobPool::new(1, 1000).unwrap();
+    let mut server = server(Settings::default());
+    let plan = Pending::default();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let list = asked.clone();
+    server.load_with(&pool, move |_| {
+        list.fetch_add(1, Ordering::Relaxed);
+        Err(Missing::Waits(plan.clone()))
+    });
+    let at = chunk(0, 0, 0);
+    let mut players = vec![Player::new(&mut server, 1, view(at, 0, 0))];
+    tick_until(&mut server, &mut players, "it is asked for", |_| {
+        asked.load(Ordering::Relaxed) == 1
+    });
+    for _ in 0..5 {
+        tick(&mut server, &mut players);
+    }
+    let by_hand = Chunk::uniform(MaterialId(9));
+    server.insert_chunk(at, by_hand.clone());
+    players[0].look(view(chunk(50, 0, 0), 0, 0));
+    tick_until(&mut server, &mut players, "it is gone", |server| {
+        !is_loaded(server, at)
+    });
+    players[0].look(view(at, 0, 0));
+    tick_until_all_is_loaded(&mut server, &mut players);
+    assert_eq!(server.world().grid.chunk(at), Some(&by_hand));
+}
+
+#[test]
+fn old_land_is_not_forgotten_while_there_is_no_room_for_more() {
+    let pool = JobPool::new(2, 1000).unwrap();
+    let mut server = server(Settings {
+        keep_chunks: 20,
+        ..Settings::default()
+    });
+    server.load_with(&pool, |at| match at.pos.x() <= 4 {
+        true => Ok(Chunk::uniform(MaterialId(1))),
+        false => Err(failed("it is too far east")),
+    });
+    let mut players = vec![Player::new(&mut server, 1, view(chunk(0, 0, 0), 4, 1))];
+    tick_until_all_is_loaded(&mut server, &mut players);
+    let old = players[0].sees();
+    players[0].look(view(chunk(8, 0, 0), 4, 1));
+    let missing = 8 * 9 * 3;
+    tick_until(&mut server, &mut players, "all have failed", |server| {
+        server.unmade().count == missing
+    });
+
+    // Together with these, only 40 of the 243 old ones fit into the 256 that can be in the making.
+    let gate = Key::default();
+    let door = gate.0.clone();
+    server.generate_anew(move |_| {
+        door.wait();
+        Ok(Chunk::uniform(MaterialId(2)))
+    });
+    for _ in 0..5 {
+        tick(&mut server, &mut players);
+    }
+    gate.0.open();
+    let all = [old, players[0].sees()].concat();
+    tick_until(&mut server, &mut players, "all is new", |server| {
+        let new = Chunk::uniform(MaterialId(2));
+        (all.iter()).all(|&at| server.world().grid.chunk(at) == Some(&new))
     });
 }

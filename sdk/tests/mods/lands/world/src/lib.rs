@@ -154,8 +154,8 @@ impl Lands {
                 _ => self.materials[1],
             }
         });
-        // From far away, nobody can see more than their parents.
-        if area.step() == 1 {
+        // From farther away, that would take long.
+        if area.step() <= 8 {
             let (low, high) = (area.low(), area.high());
             let along = |axis: usize, every: i64| {
                 let first = -(-low[axis]).div_euclid(every) * every;
@@ -165,6 +165,9 @@ impl Lands {
             for (x, z) in columns {
                 for y in along(1, 16) {
                     area.set_brick([x, y, z], self.materials[3], &self.half(y));
+                    // Only seen from close by, because all of these numbers are odd.
+                    let odd = [x + 1, y + 1, z + 1];
+                    area.set_brick(odd, self.materials[4], &self.half(y));
                 }
             }
         }

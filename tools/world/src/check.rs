@@ -70,7 +70,6 @@ pub struct Findings {
 struct Way {
     /// Why they are different, if they are.
     cause: Cause,
-    is_shuffled: bool,
     threads: usize,
 }
 
@@ -121,29 +120,21 @@ pub fn check(
             })
         } else {
             let mut order: Vec<_> = (0..chunks.len()).collect();
-            if way.is_shuffled {
-                shuffle(&mut order, &mut seed.derive("order").at(0, 0, 0));
-            }
+            shuffle(&mut order, &mut seed.derive("order").at(0, 0, 0));
             for_all(way.threads, &order, |index| {
                 vec![compare(*index, &one(&worldgen, chunks[*index]))]
             })
         };
         Ok((way.cause, compared, worldgen.usage()))
     };
-    let ways = |all: &[(Cause, bool)], threads| {
-        let way = |&(cause, is_shuffled)| Way {
-            cause,
-            is_shuffled,
-            threads,
-        };
-        all.iter().map(way).collect::<Vec<_>>()
-    };
-    // On one thread, a mistake is the same one every time. These can run side by side.
-    let alone = ways(&[(Cause::Memory, false), (Cause::Memory, true)], 1);
-    let mut results = for_all(alone.len(), &alone, run);
-    let causes = [Cause::Memory, Cause::Numbers, Cause::Seams];
-    let together = ways(&causes.map(|cause| (cause, true)), threads);
-    results.extend(together.iter().map(run));
+    let ways = [
+        // On one thread, one copy makes all of them, so it has the most to remember.
+        (Cause::Memory, 1),
+        (Cause::Memory, threads),
+        (Cause::Numbers, threads),
+        (Cause::Seams, threads),
+    ];
+    let ways = ways.map(|(cause, threads)| Way { cause, threads });
 
     let mut findings = Findings {
         seed,
@@ -157,8 +148,8 @@ pub fn check(
     for (at, made) in chunks.iter().zip(&expected) {
         findings.note_missing(*at, reasons(made));
     }
-    for result in results {
-        let (cause, compared, usage) = result?;
+    for way in &ways {
+        let (cause, compared, usage) = run(way)?;
         for one in compared.into_iter().flatten() {
             findings.note_missing(one.at, one.missing);
             if let Some(difference) = one.difference {
@@ -331,7 +322,7 @@ impl fmt::Display for Cause {
 impl fmt::Display for Findings {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Self { seed, chunks, .. } = self;
-        writeln!(f, "Made {chunks} chunks with seed {} in six ways.", seed.0)?;
+        writeln!(f, "Made {chunks} chunks with seed {} in five ways.", seed.0)?;
         for (cause, found) in &self.differences {
             let count = found.len();
             writeln!(f, "WRONG: {count} chunks are not always the same. {cause}:")?;

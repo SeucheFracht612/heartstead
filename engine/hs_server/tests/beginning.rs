@@ -296,6 +296,22 @@ fn it_knows_microvoxels_and_the_size_of_players() {
     assert_eq!(place.pos, DVec3::new(0.5, 1.0 / 16.0, 0.5));
     let place = beginning.place(&world, &wide).unwrap();
     assert_ne!(place.pos, DVec3::new(0.5, 1.0 / 16.0, 0.5));
+    // Without the plate, they stand on the ground, as long as they do not have to crouch there.
+    let mut change = world.grid.edit();
+    change.set(at(0, 0, 0), MaterialId::AIR).unwrap();
+    change.commit();
+    let place = beginning.place(&world, &ABILITIES).unwrap();
+    assert_eq!(place.pos, DVec3::new(0.5, 0.0, 0.5));
+    let cells = (0..MicroPos::COUNT).map(|index| match index < 16 * 16 * 8 {
+        true => MaterialId::AIR,
+        false => STONE,
+    });
+    let lamp = Brick::from_cells(&cells.collect::<Vec<_>>());
+    let mut change = world.grid.edit();
+    change.set_brick(at(0, 1, 0), STONE, lamp).unwrap();
+    change.commit();
+    let place = beginning.place(&world, &ABILITIES).unwrap();
+    assert_ne!((place.pos.x, place.pos.z), (0.5, 0.5));
 }
 
 #[test]

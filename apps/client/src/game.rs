@@ -417,10 +417,17 @@ mod tests {
     #[test]
     fn the_same_world_is_not_made_again() {
         let mut game = start();
+        wait("they are here", || {
+            game.listen();
+            game.player().is_some()
+        });
+        let made = calls(&game.worldgen);
         let [same, other] = [0, 3].map(|seed| testing::loaded_with(Seed(seed)));
         let [is_same, is_other] = [&same, &other].map(|new| new.worldgen.clone());
         let before = calls(&is_same);
+        assert!(made > before);
         game.reload(same);
+        assert!(calls(&game.worldgen) >= made, "it has another generator");
         let started = calls(&is_other);
         game.reload(other);
         wait("the other world is made", || {

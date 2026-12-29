@@ -4,7 +4,10 @@ use std::{
     collections::BTreeMap,
     panic::{self, AssertUnwindSafe},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use heartstead::worldgen::{prelude::*, testing::World};
@@ -186,6 +189,36 @@ fn volumes_columns_and_plans_are_what_they_should_be() {
             .samples([step * -7, 0, step * 5], step)
             .unwrap();
     }
+}
+
+/// How often [`Wide`] has begun with its terrain.
+static BEGUN: AtomicUsize = AtomicUsize::new(0);
+
+struct Wide {
+    plan: Plan<u8>,
+}
+
+impl Generator for Wide {
+    fn start(start: &mut Start<Self>) -> Result<Self> {
+        start.terrain(|this, _| {
+            BEGUN.fetch_add(1, Ordering::Relaxed);
+            assert_eq!(this.plan.within([-100, -100], [100, 100]).len(), 25);
+            Ok(())
+        });
+        let plan = start.plan(50, |_, _| Ok(0));
+        Ok(Self { plan })
+    }
+}
+
+/// Whenever a plan is not there yet, a call has to begin again.
+#[test]
+fn whoever_needs_many_cells_of_a_plan_asks_for_all_of_them_at_once() {
+    let world = world::<Wide>(1);
+    world
+        .worldgen()
+        .chunk(ChunkPos::new(0, 0, 0).unwrap())
+        .unwrap();
+    assert_eq!(BEGUN.load(Ordering::Relaxed), 2);
 }
 
 // Changing voxels
