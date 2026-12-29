@@ -594,14 +594,14 @@ impl Inner {
         };
         let (work, result) = run(&mut *copy, work);
         attempt.held = work.held;
-        let is_broken = work.halt.is_some() || matches!(result, Err(Fault::Broken(_)));
+        let is_broken = matches!(result, Err(Fault::Broken(_)));
         if self.settings.reuse && !is_broken {
             generator.idle.lock().expect(NEVER_POISONED).push(copy);
         }
         if let Some(halt) = work.halt {
             return Err(halt);
         }
-        if !is_new && matches!(result, Err(Fault::Broken(_))) {
+        if !is_new && is_broken {
             // What counts is what a new copy does. This one may have run out of memory because of
             // everything that it has done before.
             attempt.only_new_copies = true;
@@ -637,7 +637,7 @@ impl Inner {
         let mut waits = None;
         for key in keys {
             match self.plan(key, patience) {
-                Ok(plan) => _ = attempt.held.insert(key, plan),
+                Ok(plan) => attempt.held.insert(key, plan),
                 // Meanwhile, this thread can make the others.
                 Err(Missing::Waits(pending)) => waits = Some(pending),
                 // The first failure counts, so that it is the same one every time.

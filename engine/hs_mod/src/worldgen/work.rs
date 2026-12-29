@@ -77,7 +77,20 @@ pub(super) enum Halt {
 }
 
 /// Plans that a call has read or needs.
-pub(super) type Held = FixedHashMap<PlanKey, Arc<[u8]>>;
+#[derive(Default)]
+pub(super) struct Held {
+    plans: FixedHashMap<PlanKey, Arc<[u8]>>,
+    /// Of all of them.
+    bytes: usize,
+}
+
+impl Held {
+    /// Adds one that is not there yet.
+    pub fn insert(&mut self, key: PlanKey, plan: Arc<[u8]>) {
+        self.bytes += plan.len();
+        self.plans.insert(key, plan);
+    }
+}
 
 /// What a part of the world consists of.
 #[derive(Debug, Clone)]
@@ -177,9 +190,14 @@ impl Work {
         Ok(self.ground()?.0)
     }
 
-    /// Makes sure that all cells of a plan from `low` to `high` are there. It is faster to ask
-    /// for all of them at once.
-    pub fn need_plans(&mut self, plan: usize, low: [i64; 2], high: [i64; 2]) -> Result<(), Halted> {
+    /// Makes sure that all cells of a plan from `low` to `high` are there, and returns how many
+    /// that are. It is faster to ask for all of them at once.
+    pub fn need_plans(
+        &mut self,
+        plan: usize,
+        low: [i64; 2],
+        high: [i64; 2],
+    ) -> Result<usize, Halted> {
         let Some(kind) = self
             .handlers
             .plans
@@ -198,43 +216,44 @@ impl Work {
         }
         // They are close enough to zero, so this cannot overflow.
         let count = |axis: usize| (high[axis] - low[axis] + 1).max(0);
-        let too_many = format!("one call can read at most {MAX_PLANS} cells of plans");
-        if count(0) * count(1) > MAX_PLANS as i64 {
-            return self.stop(too_many);
+        let count = count(0) * count(1);
+        let too_many = || format!("one call can read at most {MAX_PLANS} cells of plans");
+        if count > MAX_PLANS as i64 {
+            return self.stop(too_many());
         }
         let cells = (low[1]..=high[1]).flat_map(|z| (low[0]..=high[0]).map(move |x| [x, z]));
         let by = self.by;
         let mut missing = vec![];
         for cell in cells {
             let key = PlanKey { by, plan, cell };
-            if self.held.contains_key(&key) {
+            if self.held.plans.contains_key(&key) {
                 continue;
             }
             match self.plans.get(key) {
-                Some(Ok(plan)) => _ = self.held.insert(key, plan),
+                Some(Ok(plan)) => self.held.insert(key, plan),
                 // If it has failed, that is found out by whoever wants to make it.
                 Some(Err(_)) | None => missing.push(key),
             }
         }
-        if self.held.len() + missing.len() > MAX_PLANS {
-            return self.stop(too_many);
+        if self.held.plans.len() + missing.len() > MAX_PLANS {
+            return self.stop(too_many());
         }
         if !missing.is_empty() {
             self.halt.get_or_insert(Halt::Again(missing));
             return Err(Halted);
         }
-        if self.held.values().map(|plan| plan.len()).sum::<usize>() > MAX_HELD_BYTES {
+        if self.held.bytes > MAX_HELD_BYTES {
             let most = MAX_HELD_BYTES >> 20;
             return self.stop(format!("one call can read at most {most} MiB of plans"));
         }
-        Ok(())
+        Ok(count as usize)
     }
 
     /// What a cell of a plan contains.
     pub fn plan(&mut self, plan: usize, cell: [i64; 2]) -> Result<Arc<[u8]>, Halted> {
         self.need_plans(plan, cell, cell)?;
         let by = self.by;
-        Ok(self.held[&PlanKey { by, plan, cell }].clone())
+        Ok(self.held.plans[&PlanKey { by, plan, cell }].clone())
     }
 
     /// What is in the area so far. Refined voxels show their parents.
@@ -308,13 +327,14 @@ impl Work {
         Ok(())
     }
 
-    /// Replaces one voxel by microvoxels.
+    /// Replaces one voxel by microvoxels, and returns how many materials there are among them, up
+    /// to 256.
     pub fn write_brick(
         &mut self,
         index: usize,
         parent: MaterialId,
         cells: &[MaterialId],
-    ) -> Result<(), Halted> {
+    ) -> Result<usize, Halted> {
         let (materials, max_refined) = (self.materials, self.max_refined);
         if cells.len() != MicroPos::COUNT {
             let count = MicroPos::COUNT;
@@ -327,16 +347,18 @@ impl Work {
         }
         // Like everywhere else, a voxel of only one material is a whole one.
         if let Some(whole) = brick.uniform() {
-            return self.write_cell(index, whole);
+            self.write_cell(index, whole)?;
+            return Ok(1);
         }
         self.write_cell(index, parent)?;
+        let count = brick.materials().take(256).count();
         let (area, ground) = self.ground()?;
         ground.bricks.insert(index, brick);
         // Which chunk of a larger area has how many is only known in the end.
         if ground.bricks.len() > max_refined * area.chunk_count() as usize {
             return self.stop(too_many_refined(max_refined));
         }
-        Ok(())
+        Ok(count)
     }
 }
 

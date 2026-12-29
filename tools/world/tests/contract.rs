@@ -25,6 +25,10 @@ fn the_sandbox_is_the_same_everywhere_and_in_every_way() {
     let findings = check(&content, Seed(SEED), Settings::default(), extent).unwrap();
     assert!(findings.is_good(), "{findings}");
     assert_eq!(findings.chunks, 702);
+    for usage in &findings.usage {
+        let is_normal = usage.most > 0 && usage.most < usage.limit / 2;
+        assert!(is_normal && usage.calls > 0, "{usage:?}");
+    }
 
     // Without a sandbox around it, and compiled by somebody else.
     let native = World::<Sandbox>::with(mods, "sandbox", SEED);

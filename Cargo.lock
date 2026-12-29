@@ -1252,6 +1252,7 @@ dependencies = [
  "thiserror 2.0.27",
  "toml",
  "wasmtime",
+ "xtask",
 ]
 
 [[package]]
@@ -1595,6 +1596,13 @@ dependencies = [
 
 [[package]]
 name = "measure"
+version = "0.1.0"
+dependencies = [
+ "heartstead",
+]
+
+[[package]]
+name = "measure_world"
 version = "0.1.0"
 dependencies = [
  "heartstead",

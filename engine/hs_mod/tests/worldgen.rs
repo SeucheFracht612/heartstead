@@ -3,6 +3,7 @@
 
 use std::{
     collections::{BTreeMap, btree_map::Entry},
+    panic::{self, AssertUnwindSafe},
     sync::{
         Arc, Mutex,
         atomic::{AtomicU32, Ordering},
@@ -865,6 +866,22 @@ fn check(content: &Arc<Content>, seed: u64) -> (u32, u32) {
     (made as u32, (expected.len() - made) as u32)
 }
 
+#[test]
+fn only_places_that_everybody_asks_for_can_be_sampled() {
+    let handlers = Handlers {
+        terrain: terrain(1),
+        ..Handlers::default()
+    };
+    let worldgen = one(handlers, Settings::default(), |_, _, _| Ok(vec![]));
+    let works = |low, step| {
+        let ask = AssertUnwindSafe(|| worldgen.samples(low, step).unwrap());
+        panic::catch_unwind(ask).is_ok()
+    };
+    assert!(works([0; 3], 1) && works([-512, 0, 256], 256) && works([1, -3, 7], 1));
+    assert!(!works([0; 3], 0) && !works([0; 3], 3) && !works([0; 3], 512));
+    assert!(!works([1, 0, 0], 2) && !works([0, 0, -4], 8));
+}
+
 /// Compares a cube of chunks with each of them alone.
 fn in_one_piece(worldgen: &Worldgen, base: ChunkPos, what: &str) {
     let corner = base.offset(-1, -1, 0).unwrap();
@@ -936,6 +953,78 @@ fn a_slow_plan_only_stops_those_who_need_it() {
     assert_eq!(worldgen.usage()[0].calls, 2);
 }
 
+/// Otherwise, the reason for a missing chunk would depend on what the other threads do.
+#[test]
+fn whoever_waits_does_not_fail_for_another_reason_meanwhile() {
+    let handlers = Handlers {
+        plans: plans(&[32]),
+        terrain: terrain(1),
+        ..Handlers::default()
+    };
+    let (begun, begins) = mpsc::channel();
+    let (end, ends) = mpsc::channel::<()>();
+    let ends = Mutex::new(ends);
+    let worldgen = one(
+        handlers,
+        Settings::default(),
+        move |_, asked, work| match asked {
+            Asked::Plan(_, [0, 0]) => {
+                begun.send(()).unwrap();
+                ends.lock().unwrap().recv().unwrap();
+                Err(Stop::Refused("the first one".to_owned()))
+            }
+            Asked::Plan(..) => Err(Stop::Refused("the second one".to_owned())),
+            _ => {
+                work.need_plans(0, [0, 0], [1, 0])?;
+                Ok(vec![])
+            }
+        },
+    );
+    let at = ChunkPos::new(0, 0, 0).unwrap();
+    let why = |worldgen: &Worldgen| worldgen.chunk(at).map(drop).unwrap_err().what;
+    let expected = "mods/a/world: `plan0`: the first one";
+    thread::scope(|scope| {
+        let first = scope.spawn(|| why(&worldgen));
+        begins.recv().unwrap();
+        let second = worldgen.try_chunk(at);
+        end.send(()).unwrap();
+        assert!(matches!(second, Err(Missing::Waits(_))), "{second:?}");
+        assert_eq!(&*first.join().unwrap(), expected);
+    });
+    assert_eq!(&*why(&worldgen), expected);
+}
+
+#[test]
+fn only_so_much_is_kept() {
+    let defaults = Settings::default();
+    for (kept_bytes, calls) in [(defaults.kept_bytes, [1, 2]), (0, [3, 3])] {
+        let handlers = Handlers {
+            plans: plans(&[32]),
+            terrain: terrain(1),
+            ..Handlers::default()
+        };
+        let settings = Settings {
+            kept_bytes,
+            ..defaults
+        };
+        let worldgen = one(handlers, settings, |_, asked, work| {
+            if let Asked::Terrain(_) = asked {
+                work.plan(0, [0, 0])?;
+            }
+            Ok(vec![])
+        });
+        for y in [0, 0, 1] {
+            worldgen.terrain(ChunkPos::new(0, y, 0).unwrap()).unwrap();
+        }
+        let usage = worldgen.usage();
+        let limits = [settings.limits.plan, settings.limits.chunk];
+        for ((usage, calls), limit) in usage.iter().zip(calls).zip(limits) {
+            let found = (usage.calls, usage.limit);
+            assert_eq!(found, (calls, limit), "{}", usage.function);
+        }
+    }
+}
+
 // Mistakes
 
 #[test]
@@ -946,9 +1035,17 @@ fn whatever_a_generator_hands_over_is_checked() {
         let cells: Vec<_> = (0..4096)
             .map(|n| if n < 2048 { STONE } else { MaterialId::AIR })
             .collect();
-        (0..count).try_for_each(|index| work.write_brick(index, STONE, &cells))
+        (0..count).try_for_each(|index| work.write_brick(index, STONE, &cells).map(drop))
     };
-    let everywhere: [(Do, &str); 11] = [
+    let everywhere: [(Do, &str); 14] = [
+        (
+            |work| work.write_cell(LocalPos::COUNT, STONE),
+            "this voxel is not in the area",
+        ),
+        (
+            |work| work.write_cell(0, MaterialId(6)),
+            "it uses a material that does not exist",
+        ),
         (
             |work| work.write(Solids::Cells(vec![STONE; 7])),
             "it does not have exactly 32768 voxels",
@@ -966,22 +1063,25 @@ fn whatever_a_generator_hands_over_is_checked() {
             "it uses a material that does not exist",
         ),
         (
-            |work| work.write_brick(LocalPos::COUNT, STONE, &[STONE; 4096]),
+            |work| {
+                work.write_brick(LocalPos::COUNT, STONE, &[STONE; 4096])
+                    .map(drop)
+            },
             "this voxel is not in the area",
         ),
         (
-            |work| work.write_brick(0, STONE, &[STONE; 4095]),
+            |work| work.write_brick(0, STONE, &[STONE; 4095]).map(drop),
             "a voxel has exactly 4096 microvoxels",
         ),
         (
-            |work| work.write_brick(0, MaterialId(6), &[STONE; 4096]),
+            |work| work.write_brick(0, MaterialId(6), &[STONE; 4096]).map(drop),
             "it uses a material that does not exist",
         ),
         (
             |work| {
                 let mut cells = [STONE; 4096];
                 cells[4095] = MaterialId(6);
-                work.write_brick(0, STONE, &cells)
+                work.write_brick(0, STONE, &cells).map(drop)
             },
             "it uses a material that does not exist",
         ),
@@ -990,7 +1090,11 @@ fn whatever_a_generator_hands_over_is_checked() {
             "a plan can only read those that were declared before it",
         ),
         (
-            |work| work.need_plans(0, [i64::MIN; 2], [i64::MAX; 2]),
+            |work| work.need_plans(0, [i64::MIN; 2], [i64::MAX; 2]).map(drop),
+            "the plan `plan0` is not there far outside the world",
+        ),
+        (
+            |work| work.need_plans(0, [0, 0], [0, i64::MAX]).map(drop),
             "the plan `plan0` is not there far outside the world",
         ),
         (
@@ -1002,7 +1106,7 @@ fn whatever_a_generator_hands_over_is_checked() {
         ),
         (
             // Each has 1 MiB.
-            |work| work.need_plans(1, [0, 0], [64, 0]),
+            |work| work.need_plans(1, [0, 0], [64, 0]).map(drop),
             "one call can read at most 64 MiB of plans",
         ),
     ];
@@ -1136,6 +1240,28 @@ fn whatever_a_generator_hands_over_is_checked() {
 }
 
 #[test]
+fn every_feature_only_sees_as_far_as_it_has_announced() {
+    for (asks, sees) in [(0, 0), (1, 1), (2, 1)] {
+        for distance in 0..3 {
+            let handlers = Handlers {
+                terrain: terrain(1),
+                features: features(&[0, 1, 32]),
+                ..Handlers::default()
+            };
+            let worldgen = one(handlers, Settings::default(), move |_, asked, work| {
+                if asked == Asked::Features(asks) {
+                    work.near([0, -distance, 0])?;
+                    work.near([distance, 0, distance])?;
+                }
+                Ok(vec![])
+            });
+            let made = worldgen.chunk(ChunkPos::new(0, 0, 0).unwrap());
+            assert_eq!(made.is_ok(), distance <= sees, "{asks} {distance}");
+        }
+    }
+}
+
+#[test]
 fn whoever_crashes_starts_again_with_an_empty_memory() {
     let handlers = Handlers {
         terrain: terrain(1),
@@ -1177,6 +1303,8 @@ fn whoever_crashes_starts_again_with_an_empty_memory() {
     // Nobody tries again what has failed.
     assert_eq!(calls(16), (1, None));
     assert_eq!(calls(2), (1, failed("it crashes", 2)));
+    let failure = worldgen.samples([32, 0, 0], 4).map(drop).unwrap_err();
+    assert_eq!(&*failure.place, "128 m from 32, 0, 0");
 }
 
 #[test]
@@ -1322,6 +1450,22 @@ fn two_generators_are_the_same_if_nothing_can_tell_them_apart() {
     let problems = load(&["c"], 1, b"x", "c:nothing").unwrap_err();
     let why = "mods/c/world: there is no material `c:nothing`";
     assert_eq!(problems.to_string(), why);
+
+    // Neither asks for anything, but whose generator it is and what it may do makes a difference.
+    let content = content(&["a", "b"]);
+    let quiet = |by: usize, settings: Settings| {
+        let code: Box<dyn Code> = Box::new(Listener(Arc::default()));
+        Worldgen::new(&content, Seed(1), settings, [(by, code)]).unwrap()
+    };
+    let settings = Settings::default();
+    let first = quiet(0, settings);
+    assert!(first.makes_same_as(&quiet(0, settings)));
+    assert!(!first.makes_same_as(&quiet(1, settings)));
+    let other = Settings {
+        max_refined: 1,
+        ..settings
+    };
+    assert!(!first.makes_same_as(&quiet(0, other)));
 }
 
 /// Writes down which seeds it gets.
@@ -1413,11 +1557,14 @@ fn bricks_only_stay_as_long_as_their_voxel_does() {
                 for index in 0..4 {
                     work.write_brick(index, MaterialId(1), &half(2))?;
                 }
+                // Those of only one material are not refined at all.
+                work.write_brick(4, MaterialId(1), &[MaterialId(2); 4096])?;
             }
             Asked::Terrain(1) => {
                 let Solids::Cells(mut cells) = work.solids()? else {
-                    panic!("it has four voxels");
+                    panic!("it has five voxels");
                 };
+                assert_eq!(cells[..6], [1, 1, 1, 1, 2, 0].map(MaterialId));
                 cells[1] = MaterialId(3);
                 work.write(Solids::Cells(cells))?;
                 work.write_brick(2, MaterialId(1), &half(4))?;
@@ -1436,5 +1583,5 @@ fn bricks_only_stay_as_long_as_their_voxel_does() {
     assert_eq!(refined, expected);
     let mut solids = vec![MaterialId::AIR; LocalPos::COUNT];
     chunk.read_solids(&mut solids);
-    assert_eq!(solids[..5], [1, 3, 1, 1, 0].map(MaterialId));
+    assert_eq!(solids[..6], [1, 3, 1, 1, 2, 0].map(MaterialId));
 }

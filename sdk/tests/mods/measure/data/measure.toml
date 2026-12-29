@@ -1,3 +1,7 @@
+[property.material]
+# What the generator does all the time. The benchmark replaces it.
+what = { type = "text", default = "nothing" }
+
 # Enough for the most expensive bricks.
 [material.stone_0]
 color = "#008080"

@@ -23,7 +23,7 @@ thread_local! {
 
 enum Task {
     Start(Questions),
-    Work(Work),
+    Work(Box<Work>),
 }
 
 /// Runs something that may ask about the mods.
@@ -37,11 +37,11 @@ pub(crate) fn enter_start<R>(questions: Questions, run: impl FnOnce() -> R) -> (
 
 /// Runs something that may use the world. There is no result if the engine has ended it.
 pub(crate) fn enter_work<R>(work: Work, run: impl FnOnce() -> R) -> (Work, Result<R, Halted>) {
-    let (task, result) = enter(Task::Work(work), run);
+    let (task, result) = enter(Task::Work(Box::new(work)), run);
     let Task::Work(work) = task else {
         unreachable!("nobody has changed it");
     };
-    (work, result)
+    (*work, result)
 }
 
 fn enter<R>(task: Task, run: impl FnOnce() -> R) -> (Task, Result<R, Halted>) {

@@ -19,9 +19,17 @@ thiserror.workspace = true
 toml.workspace = true
 wasmtime = { workspace = true, optional = true }
 
+[dev-dependencies]
+xtask = { path = "../../xtask" }
+
 [lints]
 workspace = true
 
 [[bench]]
 name = "loading"
 harness = false
+
+[[bench]]
+name = "worldgen"
+harness = false
+required-features = ["wasm"]

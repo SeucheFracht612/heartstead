@@ -17,7 +17,7 @@ use crate::{
     access::{Plain, PlainKind},
     content::Content,
     problem::{Problems, Report},
-    sandbox::{self, ENTRY, Inside, Interface, NoNumber, Owes, Runtime, offer, offer_all, stop},
+    sandbox::{self, Inside, Interface, NoNumber, Owes, Runtime, offer, offer_all, stop},
     source::{BUILT_WORLD, Module, WORLD},
 };
 
@@ -35,12 +35,25 @@ static INTERFACE: LazyLock<Interface> = LazyLock::new(|| {
     Interface::of(file).expect("it says which version it has")
 });
 
-// How many instructions something counts as, on top of the call itself.
+// How many instructions something counts as, on top of the call itself. `cargo bench -p hs_mod`
+// fails if a generator could take longer by calling the engine than by calculating.
 
-/// For changing one voxel.
-const CELL: u64 = 500;
+/// For a question about the mods.
+const QUESTION: u64 = 20_000;
+/// For the value that one material has for a property.
+const VALUE: u64 = 2_500;
+/// For looking up the area.
+const AREA: u64 = 500;
+/// For reading a cell of a plan.
+const PLAN: u64 = 2_000;
+/// For each cell of a plan that has to be there.
+const NEEDED: u64 = 800;
+/// For each voxel of an area that is handed out or replaced.
+const VOXEL: u64 = 20;
 /// For changing all microvoxels of a voxel.
-const BRICK: u64 = 200_000;
+const BRICK: u64 = 100_000;
+/// For each material in them, because every microvoxel is compared with those before.
+const MATERIAL: u64 = 25_000;
 
 type InMod = Inside<Guest>;
 
@@ -55,7 +68,7 @@ struct Guest {
 enum Task {
     Nothing,
     Start(Questions),
-    Work(Work),
+    Work(Box<Work>),
 }
 
 /// The generator of one mod.
@@ -186,7 +199,7 @@ impl Copy {
         run: impl FnOnce(&WorldMod, &mut Store<InMod>) -> wasmtime::Result<Result<T, String>>,
     ) -> (Work, Result<T, Fault>) {
         self.runtime.refill(&mut self.store, limits);
-        self.store.data_mut().data.task = Task::Work(work);
+        self.store.data_mut().data.task = Task::Work(Box::new(work));
         let result = run(&self.code, &mut self.store);
         let task = mem::replace(&mut self.store.data_mut().data.task, Task::Nothing);
         let Task::Work(mut work) = task else {
@@ -198,7 +211,7 @@ impl Copy {
             Ok(result) => result.map_err(Fault::Refused),
             Err(error) => Err(Fault::Broken(self.runtime.explain(&self.store, &error))),
         };
-        (work, result)
+        (*work, result)
     }
 
     /// The same for an area, whose size decides how much it can use up.
@@ -257,19 +270,24 @@ fn link(linker: &mut Linker<InMod>) -> wasmtime::Result<()> {
 
     let mut content = linker.instance(&name("content"))?;
     let to = &mut content;
-    offer(to, "find-material", 0, |guest, (name,): (String,)| {
-        guest.owe_bytes(name.len());
-        let material = guest.questions()?.material(&name);
-        Ok(material.map(|material| material.0))
-    })?;
-    offer(to, "has-mod", 0, |guest, (id,): (String,)| {
+    offer(
+        to,
+        "find-material",
+        QUESTION,
+        |guest, (name,): (String,)| {
+            guest.owe_bytes(name.len());
+            let material = guest.questions()?.material(&name);
+            Ok(material.map(|material| material.0))
+        },
+    )?;
+    offer(to, "has-mod", QUESTION, |guest, (id,): (String,)| {
         guest.owe_bytes(id.len());
         Ok(guest.questions()?.has(&id))
     })?;
     offer(
         to,
         "get-property",
-        0,
+        QUESTION,
         |guest, (name, kind): (String, types::Kind)| {
             guest.owe_bytes(name.len());
             let values = guest.questions()?.property(&name, plain_kind(kind));
@@ -279,7 +297,7 @@ fn link(linker: &mut Linker<InMod>) -> wasmtime::Result<()> {
                     .map(|value| value.map(from_plain))
                     .collect();
                 for value in &values {
-                    guest.owed += ENTRY;
+                    guest.owed += VALUE;
                     guest.owe_bytes(value.as_ref().map_or(0, size));
                 }
                 values
@@ -292,7 +310,7 @@ fn link(linker: &mut Linker<InMod>) -> wasmtime::Result<()> {
     offer(
         to,
         "get-plan",
-        0,
+        PLAN,
         |guest, (plan, cell): (u32, types::Cell)| {
             let plan = guest.work()?.plan(plan as usize, [cell.x, cell.z]);
             let plan = plan.map_err(halted)?;
@@ -303,10 +321,11 @@ fn link(linker: &mut Linker<InMod>) -> wasmtime::Result<()> {
     type Cells = (u32, types::Cell, types::Cell);
     offer_all(to, "need-plans", 0, |guest, (plan, low, high): Cells| {
         let (low, high) = ([low.x, low.z], [high.x, high.z]);
-        let done = guest.work()?.need_plans(plan as usize, low, high);
-        done.map_err(halted)
+        let count = guest.work()?.need_plans(plan as usize, low, high);
+        guest.owed += NEEDED * count.map_err(halted)? as u64;
+        Ok(())
     })?;
-    offer(to, "get-area", 0, |guest, (): ()| {
+    offer(to, "get-area", AREA, |guest, (): ()| {
         let area = guest.work()?.area().map_err(halted)?;
         let [x, y, z] = area.low;
         Ok(types::Area {
@@ -329,21 +348,20 @@ fn link(linker: &mut Linker<InMod>) -> wasmtime::Result<()> {
         let solids = match solids {
             types::Solids::Uniform(material) => Solids::Uniform(MaterialId(material)),
             types::Solids::Each(cells) => {
-                guest.owe_bytes(size_of_val(&cells[..]));
                 Solids::Cells(cells.into_iter().map(MaterialId).collect())
             }
         };
-        guest.work()?.write(solids).map_err(halted)
+        let work = guest.work()?;
+        let volume = work.area().map_err(halted)?.volume();
+        work.write(solids).map_err(halted)?;
+        // Also for only one material. As soon as a single voxel is changed, there are many.
+        guest.owed += VOXEL * volume as u64;
+        Ok(())
     })?;
-    offer_all(
-        to,
-        "set-cell",
-        CELL,
-        |guest, (index, material): (u32, u16)| {
-            let done = (guest.work()?).write_cell(index as usize, MaterialId(material));
-            done.map_err(halted)
-        },
-    )?;
+    offer_all(to, "set-cell", 0, |guest, (index, material): (u32, u16)| {
+        let done = (guest.work()?).write_cell(index as usize, MaterialId(material));
+        done.map_err(halted)
+    })?;
     type Brick = (u32, u16, Vec<u16>);
     offer_all(
         to,
@@ -352,8 +370,9 @@ fn link(linker: &mut Linker<InMod>) -> wasmtime::Result<()> {
         |guest, (index, parent, cells): Brick| {
             let cells: Vec<_> = cells.into_iter().map(MaterialId).collect();
             let work = guest.work()?;
-            let done = work.write_brick(index as usize, MaterialId(parent), &cells);
-            done.map_err(halted)
+            let count = work.write_brick(index as usize, MaterialId(parent), &cells);
+            guest.owed += MATERIAL * count.map_err(halted)? as u64;
+            Ok(())
         },
     )?;
 
@@ -387,7 +406,7 @@ impl Guest {
         match solids {
             Solids::Uniform(material) => types::Solids::Uniform(material.0),
             Solids::Cells(cells) => {
-                self.owe_bytes(size_of_val(&cells[..]));
+                self.owed += VOXEL * cells.len() as u64;
                 types::Solids::Each(cells.into_iter().map(|material| material.0).collect())
             }
         }
