@@ -7,7 +7,7 @@ use hs_core::{
 };
 use hs_world::{
     chunk::{Brick, Chunk},
-    grid::Grid,
+    grid::{DEFAULT_MAX_REFINED, Grid, Rules},
     material::MaterialId,
     sweep::Aabb,
 };
@@ -41,7 +41,7 @@ struct Scene {
 
 /// Random voxels around a place. Some chunks may be missing, or lie outside the world.
 fn scene(middle: [i64; 3], rng: &mut Rng) -> Scene {
-    let mut grid = Grid::new(32 * 32 * 32);
+    let mut grid = Grid::new(Rules::all_solid(32 * 32 * 32));
     let chunk_of = |[x, y, z]: [i64; 3]| {
         let [x, y, z] = [x, y, z].map(|n| n.div_euclid(32));
         ChunkPos::new(x, y, z).ok()
@@ -186,7 +186,7 @@ fn sweeps_stop_at_the_first_solid_cell() {
 
 #[test]
 fn going_nowhere_or_backwards_stops_nothing() {
-    let mut grid = Grid::default();
+    let mut grid = Grid::new(Rules::all_solid(DEFAULT_MAX_REFINED));
     grid.insert(here(ChunkPos::new(0, 0, 0).unwrap()), Chunk::uniform(STONE));
     let shape = shape(dvec3(4.0, 5.0, 6.0), DVec3::ONE);
     for (face, lead, back) in [(Face::XPos, 5.0, 4.5), (Face::YNeg, 5.0, 5.5)] {

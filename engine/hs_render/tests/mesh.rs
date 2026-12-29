@@ -9,7 +9,7 @@ use hs_core::{
 use hs_render::{Around, Detail, Mesh, Mesher, limits};
 use hs_world::{
     chunk::{Brick, Chunk, Solid},
-    grid::Grid,
+    grid::{DEFAULT_MAX_REFINED, Grid, Rules},
     material::MaterialId,
 };
 
@@ -117,7 +117,7 @@ fn unknown_neighbours_are_remembered() {
         let [x, y, z] = face.normal();
         here(center.offset(x, y, z).unwrap())
     };
-    let mut grid = Grid::default();
+    let mut grid = Grid::new(Rules::all_solid(DEFAULT_MAX_REFINED));
     grid.insert(here(center), Chunk::uniform(MaterialId(1)));
     for (index, face) in Face::ALL.into_iter().enumerate() {
         assert!(Around::of(&grid, here(center)).is_none());
@@ -313,7 +313,7 @@ fn neighbours(at: ChunkPos) -> impl Iterator<Item = ChunkPos> {
 
 /// A chunk with all of its neighbours.
 fn random_grid(rng: &mut Rng, at: ChunkPos) -> Grid {
-    let mut grid = Grid::default();
+    let mut grid = Grid::new(Rules::all_solid(DEFAULT_MAX_REFINED));
     for pos in neighbours(at).chain([at]) {
         grid.insert(here(pos), random_chunk(rng));
         refine(&mut grid, rng, pos);
@@ -324,7 +324,7 @@ fn random_grid(rng: &mut Rng, at: ChunkPos) -> Grid {
 /// One chunk with nothing but air around it.
 fn alone(chunk: Chunk) -> (Grid, ChunkPos) {
     let at = ChunkPos::new(-5, 7, 0).unwrap();
-    let mut grid = Grid::new(LocalPos::COUNT);
+    let mut grid = Grid::new(Rules::all_solid(LocalPos::COUNT));
     for pos in neighbours(at) {
         grid.insert(here(pos), Chunk::uniform(AIR));
     }
@@ -455,7 +455,7 @@ fn a_chunk_waits_for_every_neighbour() {
 #[test]
 fn nothing_is_visible_through_the_edge_of_the_world() {
     let at = ChunkPos::MAX;
-    let mut grid = Grid::default();
+    let mut grid = Grid::new(Rules::all_solid(DEFAULT_MAX_REFINED));
     grid.insert(here(at), Chunk::uniform(MaterialId(1)));
     neighbours(at).for_each(|pos| _ = grid.insert(here(pos), Chunk::uniform(AIR)));
     assert_eq!(count(&mesh(&grid, at)), [1, 0, 1, 0, 1, 0]);

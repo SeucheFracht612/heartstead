@@ -18,7 +18,7 @@ use hs_render::{
 };
 use hs_world::{
     chunk::{Brick, Chunk, Solid},
-    grid::Grid,
+    grid::{Grid, Rules},
     material::MaterialId,
 };
 
@@ -52,7 +52,7 @@ fn all_micro() -> impl Iterator<Item = MicroPos> {
 
 /// One chunk with nothing but air around it.
 fn alone(at: ChunkPos, chunk: Chunk, bricks: &[(LocalPos, Brick)]) -> Grid {
-    let mut grid = Grid::new(LocalPos::COUNT);
+    let mut grid = Grid::new(Rules::all_solid(LocalPos::COUNT));
     neighbours(at).for_each(|pos| _ = grid.insert(here(pos), Chunk::uniform(AIR)));
     grid.insert(here(at), chunk);
     let mut edit = grid.edit();
@@ -322,7 +322,7 @@ fn cave(base: ChunkPos, seed: u64) -> Cave {
                 distance < radius * radius
             })
     };
-    let mut grid = Grid::new(LocalPos::COUNT);
+    let mut grid = Grid::new(Rules::all_solid(LocalPos::COUNT));
     let mut chunks = vec![];
     for i in 0..CAVE.pow(3) {
         let offset = [i % CAVE, i / CAVE % CAVE, i / CAVE / CAVE];

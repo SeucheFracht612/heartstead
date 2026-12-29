@@ -12,7 +12,7 @@ use hs_core::{
     jobs::{Finished, JobHandle, JobId, JobPool, Lane, Outcome, Priority},
     pos::{ChunkPos, InSpace},
 };
-use hs_world::{chunk::Chunk, encode::Codec};
+use hs_world::{chunk::Chunk, encode::Codec, grid::Rules};
 
 use crate::{copy, server::Settings, session::Session, transaction::World};
 
@@ -29,7 +29,7 @@ type Made = Result<Option<Chunk>, String>;
 pub struct Loader {
     lane: Lane<Made>,
     generate: Generate,
-    max_refined: usize,
+    rules: Rules,
     running: FixedHashMap<JobId, (InSpace<ChunkPos>, JobHandle)>,
     /// The places of the running jobs.
     requested: BTreeSet<InSpace<ChunkPos>>,
@@ -50,7 +50,7 @@ impl Loader {
         Self {
             lane: pool.lane(IN_PROGRESS),
             generate,
-            max_refined: world.grid.max_refined(),
+            rules: world.grid.rules().clone(),
             running: FixedHashMap::default(),
             requested: BTreeSet::new(),
             hopeless: BTreeSet::new(),
@@ -186,21 +186,19 @@ impl Loader {
         } else {
             Priority::Far
         };
-        let max_refined = self.max_refined;
+        let rules = self.rules.clone();
         let result = if let Some(bytes) = self.stored.get(&at) {
             let bytes = bytes.clone();
             self.lane.submit(priority, move |_| {
-                let chunk = Codec::new(max_refined).read_chunk(&bytes);
+                let chunk = Codec::new(rules).read_chunk(&bytes);
                 chunk.map(Some).map_err(|error| error.to_string())
             })
         } else {
             let generate = self.generate.clone();
             self.lane.submit(priority, move |_| {
                 let chunk = generate(at);
-                let refined = (chunk.as_ref()).map_or(0, |chunk| chunk.refined().count());
-                if refined > max_refined {
-                    return Err(format!("{refined} refined voxels are too many"));
-                }
+                let checked = chunk.as_ref().map_or(Ok(()), |chunk| rules.check(chunk));
+                checked.map_err(|error| error.to_string())?;
                 Ok(chunk)
             })
         };

@@ -1,19 +1,23 @@
 //! Walks, jumps, and climbs through small worlds.
 
+use std::sync::Arc;
+
 use glam::{DVec3, dvec3};
 use hs_core::{
-    pos::{ChunkPos, InSpace, MICRO_SIZE, MicroPos, SpaceId, VoxelPos, WORLD_LIMIT},
+    pos::{ChunkPos, InSpace, LocalPos, MICRO_SIZE, MicroPos, SpaceId, VoxelPos, WORLD_LIMIT},
     rng::{Rng, Seed},
 };
 use hs_sim::movement::{Abilities, BadMover, Body, Flight, Input, Mover, STEP, Target};
 use hs_world::{
     chunk::{Brick, Chunk, Solid},
-    grid::Grid,
-    material::MaterialId,
+    grid::{DEFAULT_MAX_REFINED, Grid, Rules},
+    material::{MaterialId, Materials},
 };
 
 const AIR: MaterialId = MaterialId::AIR;
 const STONE: MaterialId = MaterialId(1);
+/// Players walk through it.
+const BUSH: MaterialId = MaterialId(2);
 const SPACE: SpaceId = SpaceId(3);
 
 const ABILITIES: Abilities = Abilities {
@@ -55,7 +59,7 @@ fn here<T>(pos: T) -> InSpace<T> {
 
 /// Air, and stone below a height of 0.
 fn flat() -> Grid {
-    let mut grid = Grid::new(32 * 32 * 32);
+    let mut grid = Grid::new(Rules::all_solid(32 * 32 * 32));
     for index in 0..7 * 7 * 4 {
         let [x, y, z] = [index % 7 - 3, index / 49 - 2, index / 7 % 7 - 3];
         let fill = if y < 0 { STONE } else { AIR };
@@ -254,7 +258,7 @@ fn holding_the_button_jumps_again_and_again() {
 
 #[test]
 fn falling_gets_faster_up_to_a_limit() {
-    let mut grid = Grid::default();
+    let mut grid = Grid::new(Rules::all_solid(DEFAULT_MAX_REFINED));
     for y in -30..10 {
         grid.insert(here(ChunkPos::new(0, y, 0).unwrap()), Chunk::uniform(AIR));
     }
@@ -1091,7 +1095,7 @@ fn a_new_place_forgets_what_the_player_was_doing() {
 
 /// Random voxels and microvoxels, all around a place.
 fn chaos(middle: [i64; 3], rng: &mut Rng) -> Grid {
-    let mut grid = Grid::new(32 * 32 * 32);
+    let mut grid = Grid::new(Rules::all_solid(32 * 32 * 32));
     let around = |reach: i64| {
         let all = move || -reach..=reach;
         all().flat_map(move |x| all().flat_map(move |y| all().map(move |z| [x, y, z])))
@@ -1233,6 +1237,65 @@ fn nobody_ever_gets_inside_anything() {
     } = seen;
     let enough = jumps > 500 && climbs > 500 && steps > 100 && crouched > 5000;
     assert!(enough && distance > 3000.0, "{seen:?}");
+}
+
+/// The same world, but some of the air is a material that is not solid. So are some microvoxels
+/// next to stone.
+fn with_bushes(grid: &Grid, rng: &mut Rng) -> Grid {
+    let mut bushy = Grid::new(Rules {
+        max_refined: LocalPos::COUNT,
+        materials: Arc::new(Materials::new([true, false])),
+    });
+    let mut places: Vec<_> = grid.positions().collect();
+    places.sort();
+    for at in places {
+        bushy.insert(at, grid.chunk(at).unwrap().clone());
+        let mut edit = bushy.edit();
+        for index in 0..LocalPos::COUNT {
+            let pos = at.pos.voxel(LocalPos::from_index(index).unwrap());
+            let brick = match grid.cell(here(pos)).unwrap().solid {
+                Solid::Whole(AIR) if rng.below(3) == 0 => {
+                    edit.set(here(pos), BUSH).unwrap();
+                    continue;
+                }
+                Solid::Whole(_) => continue,
+                Solid::Refined { brick, .. } => brick,
+            };
+            let mut brick = brick.clone();
+            for micro in (0..MicroPos::COUNT).filter_map(MicroPos::from_index) {
+                if brick.get(micro) == AIR && rng.below(2) == 0 {
+                    brick.set(micro, BUSH);
+                }
+            }
+            edit.set_brick(here(pos), STONE, brick).unwrap();
+        }
+        edit.commit();
+    }
+    bushy
+}
+
+#[test]
+fn a_material_that_is_not_solid_is_like_air() {
+    let mut seen = Seen::default();
+    for (round, middle) in (0..4).flat_map(|round| middles().map(|middle| (round, middle))) {
+        let mut rng = Rng::new(Seed(round).derive(&format!("bush {middle:?}")));
+        let grid = chaos(middle, &mut rng);
+        let bushy = with_bushes(&grid, &mut rng);
+        let start = DVec3::from(middle.map(|n| n as f64)) + dvec3(0.5, 3.0, 0.5);
+        let mut player = with(start, ABILITIES);
+        let mut other = player;
+        let mut input = STAY;
+        for step in 0..600 {
+            next_input(&mut input, &mut rng);
+            let before = *player.body();
+            player.step(&grid, input);
+            other.step(&bushy, input);
+            assert_eq!(player.body(), other.body(), "{round} {middle:?} {step}");
+            seen.distance += player.body().at.distance(before.at);
+            seen.jumps += u32::from(player.body().velocity.y > 7.5);
+        }
+    }
+    assert!(seen.distance > 300.0 && seen.jumps > 50, "{seen:?}");
 }
 
 #[test]

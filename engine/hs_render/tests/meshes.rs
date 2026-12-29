@@ -13,7 +13,7 @@ use hs_render::{
 };
 use hs_world::{
     chunk::{Brick, Chunk},
-    grid::Grid,
+    grid::{Grid, Rules},
     material::MaterialId,
 };
 
@@ -25,7 +25,7 @@ fn mesh(chunk: impl FnOnce(&mut Grid, InSpace<ChunkPos>)) -> Arc<Mesh> {
         space: SpaceId::DEFAULT,
         pos: ChunkPos::new(x, y, z).unwrap(),
     };
-    let mut grid = Grid::new(LocalPos::COUNT);
+    let mut grid = Grid::new(Rules::all_solid(LocalPos::COUNT));
     for face in Face::ALL {
         grid.insert(at(face.normal()), Chunk::uniform(MaterialId::AIR));
     }

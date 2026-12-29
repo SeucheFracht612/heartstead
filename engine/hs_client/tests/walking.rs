@@ -3,7 +3,7 @@
 //! Whoever is alone must never notice that there is a server. If players disturb each other,
 //! everyone has to agree again as soon as the answers are there.
 
-use std::{collections::BTreeMap, time::Duration};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use glam::{DVec3, dvec3};
 use hs_client::{Applied, Change, Client, CommandError};
@@ -22,8 +22,8 @@ use hs_server::{Caller, Failure, Server, Settings, Transaction, World};
 use hs_sim::movement::{Abilities, Body, Input, Mover, Target};
 use hs_world::{
     chunk::{Chunk, Solid},
-    grid::{ChunkChange, Grid, Snapshot},
-    material::MaterialId,
+    grid::{ChunkChange, Grid, Rules, Snapshot},
+    material::{MaterialId, Materials},
     raycast::{Ray, RayEnd},
     sweep::Aabb,
 };
@@ -55,6 +55,12 @@ const ABILITIES: Abilities = Abilities {
 /// The world reaches this many chunks from its center.
 const SIZE: i64 = 1;
 const STONE: MaterialId = MaterialId(1);
+/// The only one of the four materials that players can walk through.
+const BUSH: MaterialId = MaterialId(4);
+
+fn materials() -> Arc<Materials> {
+    Arc::new(Materials::new([true, true, true, false]))
+}
 
 /// Small, so that it is reached now and then.
 const MAX_REFINED: usize = 60;
@@ -72,7 +78,7 @@ fn all_chunks(space: SpaceId) -> impl Iterator<Item = At> {
     })
 }
 
-/// Hills with steps of one voxel, and some pillars.
+/// Hills with steps of one voxel, some pillars, and many bushes.
 fn terrain(at: ChunkPos) -> Chunk {
     let solids: Vec<_> = (0..LocalPos::COUNT)
         .map(|index| {
@@ -84,7 +90,11 @@ fn terrain(at: ChunkPos) -> Chunk {
                 height += i64::from(rng.below(4));
             }
             let is_solid = pos.y() < height;
-            MaterialId(if is_solid { 1 + rng.below(3) as u16 } else { 0 })
+            match pos.y() - height {
+                _ if is_solid => MaterialId(1 + rng.below(3) as u16),
+                0 if rng.below(3) == 0 => BUSH,
+                _ => MaterialId::AIR,
+            }
         })
         .collect();
     Chunk::from_solids(&solids)
@@ -145,8 +155,8 @@ impl Work {
 /// Does what the client has guessed, unless it would lock somebody in.
 fn work(change: &mut Transaction, caller: &Caller, content: &[u8]) -> Result<(), Failure> {
     let work = Work::read(caller.target, content);
-    let places = work.material != MaterialId::AIR;
-    if places
+    let blocks = ![MaterialId::AIR, BUSH].contains(&work.material);
+    if blocks
         && change
             .players()
             .are_in(work.target.at.space, &work.bounds())
@@ -164,10 +174,10 @@ fn work(change: &mut Transaction, caller: &Caller, content: &[u8]) -> Result<(),
 
 /// Players are either all in the same space, or everyone has their own.
 fn server(together: bool) -> Server {
-    let world = World {
-        grid: Grid::new(MAX_REFINED),
-        ..World::default()
-    };
+    let world = World::new(Grid::new(Rules {
+        max_refined: MAX_REFINED,
+        materials: materials(),
+    }));
     let mut server = Server::new(world, Settings::default(), move |PlayerId(player)| {
         let space = SpaceId(if together { 1 } else { player as u32 });
         let x = if together { player as f64 * 3.0 } else { 0.0 };
@@ -210,6 +220,8 @@ struct Stats {
     jumps: usize,
     mantled: usize,
     crouched: usize,
+    /// Steps that ended in a bush.
+    in_bushes: usize,
     commands: usize,
     answered: usize,
     refused: usize,
@@ -225,7 +237,7 @@ impl Player {
         let (ours, theirs) = pair(clock, link);
         server.connect(Box::new(theirs));
         let id = PlayerId(id.into());
-        let mut client = Client::connect(Box::new(ours), id);
+        let mut client = Client::connect(Box::new(ours), id, materials());
         client.look(5, 3);
         Self {
             id,
@@ -352,6 +364,9 @@ impl Player {
         let climbs = after.velocity.y == 0.0 && after.at.y > before.at.y && !before.on_ground;
         self.did.mantled += usize::from(climbs);
         self.did.crouched += usize::from(after.crouched);
+        let feet = self.client.player().unwrap().voxel();
+        let feet = self.client.grid().cell(feet).unwrap().solid;
+        self.did.in_bushes += usize::from(matches!(feet, Solid::Whole(BUSH)));
         let unconfirmed = self.client.unconfirmed();
         self.did.highest_unconfirmed = self.did.highest_unconfirmed.max(unconfirmed);
     }
@@ -385,10 +400,11 @@ impl Player {
                 micro: (size > 0).then(|| MicroPos::from_index(rng.below(4096) as usize).unwrap()),
             },
             size,
-            material: MaterialId(if places { 1 + rng.below(3) as u16 } else { 0 }),
+            material: MaterialId(if places { 1 + rng.below(4) as u16 } else { 0 }),
         };
         // They know that this would be refused.
-        if places && player.bounds().overlaps(&work.bounds()) {
+        let blocks = places && work.material != BUSH;
+        if blocks && player.bounds().overlaps(&work.bounds()) {
             return;
         }
         let name = "test:work".parse().unwrap();
@@ -506,7 +522,13 @@ fn whoever_is_alone_is_never_corrected() {
     for player in players {
         assert_eq!(player.corrections, 0, "by up to {} m", player.farthest);
         let did = &player.did;
-        let counts = [did.jumps, did.mantled, did.crouched, did.commands];
+        let counts = [
+            did.jumps,
+            did.mantled,
+            did.crouched,
+            did.in_bushes,
+            did.commands,
+        ];
         assert_eq!(did.steps, 3600, "nobody ever has to wait");
         assert!(counts.iter().all(|count| *count > 20), "{did:?}");
         assert!((10..60).contains(&did.highest_unconfirmed), "{did:?}");
@@ -532,7 +554,10 @@ fn players_who_disturb_each_other_agree_in_the_end() {
                     pos: place.unwrap(),
                     ..near
                 };
-                let material = if is_hole { MaterialId::AIR } else { STONE };
+                let material = match is_hole {
+                    true => [MaterialId::AIR, BUSH][rng.below(2) as usize],
+                    false => STONE,
+                };
                 let done: Result<_, Failure> =
                     server.transact(|change| Ok(change.set(at, material)?));
                 done.unwrap();

@@ -26,8 +26,8 @@ use hs_net::{
 use hs_server::{Server, Settings, World, WriteError};
 use hs_world::{
     chunk::{Brick, Chunk, Solid},
-    grid::Grid,
-    material::MaterialId,
+    grid::{Grid, Rules},
+    material::{MaterialId, Materials},
 };
 
 use common::{middle, mover};
@@ -64,13 +64,17 @@ struct View {
     height: u8,
 }
 
+/// How many there are, apart from air.
+const MATERIALS: usize = 1_000;
+
 /// A server without any chunks, and with room for one refined voxel per chunk. Its only command
 /// brings players to the middle of any chunk.
 fn server(settings: Settings) -> Server {
-    let world = World {
-        grid: Grid::new(1),
-        ..World::default()
+    let rules = Rules {
+        max_refined: 1,
+        materials: Arc::new(Materials::new([true; MATERIALS])),
     };
+    let world = World::new(Grid::new(rules));
     let mut server = Server::new(world, settings, |_| mover(middle(chunk(0, 0, 0))));
     server.register("test:go".parse().unwrap(), |change, caller, content| {
         let mut numbers = content.as_chunks().0.iter().map(|n| i64::from_le_bytes(*n));
@@ -401,7 +405,7 @@ fn a_chunk_that_cannot_be_made_stays_unknown_and_disturbs_nobody() {
     let list = asked.clone();
     let noise: Vec<_> = (0..4096).map(|i| MaterialId(i % 2)).collect();
     let too_much = {
-        let mut grid = Grid::new(2);
+        let mut grid = Grid::new(Rules::all_solid(2));
         grid.insert(chunk(0, 0, 0), Chunk::uniform(MaterialId(1)));
         let mut edit = grid.edit();
         for index in [5, 9] {
@@ -412,14 +416,21 @@ fn a_chunk_that_cannot_be_made_stays_unknown_and_disturbs_nobody() {
         edit.commit();
         grid.chunk(chunk(0, 0, 0)).unwrap().clone()
     };
-    let bad = [chunk(1, 0, 0), chunk(0, 0, 1), chunk(-1, 0, 0)];
+    let unknown = MaterialId(MATERIALS as u16 + 1);
+    let bad = [
+        chunk(1, 0, 0),
+        chunk(0, 0, 1),
+        chunk(-1, 0, 0),
+        chunk(0, 1, 0),
+    ];
     server.load_with(&pool, move |at| {
         list.lock().unwrap().push(at);
         match bad.iter().position(|other| *other == at) {
             Some(0) => panic!("this generator is broken"),
             Some(1) => None,
             // More refined voxels than the world allows.
-            Some(_) => Some(too_much.clone()),
+            Some(2) => Some(too_much.clone()),
+            Some(_) => Some(Chunk::uniform(unknown)),
             None => Some(natural(at)),
         }
     });

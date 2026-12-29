@@ -11,7 +11,7 @@ use zstd::bulk::{Compressor, Decompressor};
 
 use crate::{
     chunk::{Brick, Cell, Chunk, Fluid, Solid},
-    grid::{Edit, EditError},
+    grid::{BadChunk, Edit, EditError, Rules},
     material::MaterialId,
     packed::PackedGrid,
 };
@@ -38,7 +38,7 @@ struct PatchCell {
 
 /// Turns chunks into bytes and back. Keep one around, because it reuses its working memory.
 pub struct Codec {
-    max_refined: usize,
+    rules: Rules,
     compressor: Compressor<'static>,
     decompressor: Decompressor<'static>,
     plain: Vec<u8>,
@@ -48,23 +48,25 @@ pub struct Codec {
 const PLAIN: u8 = 0;
 const COMPRESSED: u8 = 1;
 
+const TOO_MANY: BadData = BadData("too many refined voxels");
+
 /// Compressing less than this does not pay off.
 const MIN_COMPRESSED: usize = 64;
 
 impl Codec {
-    /// `max_refined` is the limit for refined voxels per chunk. Data beyond it is refused.
-    pub fn new(max_refined: usize) -> Self {
+    /// Refuses everything that breaks these rules.
+    pub fn new(rules: Rules) -> Self {
         const FASTEST: i32 = 1;
         Self {
-            max_refined,
+            rules,
             compressor: Compressor::new(FASTEST).expect("not enough memory"),
             decompressor: Decompressor::new().expect("not enough memory"),
             plain: Vec::new(),
         }
     }
 
-    pub fn max_refined(&self) -> usize {
-        self.max_refined
+    pub fn rules(&self) -> &Rules {
+        &self.rules
     }
 
     pub fn write_chunk(&mut self, chunk: &Chunk) -> Vec<u8> {
@@ -72,8 +74,13 @@ impl Codec {
     }
 
     pub fn read_chunk(&mut self, bytes: &[u8]) -> Result<Chunk, BadData> {
-        let max_refined = self.max_refined;
-        self.unpack(bytes, |plain| read_plain_chunk(plain, max_refined))
+        let max_refined = self.rules.max_refined;
+        let chunk = self.unpack(bytes, |plain| read_plain_chunk(plain, max_refined))?;
+        self.rules.check(&chunk).map_err(|error| match error {
+            BadChunk::TooManyRefined(_) => TOO_MANY,
+            BadChunk::UnknownMaterial(_) => BadData("a material is unknown"),
+        })?;
+        Ok(chunk)
     }
 
     /// Writes what some voxels of the chunk contain now. They have to be sorted, without
@@ -82,14 +89,15 @@ impl Codec {
         self.pack(|out| write_plain_patch(chunk, voxels, out))
     }
 
+    /// Whether the materials are known is checked when it is [applied](Edit::apply).
     pub fn read_patch(&mut self, bytes: &[u8]) -> Result<Patch, BadData> {
-        let max_refined = self.max_refined;
+        let max_refined = self.rules.max_refined;
         self.unpack(bytes, |plain| read_plain_patch(plain, max_refined))
     }
 
     /// More than any chunk or patch within the limit needs.
     fn max_plain(&self) -> usize {
-        LocalPos::COUNT * 16 + self.max_refined * (MicroPos::COUNT * 2 + 16)
+        LocalPos::COUNT * 16 + self.rules.max_refined * (MicroPos::COUNT * 2 + 16)
     }
 
     fn pack(&mut self, write: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
@@ -289,7 +297,7 @@ fn read_plain_chunk(bytes: &[u8], max_refined: usize) -> Result<Chunk, BadData> 
     let refined = usize::from(reader.number()?);
     let different = usize::from(reader.number()?);
     if refined > max_refined {
-        return Err(BadData("too many refined voxels"));
+        return Err(TOO_MANY);
     }
     if different > refined {
         return Err(BadData("more bricks than refined voxels"));
@@ -357,7 +365,7 @@ fn read_plain_patch(bytes: &[u8], max_refined: usize) -> Result<Patch, BadData> 
         };
         refined += usize::from(brick.is_some());
         if refined > max_refined {
-            return Err(BadData("too many refined voxels"));
+            return Err(TOO_MANY);
         }
         cells.push(PatchCell {
             pos,
@@ -372,6 +380,8 @@ fn read_plain_patch(bytes: &[u8], max_refined: usize) -> Result<Patch, BadData> 
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use hs_core::{
         pos::SpaceId,
         rng::{Rng, Seed},
@@ -379,7 +389,11 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::{grid::Grid, testing::batch};
+    use crate::{
+        grid::{DEFAULT_MAX_REFINED, Grid},
+        material::Materials,
+        testing::batch,
+    };
 
     const MAX_REFINED: usize = 50;
 
@@ -428,7 +442,7 @@ mod tests {
         let solids: Vec<_> = (0..LocalPos::COUNT)
             .map(|_| MaterialId(rng.below(kinds) as u16))
             .collect();
-        let mut grid = Grid::new(MAX_REFINED);
+        let mut grid = Grid::new(Rules::all_solid(MAX_REFINED));
         grid.insert(at(), Chunk::from_solids(&solids));
         let count = rng.below(80);
         batch(&mut grid, |edit| scribble(edit, &mut rng, kinds + 1, count));
@@ -437,7 +451,7 @@ mod tests {
 
     #[test]
     fn a_uniform_chunk_takes_a_few_bytes() {
-        let mut codec = Codec::new(MAX_REFINED);
+        let mut codec = Codec::new(Rules::all_solid(MAX_REFINED));
         let chunk = Chunk::uniform(MaterialId(700));
         let bytes = codec.write_chunk(&chunk);
         assert!(bytes.len() < 16, "{} bytes", bytes.len());
@@ -446,7 +460,7 @@ mod tests {
 
     #[test]
     fn identical_bricks_are_written_once_and_shared_again() {
-        let mut grid = Grid::default();
+        let mut grid = Grid::new(Rules::all_solid(DEFAULT_MAX_REFINED));
         grid.insert(at(), Chunk::uniform(MaterialId(1)));
         let mut brick = Brick::filled(MaterialId(1));
         brick.set(MicroPos::from_index(5).unwrap(), MaterialId(2));
@@ -469,7 +483,7 @@ mod tests {
 
     #[test]
     fn claims_beyond_the_largest_chunk_are_refused() {
-        let mut codec = Codec::new(MAX_REFINED);
+        let mut codec = Codec::new(Rules::all_solid(MAX_REFINED));
         let mut bytes = codec.write_chunk(random_grid(6).chunk(at()).unwrap());
         assert_eq!(bytes[0], 1, "this one should be compressed");
         bytes[1..5].copy_from_slice(&u32::MAX.to_le_bytes());
@@ -545,7 +559,7 @@ mod tests {
 
     #[test]
     fn patches_are_checked_too() {
-        let mut grid = Grid::default();
+        let mut grid = Grid::new(Rules::all_solid(DEFAULT_MAX_REFINED));
         grid.insert(at(), Chunk::uniform(MaterialId(1)));
         batch(&mut grid, |edit| {
             for index in 0..5 {
@@ -581,9 +595,54 @@ mod tests {
         );
     }
 
+    /// Compared with looking at every single cell.
+    #[test]
+    fn a_chunk_with_an_unknown_material_is_refused() {
+        let (mut fine, mut refused) = (0, 0);
+        for seed in 0..150 {
+            let grid = random_grid(seed);
+            let chunk = grid.chunk(at()).unwrap();
+            let bytes = Codec::new(Rules::all_solid(MAX_REFINED)).write_chunk(chunk);
+            let cells = (0..LocalPos::COUNT).map(|index| chunk.cell(local(index)));
+            let highest = cells.map(|cell| {
+                let brick = match cell.solid {
+                    Solid::Whole(_) => None,
+                    Solid::Refined { brick, .. } => Some(brick),
+                };
+                let micros = (0..MicroPos::COUNT).filter_map(MicroPos::from_index);
+                let micros = brick.map(|brick| micros.map(|micro| brick.get(micro)).max());
+                let fluid = cell.fluid.map(|fluid| fluid.material);
+                (cell.solid.material()).max(micros.flatten().max(fluid).unwrap_or_default())
+            });
+            let highest = usize::from(highest.max().unwrap().0);
+            for count in [highest, highest.saturating_sub(1)] {
+                let mut codec = Codec::new(Rules {
+                    max_refined: MAX_REFINED,
+                    materials: Arc::new(Materials::new(vec![true; count])),
+                });
+                let compact = {
+                    // Without materials that no cell has any more.
+                    let mut copy = chunk.clone();
+                    copy.compact();
+                    codec.write_chunk(&copy)
+                };
+                if count == highest {
+                    assert_eq!(codec.read_chunk(&compact).as_ref(), Ok(chunk));
+                    fine += 1;
+                } else {
+                    let unknown = Err(BadData("a material is unknown"));
+                    assert_eq!(codec.read_chunk(&compact), unknown);
+                    assert_eq!(codec.read_chunk(&bytes), unknown);
+                    refused += 1;
+                }
+            }
+        }
+        assert!(fine > 100 && refused > 100, "{fine}, {refused}");
+    }
+
     #[test]
     fn a_patch_never_exceeds_the_limit_on_the_way() {
-        let mut codec = Codec::new(1);
+        let mut codec = Codec::new(Rules::all_solid(1));
         let mut brick = Brick::filled(MaterialId(1));
         brick.set(MicroPos::from_index(0).unwrap(), MaterialId(2));
         let voxel = |index| InSpace {
@@ -592,14 +651,14 @@ mod tests {
         };
         // The only refined voxel moves to a place before or after its old one.
         for (from, to) in [(5, 3), (3, 5)] {
-            let mut grid = Grid::new(1);
+            let mut grid = Grid::new(Rules::all_solid(1));
             grid.insert(at(), Chunk::uniform(MaterialId(1)));
             let refine = |edit: &mut Edit, index| {
                 edit.set_brick(voxel(index), MaterialId(1), brick.clone())
                     .unwrap();
             };
             batch(&mut grid, |edit| refine(edit, from));
-            let mut copy = Grid::new(1);
+            let mut copy = Grid::new(Rules::all_solid(1));
             copy.insert(at(), grid.chunk(at()).unwrap().clone());
             batch(&mut grid, |edit| {
                 edit.set(voxel(from), MaterialId(1)).unwrap();
@@ -614,10 +673,10 @@ mod tests {
 
     #[test]
     fn a_patch_for_an_unloaded_chunk_fails() {
-        let mut codec = Codec::new(MAX_REFINED);
+        let mut codec = Codec::new(Rules::all_solid(MAX_REFINED));
         let bytes = codec.write_patch(&Chunk::uniform(MaterialId(1)), &[local(0)]);
         let patch = codec.read_patch(&bytes).unwrap();
-        let mut grid = Grid::default();
+        let mut grid = Grid::new(Rules::all_solid(DEFAULT_MAX_REFINED));
         assert!(grid.edit().apply(at(), &patch).is_err());
     }
 
@@ -626,13 +685,13 @@ mod tests {
 
         #[test]
         fn chunks_survive_a_round_trip(seed: u64) {
-            let mut codec = Codec::new(MAX_REFINED);
+            let mut codec = Codec::new(Rules::all_solid(MAX_REFINED));
             let grid = random_grid(seed);
             let chunk = grid.chunk(at()).unwrap();
             let bytes = codec.write_chunk(chunk);
             prop_assert!(codec.read_chunk(&bytes).unwrap() == *chunk);
             // The copy must also behave the same when it is changed.
-            let mut copy = Grid::new(MAX_REFINED);
+            let mut copy = Grid::new(Rules::all_solid(MAX_REFINED));
             copy.insert(at(), codec.read_chunk(&bytes).unwrap());
             let mut grid = grid;
             for grid in [&mut grid, &mut copy] {
@@ -644,11 +703,11 @@ mod tests {
 
         #[test]
         fn a_patch_brings_an_old_copy_up_to_date(seed: u64) {
-            let mut codec = Codec::new(MAX_REFINED);
+            let mut codec = Codec::new(Rules::all_solid(MAX_REFINED));
             let mut grid = random_grid(seed);
             // Voxels can be refined and others unrefined at once. The copy must not exceed the
             // limit on the way.
-            let mut copy = Grid::new(MAX_REFINED);
+            let mut copy = Grid::new(Rules::all_solid(MAX_REFINED));
             copy.insert(at(), grid.chunk(at()).unwrap().clone());
             let mut rng = Rng::new(Seed(seed ^ 1));
             let (_, changes) = batch(&mut grid, |edit| scribble(edit, &mut rng, 7, 60));
@@ -673,7 +732,7 @@ mod tests {
             let grid = random_grid(seed);
             let chunk = grid.chunk(at()).unwrap();
             let voxels: Vec<_> = (0..200).map(|index| local(index * 81)).collect();
-            let mut codec = Codec::new(MAX_REFINED);
+            let mut codec = Codec::new(Rules::all_solid(MAX_REFINED));
             let mut all = [Vec::new(), Vec::new(), codec.write_chunk(chunk), codec.write_patch(chunk, &voxels)];
             write_plain_chunk(chunk, &mut all[0]);
             write_plain_patch(chunk, &voxels, &mut all[1]);
@@ -695,7 +754,7 @@ mod tests {
             }
             let patches = [read_plain_patch(&all[1], MAX_REFINED), codec.read_patch(&all[3])];
             for patch in patches.into_iter().flatten() {
-                let mut copy = Grid::new(LocalPos::COUNT);
+                let mut copy = Grid::new(Rules::all_solid(LocalPos::COUNT));
                 copy.insert(at(), chunk.clone());
                 batch(&mut copy, |edit| edit.apply(at(), &patch).unwrap());
             }
@@ -703,7 +762,7 @@ mod tests {
 
         #[test]
         fn random_bytes_never_do_harm(bytes in prop::collection::vec(any::<u8>(), 0..200)) {
-            let mut codec = Codec::new(MAX_REFINED);
+            let mut codec = Codec::new(Rules::all_solid(MAX_REFINED));
             let _ = codec.read_chunk(&bytes);
             let _ = codec.read_patch(&bytes);
             let _ = read_plain_chunk(&bytes, MAX_REFINED);

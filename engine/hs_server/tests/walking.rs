@@ -17,7 +17,12 @@ use hs_net::{
 };
 use hs_server::{Caller, Server, Settings, World, WriteError};
 use hs_sim::movement::{Abilities, BadMover, Input, Mover, Target};
-use hs_world::{chunk::Chunk, material::MaterialId, sweep::Aabb};
+use hs_world::{
+    chunk::Chunk,
+    grid::{DEFAULT_MAX_REFINED, Grid, Rules},
+    material::MaterialId,
+    sweep::Aabb,
+};
 
 use common::{ABILITIES, mover};
 
@@ -50,7 +55,11 @@ fn spawn(player: PlayerId) -> Mover {
 
 /// Air above and stone below a height of 0.
 fn server() -> Server {
-    let mut server = Server::new(World::default(), Settings::default(), spawn);
+    let mut server = Server::new(
+        World::new(Grid::new(Rules::all_solid(DEFAULT_MAX_REFINED))),
+        Settings::default(),
+        spawn,
+    );
     for index in 0..4 * 4 * 2 {
         let at = ChunkPos::new(index % 4 - 2, index / 16 - 1, index / 4 % 4 - 2).unwrap();
         let material = if at.y() < 0 { STONE } else { MaterialId::AIR };

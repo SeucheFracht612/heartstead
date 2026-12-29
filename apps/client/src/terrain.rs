@@ -8,7 +8,7 @@ use hs_core::{
 use hs_render::Color;
 use hs_world::{
     chunk::{Brick, Chunk},
-    grid::Grid,
+    grid::{DEFAULT_MAX_REFINED, Grid, Rules},
     material::MaterialId,
 };
 
@@ -73,7 +73,7 @@ pub fn generate(at: InSpace<ChunkPos>) -> Option<Chunk> {
         }
     }
 
-    let mut grid = Grid::default();
+    let mut grid = Grid::new(Rules::all_solid(DEFAULT_MAX_REFINED));
     grid.insert(at, Chunk::from_solids(&solids));
     let mut edit = grid.edit();
     let mut rng = Seed(8).at(at.pos.x(), low, at.pos.z());

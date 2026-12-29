@@ -10,6 +10,7 @@ use hs_net::message::{ChunkBytes, Update};
 use hs_world::{
     chunk::Chunk,
     encode::{BadData, Codec},
+    grid::Rules,
 };
 
 /// Small chunks share a job until it has this many bytes.
@@ -72,18 +73,13 @@ impl Unpacker {
         }
     }
 
-    fn submit(
-        &self,
-        entered: &Arc<Vec<ChunkBytes>>,
-        range: Range<usize>,
-        max_refined: usize,
-    ) -> State {
-        let entered = entered.clone();
+    fn submit(&self, entered: &Arc<Vec<ChunkBytes>>, range: Range<usize>, rules: &Rules) -> State {
+        let (entered, rules) = (entered.clone(), rules.clone());
         let job = self.lane.submit(Priority::Urgent, move |_| {
             CODEC.with_borrow_mut(|codec| {
                 let codec = match codec {
-                    Some(codec) if codec.max_refined() == max_refined => codec,
-                    _ => codec.insert(Codec::new(max_refined)),
+                    Some(codec) if *codec.rules() == rules => codec,
+                    _ => codec.insert(Codec::new(rules)),
                 };
                 unpack(&entered[range], codec)
             })
@@ -94,7 +90,7 @@ impl Unpacker {
 
 impl Incoming {
     /// Starts to unpack the chunks if there is someone to do it.
-    pub fn new(mut update: Update, unpacker: Option<&mut Unpacker>, max_refined: usize) -> Self {
+    pub fn new(mut update: Update, unpacker: Option<&mut Unpacker>, rules: &Rules) -> Self {
         let entered = Arc::new(mem::take(&mut update.entered));
         let mut parts = vec![];
         let mut start = 0;
@@ -104,7 +100,7 @@ impl Incoming {
             if bytes >= JOB_BYTES || index + 1 == entered.len() {
                 let range = start..index + 1;
                 let state = match &unpacker {
-                    Some(unpacker) => unpacker.submit(&entered, range.clone(), max_refined),
+                    Some(unpacker) => unpacker.submit(&entered, range.clone(), rules),
                     None => State::Later,
                 };
                 parts.push(Part { range, state });

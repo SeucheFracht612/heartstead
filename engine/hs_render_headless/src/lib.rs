@@ -89,7 +89,11 @@ mod tests {
     use hs_render::{
         Around, Camera, Detail, ImageChange, ImageId, Mesher, Overlay, OverlayPart, Point, Refused,
     };
-    use hs_world::{chunk::Chunk, grid::Grid, material::MaterialId};
+    use hs_world::{
+        chunk::Chunk,
+        grid::{DEFAULT_MAX_REFINED, Grid, Rules},
+        material::MaterialId,
+    };
 
     use super::*;
 
@@ -172,7 +176,7 @@ mod tests {
             space: SpaceId::DEFAULT,
             pos: ChunkPos::MAX,
         };
-        let mut grid = Grid::default();
+        let mut grid = Grid::new(Rules::all_solid(DEFAULT_MAX_REFINED));
         for [x, y, z] in Face::ALL.map(Face::normal).into_iter().chain([[0; 3]]) {
             if let Some(pos) = at.pos.offset(x, y, z) {
                 grid.insert(InSpace { pos, ..at }, Chunk::uniform(MaterialId(0)));

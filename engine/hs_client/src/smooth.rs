@@ -90,7 +90,11 @@ mod tests {
         rng::{Rng, Seed},
     };
     use hs_sim::movement::{Abilities, Body, Input, STEP};
-    use hs_world::{chunk::Chunk, grid::Grid, material::MaterialId};
+    use hs_world::{
+        chunk::Chunk,
+        grid::{Grid, Rules},
+        material::MaterialId,
+    };
 
     use super::*;
 
@@ -131,7 +135,7 @@ mod tests {
     /// A long path along x, in which every voxel is up to half a metre higher or lower than the
     /// one before it.
     fn bumpy(rng: &mut Rng) -> Grid {
-        let mut grid = Grid::new(LocalPos::COUNT);
+        let mut grid = Grid::new(Rules::all_solid(LocalPos::COUNT));
         for x in 0..8 {
             for y in -1..=1 {
                 let material = if y < 0 { STONE } else { MaterialId::AIR };
@@ -196,7 +200,7 @@ mod tests {
 
     #[test]
     fn jumping_and_falling_are_shown_as_they_are() {
-        let mut grid = Grid::new(LocalPos::COUNT);
+        let mut grid = Grid::new(Rules::all_solid(LocalPos::COUNT));
         for (y, material) in [(-1, STONE), (0, MaterialId::AIR)] {
             let at = here(ChunkPos::new(0, y, 0).unwrap());
             grid.insert(at, Chunk::uniform(material));

@@ -5,8 +5,7 @@
 //! so neither this nor anything that follows from it is ever rounded, and no distance has to be
 //! kept from anything.
 //!
-//! Until materials have properties, everything except air is solid. Chunks that are not loaded
-//! are solid, too: nobody falls into a world that is not there yet.
+//! Chunks that are not loaded are solid: nobody falls into a world that is not there yet.
 
 use glam::{DVec2, DVec3};
 use hs_core::{
@@ -354,7 +353,7 @@ impl Mover {
         } else if self.body.crouched {
             let head = self.body.at.y + self.abilities.height;
             let bounds = self.bounds();
-            let ceiling = grid.sweep(self.space, &bounds, Face::YPos, head, solid);
+            let ceiling = grid.sweep(self.space, &bounds, Face::YPos, head, solid(grid));
             self.body.crouched = ceiling.is_some();
         }
     }
@@ -472,7 +471,7 @@ impl Mover {
             true => bounds.max[axis] + distance,
             false => bounds.min[axis] - distance,
         };
-        grid.sweep(self.space, &bounds, face(axis, up), end, solid)
+        grid.sweep(self.space, &bounds, face(axis, up), end, solid(grid))
     }
 
     /// Moves along one axis until the player is there or something is in the way. Returns whether
@@ -489,7 +488,13 @@ impl Mover {
             true => around.max[axis],
             false => around.min[axis],
         };
-        match grid.sweep(self.space, &bounds, face(axis, up), target + offset, solid) {
+        match grid.sweep(
+            self.space,
+            &bounds,
+            face(axis, up),
+            target + offset,
+            solid(grid),
+        ) {
             None => {
                 self.body.at[axis] = target;
                 false
@@ -506,7 +511,7 @@ pub(crate) fn face(axis: usize, up: bool) -> Face {
     Face::ALL[2 * axis + usize::from(up)]
 }
 
-/// What players cannot pass. Air never counts.
-pub(crate) fn solid(_: MaterialId) -> bool {
-    true
+/// What players cannot pass.
+pub(crate) fn solid(grid: &Grid) -> impl Fn(MaterialId) -> bool {
+    |material| grid.rules().materials.is_solid(material)
 }

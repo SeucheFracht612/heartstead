@@ -5,6 +5,7 @@
 
 use std::{
     process::ExitCode,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -22,7 +23,11 @@ use hs_net::{
 };
 use hs_server::{Failure, Server, Settings, Transaction, World, WriteError};
 use hs_sim::movement::{Abilities, Body, Input, Mover};
-use hs_world::{chunk::Chunk, material::MaterialId};
+use hs_world::{
+    chunk::Chunk,
+    grid::{DEFAULT_MAX_REFINED, Grid, Rules},
+    material::{MaterialId, Materials},
+};
 
 /// With 8 clients, half of what a tick has. The rest is for physics, creatures, and mods.
 const BUSY_TICK_LIMIT: Duration = Duration::from_millis(16);
@@ -104,7 +109,7 @@ fn world() -> World {
             }
         }
     }
-    let mut world = World::default();
+    let mut world = World::new(Grid::new(Rules::all_solid(DEFAULT_MAX_REFINED)));
     let threads = std::thread::available_parallelism().unwrap().get();
     std::thread::scope(|scope| {
         let make = |part: &[ChunkPos]| part.iter().map(|at| terrain(*at)).collect::<Vec<_>>();
@@ -150,7 +155,11 @@ fn connect(server: &mut Server, player: u128) -> Client {
     };
     let (ours, theirs) = pair(&Clock::real(), link);
     server.connect(Box::new(theirs));
-    Client::connect(Box::new(ours), PlayerId(player))
+    Client::connect(
+        Box::new(ours),
+        PlayerId(player),
+        Arc::new(Materials::all_solid()),
+    )
 }
 
 /// How many chunks have entered, and how long the slowest update took.

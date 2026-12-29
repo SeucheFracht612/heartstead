@@ -199,6 +199,8 @@ fn go(change: &mut Transaction, caller: &Caller, content: &[u8]) -> Result<(), F
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use glam::DVec3;
     use hs_core::{
         id::PlayerId,
@@ -209,7 +211,11 @@ mod tests {
         memory::{Link, pair},
     };
     use hs_server::{Settings, World};
-    use hs_world::chunk::Chunk;
+    use hs_world::{
+        chunk::Chunk,
+        grid::{DEFAULT_MAX_REFINED, Rules},
+        material::Materials,
+    };
 
     use super::*;
     use crate::terrain::STONE;
@@ -218,7 +224,7 @@ mod tests {
 
     /// Around the first site, there is nothing but air. One player is there.
     fn server() -> Server {
-        let mut world = World::default();
+        let mut world = World::new(Grid::new(Rules::all_solid(DEFAULT_MAX_REFINED)));
         let InSpace { space, pos } = spawn().voxel();
         let middle = pos.chunk();
         for (x, y, z) in (0..27).map(|i| (i % 3 - 1, i / 3 % 3 - 1, i / 9 - 1)) {
@@ -232,7 +238,8 @@ mod tests {
         let mut server = Server::new(world, Settings::default(), |_| spawn());
         let (ours, theirs) = pair(&Clock::manual(), Link::default());
         server.connect(Box::new(theirs));
-        let _client = hs_client::Client::connect(Box::new(ours), PLAYER);
+        let _client =
+            hs_client::Client::connect(Box::new(ours), PLAYER, Arc::new(Materials::all_solid()));
         server.tick();
         server
     }
@@ -289,7 +296,7 @@ mod tests {
                 let guess = request.guess(&server.world().grid, &player);
                 let before = server.world().grid.chunk(chunk_of(&target)).unwrap();
                 let before = before.clone();
-                let mut expected = Grid::default();
+                let mut expected = Grid::new(Rules::all_solid(DEFAULT_MAX_REFINED));
                 expected.insert(chunk_of(&target), before.clone());
                 let mut edit = expected.edit();
                 for change in guess.iter().flatten() {

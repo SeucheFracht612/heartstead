@@ -117,7 +117,7 @@ impl Server {
     ) -> Self {
         Self {
             spawn: Box::new(spawn),
-            codec: Codec::new(world.grid.max_refined()),
+            codec: Codec::new(world.grid.rules().clone()),
             world,
             settings,
             commands: Vec::new(),
@@ -275,7 +275,7 @@ impl Server {
                 session.send(&ToClient::Welcome {
                     time: self.world.time,
                     commands: commands.collect(),
-                    max_refined: self.world.grid.max_refined() as u32,
+                    max_refined: self.world.grid.rules().max_refined as u32,
                 });
             }
             ToServer::Look { radius, height } => {

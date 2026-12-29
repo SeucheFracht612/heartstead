@@ -42,17 +42,17 @@ impl Mover {
         let mut above = self.body.at;
         above[axis] = edge;
         above.y = feet;
-        let mut was_free = grid.is_free(self.space(), &self.bounds_at(above, height), solid);
+        let mut was_free = grid.is_free(self.space(), &self.bounds_at(above, height), solid(grid));
         let first = (feet * size).floor() as i64 + 1;
         let last = ((feet + self.abilities.mantle) * size).floor() as i64;
         for level in first..=last {
             above.y = level as f64 / size;
-            let is_free = grid.is_free(self.space(), &self.bounds_at(above, height), solid);
+            let is_free = grid.is_free(self.space(), &self.bounds_at(above, height), solid(grid));
             // What was in the way is below the player now, so they can stand on it.
             if is_free && !was_free {
                 let (top, head) = (above.y, above.y + height);
                 let below = self.bounds_at(self.body.at, height);
-                let ceiling = grid.sweep(self.space(), &below, face(1, true), head, solid);
+                let ceiling = grid.sweep(self.space(), &below, face(1, true), head, solid(grid));
                 // Every higher edge would be behind the same ceiling.
                 return ceiling.is_none().then_some(Climb { along_x, edge, top });
             }

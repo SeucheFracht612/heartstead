@@ -5,6 +5,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
+    sync::Arc,
     time::Duration,
 };
 
@@ -26,8 +27,8 @@ use hs_server::{Caller, Failure, Server, Settings, Transaction, World};
 use hs_sim::movement::{Abilities, Body, Flight, Mover};
 use hs_world::{
     chunk::{Brick, Chunk, Fluid},
-    grid::{Grid, Snapshot},
-    material::MaterialId,
+    grid::{Grid, Rules, Snapshot},
+    material::{MaterialId, Materials},
 };
 
 const MS: Duration = Duration::from_millis(1);
@@ -239,7 +240,11 @@ impl Tester {
         let (ours, theirs) = pair(clock, link);
         server.connect(Box::new(theirs));
         Self {
-            client: Client::connect(Box::new(ours), PlayerId(player)),
+            client: Client::connect(
+                Box::new(ours),
+                PlayerId(player),
+                Arc::new(Materials::all_solid()),
+            ),
             rng: Rng::new(link.seed.derive("tester")),
             chunks: BTreeSet::new(),
             same: BTreeMap::new(),
@@ -399,10 +404,7 @@ fn run(seed: u64, steps: u32, link: Link) {
         chunk_time: Duration::MAX,
         ..Settings::default()
     };
-    let world = World {
-        grid: Grid::new(MAX_REFINED),
-        ..World::default()
-    };
+    let world = World::new(Grid::new(Rules::all_solid(MAX_REFINED)));
     let start = InSpace {
         space: SpaceId(0),
         pos: ChunkPos::new(0, 0, 0).unwrap(),

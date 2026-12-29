@@ -8,7 +8,7 @@ pub mod smooth;
 pub mod surfaces;
 mod unpack;
 
-use std::collections::VecDeque;
+use std::{collections::VecDeque, sync::Arc};
 
 use glam::DVec3;
 use hs_core::{
@@ -28,7 +28,8 @@ use hs_net::{
 use hs_sim::movement::{Input, Mover, Target};
 use hs_world::{
     encode::{BadData, Codec},
-    grid::{ChunkChange, EditError, Grid},
+    grid::{ChunkChange, EditError, Grid, Rules},
+    material::Materials,
 };
 
 pub use crate::predict::Change;
@@ -129,7 +130,14 @@ pub enum CommandError {
 
 impl Client {
     /// Introduces the player to the server at the other end of the connection.
-    pub fn connect(mut connection: Box<dyn Connection>, player: PlayerId) -> Self {
+    ///
+    /// `materials` have to be the same as on the server. If a number is unknown here, the client
+    /// leaves.
+    pub fn connect(
+        mut connection: Box<dyn Connection>,
+        player: PlayerId,
+        materials: Arc<Materials>,
+    ) -> Self {
         let hello = message::write(&ToServer::Hello {
             version: VERSION,
             player,
@@ -141,7 +149,10 @@ impl Client {
             welcome: None,
             // The server makes sure that there are not too many refined voxels. While guesses
             // change, there can be more for a moment.
-            grid: Grid::new(LocalPos::COUNT),
+            grid: Grid::new(Rules {
+                max_refined: LocalPos::COUNT,
+                materials,
+            }),
             prediction: None,
             time: WorldTime::default(),
             new_sight: None,
@@ -323,7 +334,7 @@ impl Client {
                         return Err(Disconnected::Unexpected("an update before the welcome"));
                     };
                     let unpacker = self.unpacker.as_mut();
-                    let incoming = Incoming::new(*update, unpacker, codec.max_refined());
+                    let incoming = Incoming::new(*update, unpacker, codec.rules());
                     self.waiting.push_back(incoming);
                 }
                 ToClient::Goodbye(reason) => return Err(Disconnected::Goodbye(reason)),
@@ -345,11 +356,15 @@ impl Client {
         if max_refined > LocalPos::COUNT {
             return Err(Disconnected::Unexpected("an impossible limit"));
         }
+        let rules = Rules {
+            max_refined,
+            ..self.grid.rules().clone()
+        };
         self.time = time;
         self.welcome = Some(Welcome {
             commands: commands.into_iter().zip(0..=u16::MAX).collect(),
-            codec: Codec::new(max_refined),
-            confirmed: Grid::new(max_refined),
+            codec: Codec::new(rules.clone()),
+            confirmed: Grid::new(rules),
         });
         Ok(())
     }
@@ -380,6 +395,7 @@ impl Client {
                 EditError::TooManyRefined { .. } => {
                     Disconnected::Unexpected("too many refined voxels")
                 }
+                EditError::UnknownMaterial(_) => Disconnected::Unexpected("an unknown material"),
             })?;
         }
         let mut changed = vec![];
@@ -461,6 +477,7 @@ mod tests {
     use hs_sim::movement::{Abilities, Body};
     use hs_world::{
         chunk::{Brick, Chunk, Solid},
+        grid::DEFAULT_MAX_REFINED,
         material::MaterialId,
     };
 
@@ -549,8 +566,13 @@ mod tests {
     }
 
     fn connected(link: Link) -> (Client, Server) {
+        knowing(Materials::all_solid(), link)
+    }
+
+    fn knowing(materials: Materials, link: Link) -> (Client, Server) {
         let (ours, theirs) = pair(&Clock::real(), link);
-        (Client::connect(Box::new(ours), PLAYER), Server(theirs))
+        let client = Client::connect(Box::new(ours), PLAYER, Arc::new(materials));
+        (client, Server(theirs))
     }
 
     fn welcomed() -> (Client, Server) {
@@ -564,7 +586,7 @@ mod tests {
     fn whole(x: i64) -> ChunkBytes {
         ChunkBytes {
             at: at(x),
-            bytes: Codec::new(10).write_chunk(&Chunk::uniform(STONE)),
+            bytes: Codec::new(Rules::all_solid(10)).write_chunk(&Chunk::uniform(STONE)),
         }
     }
 
@@ -572,7 +594,8 @@ mod tests {
         let chunk = Chunk::uniform(MaterialId(2));
         ChunkBytes {
             at: at(x),
-            bytes: Codec::new(10).write_patch(&chunk, &[LocalPos::from_index(4).unwrap()]),
+            bytes: Codec::new(Rules::all_solid(10))
+                .write_patch(&chunk, &[LocalPos::from_index(4).unwrap()]),
         }
     }
 
@@ -797,7 +820,8 @@ mod tests {
 
                 let end = result.unwrap_or(STONE);
                 let chunk = Chunk::uniform(end);
-                let bytes = Codec::new(10).write_patch(&chunk, &[LocalPos::from_index(4).unwrap()]);
+                let bytes = Codec::new(Rules::all_solid(10))
+                    .write_patch(&chunk, &[LocalPos::from_index(4).unwrap()]);
                 let patch = result.map(|_| ChunkBytes { at: at(1), bytes });
                 server.say(&tell(Update {
                     changed: patch.into_iter().collect(),
@@ -959,7 +983,7 @@ mod tests {
         let pool = JobPool::new(1, 100).unwrap();
         let mut brick = Brick::filled(STONE);
         brick.set(MicroPos::from_index(3).unwrap(), MaterialId(2));
-        let mut grid = Grid::default();
+        let mut grid = Grid::new(Rules::all_solid(DEFAULT_MAX_REFINED));
         grid.insert(at(1), Chunk::uniform(STONE));
         let mut edit = grid.edit();
         for index in 0..5 {
@@ -971,7 +995,7 @@ mod tests {
             edit.set_brick(voxel, STONE, brick.clone()).unwrap();
         }
         edit.commit();
-        let bytes = Codec::new(10).write_chunk(grid.chunk(at(1)).unwrap());
+        let bytes = Codec::new(Rules::all_solid(10)).write_chunk(grid.chunk(at(1)).unwrap());
         for (max_refined, is_fine) in [(10, true), (4, false), (5, true)] {
             let (mut client, mut server) = connected(Link::default());
             client.unpack_with(&pool);
@@ -1052,6 +1076,42 @@ mod tests {
         server.say(&update(6, vec![]));
         server.say(&welcome());
         assert!(matches!(client.poll(), Err(Disconnected::Unexpected(_))));
+    }
+
+    /// Both share threads, so neither may read chunks with the materials of the other.
+    #[test]
+    fn a_client_leaves_if_it_does_not_know_a_material() {
+        let pool = JobPool::new(1, 100).unwrap();
+        for in_background in [false, true] {
+            // The patch contains material 2, the whole chunk only 1.
+            for (count, reads, applies) in [(0, false, false), (1, true, false), (2, true, true)] {
+                let materials = Materials::new(vec![true; count]);
+                let (mut client, mut server) = knowing(materials, Link::default());
+                if in_background {
+                    client.unpack_with(&pool);
+                }
+                server.say(&welcome());
+                server.say(&update(6, vec![whole(1)]));
+                let entered = wait(&mut client);
+                assert_eq!(entered.is_ok(), reads, "{count}: {entered:?}");
+                if !reads {
+                    assert!(matches!(entered, Err(Disconnected::BadData(_))));
+                    continue;
+                }
+                server.say(&ToClient::Update(Box::new(Update {
+                    changed: vec![patch(1)],
+                    ..empty(7)
+                })));
+                let changed = wait(&mut client);
+                assert_eq!(changed.is_ok(), applies, "{count}: {changed:?}");
+                if !applies {
+                    let end = Disconnected::Unexpected("an unknown material");
+                    assert_eq!(changed, Err(end));
+                    let left = client.grid().chunk(at(1));
+                    assert_eq!(left, Some(&Chunk::uniform(STONE)));
+                }
+            }
+        }
     }
 
     #[test]

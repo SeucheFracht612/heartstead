@@ -26,7 +26,7 @@ use hs_sim::movement::Input;
 use hs_world::{
     chunk::{Brick, Chunk},
     encode::Codec,
-    grid::{DEFAULT_MAX_REFINED, EditError, Grid},
+    grid::{DEFAULT_MAX_REFINED, EditError, Grid, Rules},
     material::MaterialId,
 };
 
@@ -79,7 +79,11 @@ fn server(chunks: std::ops::Range<i64>, settings: Settings) -> Server {
         ..settings
     };
     let spawn = |_| mover(middle(chunk(0)));
-    let mut server = Server::new(World::default(), settings, spawn);
+    let mut server = Server::new(
+        World::new(Grid::new(Rules::all_solid(DEFAULT_MAX_REFINED))),
+        settings,
+        spawn,
+    );
     server.register("test:fill".parse().unwrap(), |transaction, _, content| {
         let [x, count] = *content else {
             return Err("two bytes are expected".into());
@@ -615,7 +619,7 @@ fn loading_and_unloading_is_visible() {
     assert_eq!(entered(&update), [0, 1]);
     assert_eq!(changed(&update), []);
     for chunk in &update.entered {
-        let content = Codec::new(DEFAULT_MAX_REFINED).read_chunk(&chunk.bytes);
+        let content = Codec::new(Rules::all_solid(DEFAULT_MAX_REFINED)).read_chunk(&chunk.bytes);
         assert_eq!(content.unwrap().uniform_solid(), Some(WOOD));
     }
 }
@@ -640,9 +644,10 @@ fn changes_are_sent_once_and_in_the_same_update_as_the_answer() {
     assert_eq!(changed(&update), [1, 0], "in the order of the first change");
     assert_eq!((entered(&update), left(&update)), (vec![], vec![]));
 
-    let mut copy = Grid::default();
+    let mut copy = Grid::new(Rules::all_solid(DEFAULT_MAX_REFINED));
     copy.insert(chunk(1), Chunk::uniform(STONE));
-    let patch = Codec::new(DEFAULT_MAX_REFINED).read_patch(&update.changed[0].bytes);
+    let patch =
+        Codec::new(Rules::all_solid(DEFAULT_MAX_REFINED)).read_patch(&update.changed[0].bytes);
     let mut edit = copy.edit();
     edit.apply(chunk(1), &patch.unwrap()).unwrap();
     assert_eq!(edit.commit()[0].voxels.len(), 5);

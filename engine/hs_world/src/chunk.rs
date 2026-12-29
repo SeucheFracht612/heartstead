@@ -92,6 +92,11 @@ pub(crate) enum Replaced {
 }
 
 impl Brick {
+    /// See [`Chunk::materials`].
+    pub(crate) fn materials(&self) -> impl Iterator<Item = MaterialId> {
+        self.cells.values().iter().copied()
+    }
+
     pub fn filled(material: MaterialId) -> Self {
         Self {
             cells: PackedGrid::uniform(material),
@@ -188,6 +193,14 @@ impl Chunk {
     /// All refined voxels in index order.
     pub fn refined(&self) -> impl Iterator<Item = (LocalPos, &Brick)> {
         self.bricks.iter().flat_map(|bricks| bricks.iter())
+    }
+
+    /// Every material in here, also those of fluids. May repeat some, and list some that are gone.
+    pub fn materials(&self) -> impl Iterator<Item = MaterialId> {
+        let solids = self.solids.values().iter().copied();
+        let bricks = self.refined().flat_map(|(_, brick)| brick.materials());
+        let fluids = self.fluids.values().iter().map(|fluid| fluid.material);
+        solids.chain(bricks).chain(fluids)
     }
 
     /// The material of the whole chunk, if it is the same everywhere. Ignores fluid.

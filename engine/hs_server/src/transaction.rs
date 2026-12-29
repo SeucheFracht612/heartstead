@@ -16,7 +16,7 @@ use hs_world::{
 use crate::players::Players;
 
 /// Everything that the server owns.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct World {
     pub grid: Grid,
     pub time: WorldTime,
@@ -53,6 +53,15 @@ pub enum WriteError {
 }
 
 impl World {
+    /// Nobody is there yet, and time has not started.
+    pub fn new(grid: Grid) -> Self {
+        Self {
+            grid,
+            time: WorldTime::default(),
+            players: Players::default(),
+        }
+    }
+
     pub(crate) fn transact<T, E: From<WriteError>>(
         &mut self,
         max_edits: usize,
@@ -184,8 +193,14 @@ impl Transaction<'_> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use hs_core::pos::{ChunkPos, SpaceId};
-    use hs_world::chunk::Chunk;
+    use hs_world::{
+        chunk::Chunk,
+        grid::{DEFAULT_MAX_REFINED, Rules},
+        material::Materials,
+    };
 
     use super::*;
 
@@ -201,7 +216,10 @@ mod tests {
     fn world() -> World {
         let mut world = World {
             time: WorldTime(70),
-            ..World::default()
+            ..World::new(Grid::new(Rules {
+                max_refined: DEFAULT_MAX_REFINED,
+                materials: Arc::new(Materials::new([true])),
+            }))
         };
         let at = InSpace {
             space: SpaceId::DEFAULT,
@@ -241,6 +259,15 @@ mod tests {
             done,
             Err(WriteError::Edit(EditError::Unloaded { .. }))
         ));
+        assert_eq!(material(&world.grid, 3), MaterialId::AIR);
+
+        let unknown = MaterialId(2);
+        let done = world.transact(10, |transaction| {
+            transaction.set(voxel(3), STONE)?;
+            transaction.set(voxel(4), unknown)
+        });
+        let refused = WriteError::Edit(EditError::UnknownMaterial(unknown));
+        assert_eq!(done.unwrap_err(), refused);
         assert_eq!(material(&world.grid, 3), MaterialId::AIR);
     }
 

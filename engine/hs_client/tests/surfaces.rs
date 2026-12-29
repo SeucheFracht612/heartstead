@@ -23,7 +23,7 @@ use hs_render::{
 use hs_render_headless::Headless;
 use hs_world::{
     chunk::{Brick, Chunk, Fluid},
-    grid::{Edit, Grid},
+    grid::{DEFAULT_MAX_REFINED, Edit, Grid, Rules},
     material::MaterialId,
 };
 
@@ -114,7 +114,7 @@ impl Stage {
 
     fn with(pool: &JobPool, settings: Settings) -> Self {
         Self {
-            grid: Grid::default(),
+            grid: Grid::new(Rules::all_solid(DEFAULT_MAX_REFINED)),
             surfaces: Surfaces::new(pool, settings),
             renderer: Recorder {
                 inner: Headless::new([320, 200]),
@@ -377,7 +377,7 @@ fn random_chunk(rng: &mut Rng, shape: Shape) -> Chunk {
             }
         }
     }
-    let mut grid = Grid::default();
+    let mut grid = Grid::new(Rules::all_solid(DEFAULT_MAX_REFINED));
     let at = chunk(0, 0, 0);
     grid.insert(at, Chunk::from_solids(&solids));
     let mut edit = grid.edit();
@@ -410,7 +410,7 @@ fn inner() -> impl Iterator<Item = At> {
 
 /// A random chunk of the closed world. Nothing is open towards the outside.
 fn closed_chunk(rng: &mut Rng, at: At, shape: Shape) -> Chunk {
-    let mut grid = Grid::default();
+    let mut grid = Grid::new(Rules::all_solid(DEFAULT_MAX_REFINED));
     grid.insert(at, random_chunk(rng, shape));
     let mut edit = grid.edit();
     for index in 0..LocalPos::COUNT {
@@ -1216,7 +1216,10 @@ fn chunks_that_get_more_detail_at_once_can_push_each_other_out() {
                 memory: limit,
                 ..Settings::default()
             };
-            let grid = std::mem::take(&mut stage.grid);
+            let grid = std::mem::replace(
+                &mut stage.grid,
+                Grid::new(Rules::all_solid(DEFAULT_MAX_REFINED)),
+            );
             stage = Stage::with(&pool, settings);
             stage.camera = voxel([-30 * 32, 0, 0]);
             stage.note(Applied {

@@ -11,7 +11,7 @@ use hs_core::{
 };
 use hs_world::{
     chunk::{Brick, Chunk, Fluid},
-    grid::{Edit, Grid},
+    grid::{DEFAULT_MAX_REFINED, Edit, Grid, Rules},
     material::MaterialId,
     raycast::Ray,
 };
@@ -43,7 +43,7 @@ fn material(number: usize) -> MaterialId {
 }
 
 fn grid_of(chunk: Chunk) -> Grid {
-    let mut grid = Grid::default();
+    let mut grid = Grid::new(Rules::all_solid(DEFAULT_MAX_REFINED));
     grid.insert(origin(), chunk);
     grid
 }
@@ -424,7 +424,7 @@ fn everything_else() {
         print(&format!("compact, {name}"), ns / 1000.0, "us");
     }
 
-    let mut air = Grid::default();
+    let mut air = Grid::new(Rules::all_solid(DEFAULT_MAX_REFINED));
     for index in 0..64 {
         let at = here(ChunkPos::new(index % 4, index / 16, index / 4 % 4).unwrap());
         air.insert(at, Chunk::uniform(material(0)));

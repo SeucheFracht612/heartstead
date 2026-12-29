@@ -1,6 +1,6 @@
 //! The loaded part of the world.
 
-use std::mem;
+use std::{iter, mem, sync::Arc};
 
 use hs_core::{
     hash::FixedHashMap,
@@ -10,11 +10,47 @@ use hs_core::{
 
 use crate::{
     chunk::{Brick, Cell, Chunk, Fluid, Replaced, Solid, TooManyRefined},
-    material::MaterialId,
+    material::{MaterialId, Materials},
 };
 
 /// How many refined voxels a chunk can hold unless the world is set up differently.
 pub const DEFAULT_MAX_REFINED: usize = 4096;
+
+/// What a world allows. Server and clients have to agree about it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rules {
+    /// How many refined voxels a chunk can hold.
+    pub max_refined: usize,
+    pub materials: Arc<Materials>,
+}
+
+/// Why a chunk cannot be part of a world.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum BadChunk {
+    #[error(transparent)]
+    TooManyRefined(#[from] TooManyRefined),
+    #[error("{} is not the number of a material", .0.0)]
+    UnknownMaterial(MaterialId),
+}
+
+impl Rules {
+    /// See [`Materials::all_solid`].
+    pub fn all_solid(max_refined: usize) -> Self {
+        Self {
+            max_refined,
+            materials: Arc::new(Materials::all_solid()),
+        }
+    }
+
+    pub fn check(&self, chunk: &Chunk) -> Result<(), BadChunk> {
+        let limit = self.max_refined;
+        if chunk.refined().count() > limit {
+            return Err(TooManyRefined { limit }.into());
+        }
+        let unknown = chunk.materials().find(|m| !self.materials.knows(*m));
+        unknown.map_or(Ok(()), |material| Err(BadChunk::UnknownMaterial(material)))
+    }
+}
 
 /// All loaded chunks of all spaces.
 ///
@@ -25,7 +61,7 @@ pub struct Grid {
     chunks: FixedHashMap<InSpace<ChunkPos>, Loaded>,
     /// Counts for all chunks together, so that no two states ever share a revision.
     last_revision: Revision,
-    max_refined: usize,
+    rules: Rules,
 }
 
 #[derive(Debug)]
@@ -89,6 +125,8 @@ pub enum EditError {
         chunk: InSpace<ChunkPos>,
         limit: usize,
     },
+    #[error("{} is not the number of a material", .0.0)]
+    UnknownMaterial(MaterialId),
 }
 
 /// A running batch of edits. See [`Grid::edit`].
@@ -145,31 +183,24 @@ impl LocalBox {
     }
 }
 
-impl Default for Grid {
-    fn default() -> Self {
-        Self::new(DEFAULT_MAX_REFINED)
-    }
-}
-
 impl Grid {
-    pub fn new(max_refined_per_chunk: usize) -> Self {
+    pub fn new(rules: Rules) -> Self {
         Self {
             chunks: FixedHashMap::default(),
             last_revision: Revision::default(),
-            max_refined: max_refined_per_chunk,
+            rules,
         }
     }
 
-    /// How many refined voxels a chunk can hold.
-    pub fn max_refined(&self) -> usize {
-        self.max_refined
+    pub fn rules(&self) -> &Rules {
+        &self.rules
     }
 
     /// Loads a chunk, or replaces it as a whole. Returns its revision.
     ///
-    /// The chunk has to respect the limit for refined voxels, because clients refuse others.
+    /// The chunk has to follow the [rules](Rules::check), because clients refuse others.
     pub fn insert(&mut self, at: InSpace<ChunkPos>, chunk: Chunk) -> Revision {
-        debug_assert!(chunk.refined().count() <= self.max_refined, "too many");
+        debug_assert_eq!(self.rules.check(&chunk), Ok(()));
         self.last_revision = self.last_revision.next();
         let loaded = Loaded {
             chunk,
@@ -285,6 +316,7 @@ impl Edit<'_> {
 
     /// Replaces a voxel, and discards its refinement if it had one.
     pub fn set(&mut self, at: InSpace<VoxelPos>, material: MaterialId) -> Result<bool, EditError> {
+        self.check([material])?;
         self.change(at, Part::Solids, |chunk, pos, _| {
             Ok(chunk.set(pos, material))
         })
@@ -298,6 +330,7 @@ impl Edit<'_> {
         micro: MicroPos,
         material: MaterialId,
     ) -> Result<bool, EditError> {
+        self.check([material])?;
         self.change(at, Part::Solids, |chunk, pos, limit| {
             chunk.set_micro(pos, micro, material, limit)
         })
@@ -311,6 +344,7 @@ impl Edit<'_> {
         parent: MaterialId,
         brick: Brick,
     ) -> Result<bool, EditError> {
+        self.check(iter::once(parent).chain(brick.materials()))?;
         self.change(at, Part::Solids, |chunk, pos, limit| {
             chunk.set_brick(pos, parent, brick, limit)
         })
@@ -322,6 +356,7 @@ impl Edit<'_> {
         at: InSpace<VoxelPos>,
         fluid: Option<Fluid>,
     ) -> Result<bool, EditError> {
+        self.check(fluid.map(|fluid| fluid.material))?;
         self.change(at, Part::Fluids, |chunk, pos, _| {
             Ok(chunk.set_fluid(pos, fluid))
         })
@@ -345,6 +380,12 @@ impl Edit<'_> {
         }
     }
 
+    fn check(&self, materials: impl IntoIterator<Item = MaterialId>) -> Result<(), EditError> {
+        let known = &self.grid.rules.materials;
+        let unknown = materials.into_iter().find(|m| !known.knows(*m));
+        unknown.map_or(Ok(()), |material| Err(EditError::UnknownMaterial(material)))
+    }
+
     fn change(
         &mut self,
         at: InSpace<VoxelPos>,
@@ -355,7 +396,7 @@ impl Edit<'_> {
         let Some(loaded) = self.grid.chunks.get_mut(&at) else {
             return Err(EditError::Unloaded { chunk: at });
         };
-        let replaced = edit(&mut loaded.chunk, pos, self.grid.max_refined)
+        let replaced = edit(&mut loaded.chunk, pos, self.grid.rules.max_refined)
             .map_err(|TooManyRefined { limit }| EditError::TooManyRefined { chunk: at, limit })?;
         let Some(replaced) = replaced else {
             return Ok(false);
@@ -453,7 +494,7 @@ mod tests {
 
     /// Two chunks of air next to each other: (0, 0, 0) and (-1, 0, 0).
     fn two_chunks() -> Grid {
-        let mut grid = Grid::default();
+        let mut grid = Grid::new(Rules::all_solid(DEFAULT_MAX_REFINED));
         grid.insert(chunk(0, 0, 0), Chunk::uniform(AIR));
         grid.insert(chunk(-1, 0, 0), Chunk::uniform(AIR));
         grid
@@ -461,6 +502,52 @@ mod tests {
 
     fn material(grid: &Grid, at: InSpace<VoxelPos>) -> Option<MaterialId> {
         grid.cell(at).map(|cell| cell.solid.material())
+    }
+
+    #[test]
+    fn a_world_only_has_materials_that_it_knows() {
+        const LAST: MaterialId = MaterialId(3);
+        const UNKNOWN: MaterialId = MaterialId(4);
+        let mut grid = Grid::new(Rules {
+            max_refined: 10,
+            materials: Arc::new(Materials::new([true, false, true])),
+        });
+        grid.insert(chunk(0, 0, 0), Chunk::uniform(AIR));
+        let at = voxel(0, 0, 0);
+        let mut mixed = Brick::filled(GRANITE);
+        mixed.set(micro(7), UNKNOWN);
+        let mut fine = Brick::filled(GRANITE);
+        fine.set(micro(7), LAST);
+        let fluid = |material| Some(Fluid { material, state: 1 });
+        let ((), changes) = batch(&mut grid, |edit| {
+            let refused = Err(EditError::UnknownMaterial(UNKNOWN));
+            assert_eq!(edit.set(at, UNKNOWN), refused);
+            assert_eq!(edit.set_micro(at, micro(0), UNKNOWN), refused);
+            assert_eq!(edit.set_brick(at, UNKNOWN, fine.clone()), refused);
+            assert_eq!(edit.set_brick(at, GRANITE, mixed.clone()), refused);
+            assert_eq!(edit.set_fluid(at, fluid(UNKNOWN)), refused);
+        });
+        assert_eq!(changes, []);
+        batch(&mut grid, |edit| {
+            assert_eq!(edit.set_fluid(at, fluid(LAST)), Ok(true));
+            assert_eq!(edit.set_fluid(at, None), Ok(true));
+            assert_eq!(edit.set(at, LAST), Ok(true));
+            assert_eq!(edit.set_brick(at, LAST, fine), Ok(true));
+        });
+
+        let rules = grid.rules();
+        assert_eq!(rules.check(grid.chunk(chunk(0, 0, 0)).unwrap()), Ok(()));
+        assert_eq!(rules.check(&Chunk::uniform(LAST)), Ok(()));
+        let unknown = Err(BadChunk::UnknownMaterial(UNKNOWN));
+        assert_eq!(rules.check(&Chunk::uniform(UNKNOWN)), unknown);
+        let strict = Rules {
+            max_refined: 0,
+            ..rules.clone()
+        };
+        let error = strict.check(grid.chunk(chunk(0, 0, 0)).unwrap());
+        assert_eq!(error, Err(TooManyRefined { limit: 0 }.into()));
+        assert!(!rules.materials.is_solid(AIR) && rules.materials.is_solid(GRANITE));
+        assert!(!rules.materials.is_solid(OAK) && rules.materials.is_solid(LAST));
     }
 
     #[test]
@@ -639,7 +726,7 @@ mod tests {
 
     #[test]
     fn a_failed_edit_changes_nothing_and_the_batch_goes_on() {
-        let mut grid = Grid::new(1);
+        let mut grid = Grid::new(Rules::all_solid(1));
         grid.insert(chunk(0, 0, 0), Chunk::uniform(GRANITE));
         let ((), changes) = batch(&mut grid, |edit| {
             let unloaded = edit.set(voxel(0, 32, 0), OAK).unwrap_err();
@@ -681,7 +768,7 @@ mod tests {
 
     #[test]
     fn revisions_are_not_reused_after_loading_a_chunk_again() {
-        let mut grid = Grid::default();
+        let mut grid = Grid::new(Rules::all_solid(DEFAULT_MAX_REFINED));
         let at = chunk(0, 0, 0);
         let mut seen = Vec::new();
         for _ in 0..3 {
@@ -729,7 +816,7 @@ mod tests {
 
     #[test]
     fn spaces_do_not_mix() {
-        let mut grid = Grid::default();
+        let mut grid = Grid::new(Rules::all_solid(DEFAULT_MAX_REFINED));
         let elsewhere = SpaceId(1);
         let at = chunk(0, 0, 0);
         grid.insert(at, Chunk::uniform(AIR));

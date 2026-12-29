@@ -272,6 +272,7 @@ mod tests {
 
     use super::*;
     use crate::chunk::{Brick, Chunk};
+    use crate::grid::{DEFAULT_MAX_REFINED, Rules};
     use crate::testing::batch;
 
     const AIR: MaterialId = MaterialId::AIR;
@@ -289,7 +290,7 @@ mod tests {
 
     /// Air within 64 m of the origin, except for these voxels.
     fn world(stones: &[(i64, i64, i64)]) -> Grid {
-        let mut grid = Grid::default();
+        let mut grid = Grid::new(Rules::all_solid(DEFAULT_MAX_REFINED));
         for index in 0..64 {
             let pos = ChunkPos::new(index % 4 - 2, index / 16 - 2, index / 4 % 4 - 2).unwrap();
             grid.insert(here(pos), Chunk::uniform(AIR));
@@ -507,7 +508,7 @@ mod tests {
     #[test]
     fn works_at_the_edge_of_the_world() {
         let edge = WORLD_LIMIT - 1;
-        let mut grid = Grid::default();
+        let mut grid = Grid::new(Rules::all_solid(DEFAULT_MAX_REFINED));
         grid.insert(here(ChunkPos::MAX), Chunk::uniform(AIR));
         grid.insert(here(ChunkPos::MIN), Chunk::uniform(AIR));
         batch(&mut grid, |edit| {
@@ -549,7 +550,7 @@ mod tests {
         let direction = DVec3::new(1.0, 0.37, -0.21);
         let ray = Ray::new(DVec3::new(0.3, 0.4, 0.6), direction, MAX_RANGE).unwrap();
         let end = ray.point(1000.0).floor().as_i64vec3();
-        let mut grid = Grid::default();
+        let mut grid = Grid::new(Rules::all_solid(DEFAULT_MAX_REFINED));
         for step in 0..=2000 {
             let at = ray.point(f64::from(step) * 0.5).floor().as_i64vec3();
             for y in -1..=1 {

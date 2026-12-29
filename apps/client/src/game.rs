@@ -1,7 +1,9 @@
 //! A game for one player: a server in its own thread, and a client that is connected to it.
 
 use std::{
-    io, thread,
+    io,
+    sync::Arc,
+    thread,
     time::{Duration, Instant},
 };
 
@@ -23,7 +25,10 @@ use hs_net::{
 use hs_render::{RenderError, Renderer};
 use hs_server::{Server, ServerThread, World};
 use hs_sim::movement::{Input, Mover, STEP};
-use hs_world::grid::Grid;
+use hs_world::{
+    grid::{DEFAULT_MAX_REFINED, Grid, Rules},
+    material::Materials,
+};
 
 use crate::{
     sandbox::{self, Request},
@@ -92,14 +97,18 @@ pub struct Corrections {
 impl Game {
     pub fn start(settings: Settings) -> io::Result<Self> {
         let pool = JobPool::new(settings.threads, MAX_WAITING)?;
-        let world = World::default();
+        let world = World::new(Grid::new(Rules::all_solid(DEFAULT_MAX_REFINED)));
         let mut server = Server::new(world, hs_server::Settings::default(), |_| sandbox::spawn());
         sandbox::register(&mut server);
         server.load_with(&pool, terrain::generate);
         let server = ServerThread::start(server);
         let (ours, theirs) = pair(&Clock::real(), settings.link);
         server.connect(Box::new(theirs));
-        let mut client = Client::connect(Box::new(ours), PlayerId(1));
+        let mut client = Client::connect(
+            Box::new(ours),
+            PlayerId(1),
+            Arc::new(Materials::all_solid()),
+        );
         client.unpack_with(&pool);
         client.look(settings.radius, settings.height);
         Ok(Self {
@@ -250,7 +259,11 @@ impl Game {
     #[cfg(test)]
     pub fn stop_server(&mut self) {
         let settings = hs_server::Settings::default();
-        let other = Server::new(World::default(), settings, |_| sandbox::spawn());
+        let other = Server::new(
+            World::new(Grid::new(Rules::all_solid(DEFAULT_MAX_REFINED))),
+            settings,
+            |_| sandbox::spawn(),
+        );
         self._server = ServerThread::start(other);
     }
 

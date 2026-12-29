@@ -26,7 +26,11 @@ use hs_render::{
 };
 use hs_render_headless::Headless;
 use hs_render_vk::{Offscreen, Settings, Stats};
-use hs_world::{chunk::Chunk, grid::Grid, material::MaterialId};
+use hs_world::{
+    chunk::Chunk,
+    grid::{DEFAULT_MAX_REFINED, Grid, Rules},
+    material::MaterialId,
+};
 
 const SIZE: [u32; 2] = [1920, 1080];
 const STEP: f64 = 1.0 / 60.0;
@@ -114,7 +118,7 @@ fn make_meshes() {
     ];
     let mut mesher = Mesher::new();
     for (name, y, content, detail) in kinds {
-        let mut grid = Grid::default();
+        let mut grid = Grid::new(Rules::all_solid(DEFAULT_MAX_REFINED));
         for (x, z) in (0..columns * columns).map(|i| (i % columns, i / columns)) {
             for y in y - 1..=y + 1 {
                 let at = here(x, y, z);

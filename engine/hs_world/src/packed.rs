@@ -1,6 +1,6 @@
 //! Compact storage for a cube of values.
 
-use std::sync::Arc;
+use std::{slice, sync::Arc};
 
 use crate::encode::{BadData, Reader, Value};
 
@@ -259,6 +259,15 @@ impl<V: Copy + Eq, const CELLS: usize> PackedGrid<V, CELLS> {
             Cells::Uniform(value) => out.fill(*value),
             Cells::Packed(packed) => packed.read(out),
             Cells::Plain(cells) => out.copy_from_slice(&cells[..]),
+        }
+    }
+
+    /// Every value that some cell has. May repeat values, and list some that no cell has any more.
+    pub fn values(&self) -> &[V] {
+        match &self.cells {
+            Cells::Uniform(value) => slice::from_ref(value),
+            Cells::Packed(packed) => &packed.values,
+            Cells::Plain(cells) => &cells[..],
         }
     }
 

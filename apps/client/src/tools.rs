@@ -244,7 +244,10 @@ mod tests {
     };
     use hs_server::{Server, Settings, World};
     use hs_sim::movement::{Abilities, Body};
-    use hs_world::chunk::Chunk;
+    use hs_world::{
+        chunk::Chunk,
+        grid::{DEFAULT_MAX_REFINED, Rules},
+    };
 
     use super::*;
     use crate::sandbox::{self, ABILITIES};
@@ -264,7 +267,7 @@ mod tests {
     }
 
     fn server(material: MaterialId) -> Server {
-        let mut world = World::default();
+        let mut world = World::new(Grid::new(Rules::all_solid(DEFAULT_MAX_REFINED)));
         for (x, y, z) in cube(1) {
             let at = here(ChunkPos::new(x, y, z).unwrap());
             world.grid.insert(at, Chunk::uniform(material));
@@ -447,7 +450,7 @@ mod tests {
             let done: Result<_, Failure> = server.transact(|change| apply(change, &changes));
             done.unwrap();
 
-            let mut old = Grid::default();
+            let mut old = Grid::new(Rules::all_solid(DEFAULT_MAX_REFINED));
             old.insert(here(at.pos.chunk()), before);
             let mut changed = 0;
             for micro in micros() {
