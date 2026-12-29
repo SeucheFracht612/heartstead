@@ -121,6 +121,7 @@ impl Manifest {
             name: self.name,
             version: self.version,
             folder: self.source.folder.clone(),
+            code: self.source.code.clone(),
         };
         (one, self.source)
     }

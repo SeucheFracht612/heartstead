@@ -1,0 +1,10 @@
+[material.stone]
+color = "#808080"
+
+[state.world.all]
+version = 1
+
+[state.world.all.fields.count]
+type = "integer"
+default = 0
+visible = "server"

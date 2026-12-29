@@ -1,2 +1,4 @@
 /target/
 /saves/
+# Built from the code of a mod.
+server.wasm*

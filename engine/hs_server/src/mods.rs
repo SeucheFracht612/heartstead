@@ -279,7 +279,7 @@ impl Mods {
     }
 
     /// How much a transaction can change now, by whomever.
-    pub(crate) fn limits(&self, settings: &Settings) -> Limits {
+    pub fn limits(&self, settings: &Settings) -> Limits {
         let room = match self.listeners.is_empty() {
             true => usize::MAX,
             false => settings.max_waiting.saturating_sub(self.waiting.len()),

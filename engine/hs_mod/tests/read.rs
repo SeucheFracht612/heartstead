@@ -6,7 +6,7 @@ use std::{
     sync::atomic::{AtomicU32, Ordering},
 };
 
-use hs_mod::{Source, read};
+use hs_mod::{Module, Source, read};
 
 /// A folder that disappears in the end.
 struct Folder(PathBuf);
@@ -90,6 +90,31 @@ fn several_folders_can_be_read_together() {
         folders,
         [&one, &two].map(|folder| format!("{}/a", shown(&folder.0)))
     );
+}
+
+#[test]
+fn a_mod_can_have_code() {
+    let folder = Folder::new();
+    for id in ["a", "b", "c", "d"] {
+        folder.write(&format!("{id}/mod.toml"), "");
+    }
+    folder.write("b/code/src/lib.rs", "");
+    // Whoever installs a mod does not need its source.
+    folder.write("c/server.wasm", [0xff]);
+    folder.write("d/code/src/lib.rs", "");
+    folder.write("d/server.wasm", [0xfe]);
+    let sources = folder.read().unwrap();
+    let codes: Vec<_> = sources.into_iter().map(|source| source.code).collect();
+    let built = |byte: u8| Module::Built([byte].into());
+    let expected = [Module::None, Module::NotBuilt, built(0xff), built(0xfe)];
+    assert_eq!(codes, expected);
+
+    let large = fs::File::create(folder.0.join("c/server.wasm")).unwrap();
+    large.set_len(32 << 20).unwrap();
+    folder.read().unwrap();
+    large.set_len((32 << 20) + 1).unwrap();
+    let expected = ["mods/c/server.wasm: the file has more than 32 MiB"];
+    assert_eq!(folder.read().unwrap_err(), expected);
 }
 
 #[test]

@@ -1,0 +1,150 @@
+/// How the server and the code of a mod talk to each other. This file is the only description of
+/// that: the engine and the SDK both generate their types from it.
+///
+/// Numbers of materials and fields are only valid until the mods are loaded again.
+package heartstead:server@0.1.0;
+
+interface types {
+    /// A voxel. It may lie outside the world, where nothing is.
+    record place {
+        space: u32,
+        x: s64,
+        y: s64,
+        z: s64,
+    }
+
+    record player-id {
+        high: u64,
+        low: u64,
+    }
+
+    /// A voxel that has changed. Meanwhile, it may have changed again, or back.
+    record change {
+        at: place,
+        /// The material before that. For a refined voxel, its parent.
+        before: u16,
+    }
+
+    /// What a player points at. The second part is the index of a microvoxel.
+    record target {
+        at: place,
+        micro: option<u16>,
+    }
+
+    /// Who sent a command. The player can reach the target.
+    record caller {
+        player: player-id,
+        target: option<target>,
+    }
+
+    record player {
+        id: player-id,
+        space: u32,
+        /// The middle between both feet.
+        feet: tuple<f64, f64, f64>,
+        width: f64,
+        height: f64,
+    }
+
+    variant cell {
+        whole(u16),
+        /// The parent, which is the material that the voxel counts as.
+        refined(u16),
+    }
+
+    /// A choice is a text here.
+    variant value {
+        boolean(bool),
+        integer(s64),
+        number(f64),
+        text(string),
+        material(u16),
+        color(tuple<u8, u8, u8>),
+        bytes(list<u8>),
+    }
+
+    enum kind {
+        boolean,
+        integer,
+        number,
+        text,
+        material,
+        color,
+        bytes,
+    }
+
+    enum owner {
+        %world,
+        player,
+    }
+
+    record handlers {
+        /// Names for messages, such as the names of the functions.
+        changes: list<string>,
+        /// Without the ID of the mod.
+        commands: list<string>,
+    }
+}
+
+/// What the mods define. It never changes while they are loaded.
+interface content {
+    use types.{kind, owner, value};
+
+    /// Every material has a name with an owner, like `sandbox:gravel`.
+    find-material: func(name: string) -> result<u16, string>;
+    has-mod: func(id: string) -> result<bool, string>;
+    /// The values of a property for all materials, by their number.
+    get-property: func(name: string, kind: kind) -> result<list<option<value>>, string>;
+    /// A field that a mod has declared. Returns its number.
+    find-field: func(owner: owner, state: string, name: string, kind: kind) -> result<u32, string>;
+}
+
+/// The world. Only handlers can use it.
+interface game {
+    use types.{cell, place, player, player-id, value};
+
+    /// Nothing if that place is not loaded.
+    get-cell: func(at: place) -> option<cell>;
+    /// Returns whether that changed anything, as the other functions do.
+    set-cell: func(at: place, material: u16) -> result<bool, string>;
+    get-micro: func(at: place, micro: u16) -> option<u16>;
+    set-micro: func(at: place, micro: u16, material: u16) -> result<bool, string>;
+    /// All 4,096 microvoxels, by index. They are all the same in a whole voxel.
+    get-brick: func(at: place) -> option<list<u16>>;
+    set-brick: func(at: place, parent: u16, cells: list<u16>) -> result<bool, string>;
+
+    /// Everyone who is here, by ID.
+    get-players: func() -> list<player>;
+    /// In ticks.
+    get-time: func() -> u64;
+
+    /// The player is needed for the fields of players, and only for those.
+    get-value: func(field: u32, player: option<player-id>) -> result<value, string>;
+    /// Only possible for fields that this mod has declared.
+    set-value: func(field: u32, player: option<player-id>, value: value) -> result<_, string>;
+}
+
+interface report {
+    /// Writes a line to the log.
+    log: func(text: string);
+    /// Ends the call as a failure. This never returns.
+    stop: func(reason: string);
+}
+
+/// What a mod has to offer. If one of the last two fails, everything that it did is taken back.
+interface code {
+    use types.{caller, change, handlers};
+
+    /// This is called once, before everything else.
+    start: func() -> result<handlers, string>;
+    /// Tells one handler about one change. The handler is given by its place in the list.
+    handle-change: func(handler: u32, change: change) -> result<_, string>;
+    handle-command: func(handler: u32, caller: caller, content: list<u8>) -> result<_, string>;
+}
+
+world server-mod {
+    import content;
+    import game;
+    import report;
+    export code;
+}

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["apps/*", "engine/*", "xtask"]
+members = ["apps/*", "engine/*", "mods/*/code", "sdk", "sdk/tests/mods/*/code", "xtask"]
 
 [workspace.package]
 version = "0.1.0"
@@ -19,14 +19,16 @@ egui = { version = "0.38", default-features = false, features = ["default_fonts"
 # The version that rapier uses, so that both share their vector types.
 glam = "0.33"
 gpu-allocator = { version = "0.28", default-features = false, features = ["std", "vulkan"] }
+heartstead = { path = "sdk" }
 hs_client = { path = "engine/hs_client" }
 hs_core = { path = "engine/hs_core" }
-hs_mod = { path = "engine/hs_mod" }
+# Without `wasm`, unless a crate asks for it. Then nobody who tests a mod has to build Wasmtime.
+hs_mod = { path = "engine/hs_mod", default-features = false }
 hs_net = { path = "engine/hs_net" }
 hs_render = { path = "engine/hs_render" }
 hs_render_headless = { path = "engine/hs_render_headless" }
 hs_render_vk = { path = "engine/hs_render_vk" }
-hs_server = { path = "engine/hs_server" }
+hs_server = { path = "engine/hs_server", default-features = false }
 hs_sim = { path = "engine/hs_sim" }
 hs_world = { path = "engine/hs_world" }
 naga = { version = "31", features = ["wgsl-in", "spv-out"] }
@@ -42,7 +44,18 @@ thiserror = "2"
 toml = { version = "1.2", default-features = false, features = ["parse", "std"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
+wasmtime = { version = "52", default-features = false, features = [
+    "addr2line",
+    "component-model",
+    "cranelift",
+    "demangle",
+    "parallel-compilation",
+    "runtime",
+    "std",
+] }
 winit = "0.30"
+wit-bindgen = "0.64"
+wit-component = "0.264"
 zstd = { version = "0.14", default-features = false }
 
 [workspace.lints.rust]
@@ -58,3 +71,8 @@ opt-level = 1
 
 [profile.dev.package."*"]
 opt-level = 2
+
+# For the code of mods. A crash can then say in which line it was.
+[profile.mods]
+inherits = "release"
+debug = "line-tables-only"

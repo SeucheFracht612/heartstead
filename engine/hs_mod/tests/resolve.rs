@@ -35,6 +35,7 @@ impl Writer {
         Source {
             folder: format!("mods/{}", self.id),
             files,
+            ..Source::default()
         }
     }
 }
@@ -279,6 +280,7 @@ fn one_mod(data: &str) -> Content {
     let source = Source {
         folder: "mods/a".into(),
         files: files.map(|(path, text)| (path.into(), text.into())).into(),
+        ..Source::default()
     };
     Content::resolve(vec![source]).unwrap()
 }
@@ -407,6 +409,7 @@ fn state_is_sorted_by_owner_and_name() {
             ("data/x.toml".into(), states.into()),
         ]
         .into(),
+        ..Source::default()
     };
     let content = Content::resolve(vec![
         source(
@@ -573,6 +576,7 @@ fn optional_mods_only_count_if_they_are_there() {
             ("data/x.toml".into(), data.into()),
         ]
         .into(),
+        ..Source::default()
     };
     let a = source(
         "a",

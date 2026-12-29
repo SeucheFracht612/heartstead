@@ -2,29 +2,14 @@
 
 use std::collections::{HashSet, VecDeque};
 
-/// A workspace crate, as far as the rules care.
-#[derive(Debug, Clone)]
-pub struct Crate {
-    pub name: String,
-    /// Directory relative to the workspace root, with forward slashes.
-    pub dir: String,
-    pub deps: Vec<Dep>,
-    pub uses_workspace_lints: bool,
-}
-
-/// A direct dependency on another workspace crate.
-#[derive(Debug, Clone)]
-pub struct Dep {
-    pub name: String,
-    pub test_only: bool,
-}
+use xtask::Package;
 
 /// Crates that may set their own lints. The workspace lints forbid `unsafe`, which every call to
-/// Vulkan needs.
-const OWN_LINTS: &[&str] = &["hs_render_vk"];
+/// Vulkan needs. The SDK contains generated code that connects a mod to the engine.
+const OWN_LINTS: &[&str] = &["hs_render_vk", "heartstead"];
 
 /// Describes every broken rule in one line each.
-pub fn violations(crates: &[Crate]) -> Vec<String> {
+pub fn violations(crates: &[Package]) -> Vec<String> {
     let mut found = Vec::new();
     for krate in crates {
         let name = &krate.name;
@@ -39,7 +24,7 @@ pub fn violations(crates: &[Crate]) -> Vec<String> {
         }
 
         if krate.dir.starts_with("engine/") || krate.dir == "apps/server" {
-            for path in paths_to(crates, krate, true, |c| c.dir.starts_with("mods/")) {
+            for path in paths_to(crates, krate, true, Package::is_mod) {
                 found.push(format!("the engine must not depend on mods: {path}"));
             }
         }
@@ -52,9 +37,9 @@ pub fn violations(crates: &[Crate]) -> Vec<String> {
             }
         }
 
-        if krate.dir.starts_with("mods/") {
+        if krate.is_mod() {
             for dep in &krate.deps {
-                if !dir_of(crates, &dep.name).is_some_and(|dir| in_dir(dir, "sdk")) {
+                if dir_of(crates, &dep.name) != Some("sdk") {
                     found.push(format!(
                         "mods may only use the sdk, but {name} uses {}",
                         dep.name
@@ -72,17 +57,12 @@ pub fn violations(crates: &[Crate]) -> Vec<String> {
     found
 }
 
-fn is_client_only(krate: &Crate) -> bool {
+fn is_client_only(krate: &Package) -> bool {
     matches!(krate.name.as_str(), "hs_client" | "hs_ui" | "hs_audio")
         || krate.name.starts_with("hs_render")
 }
 
-fn in_dir(dir: &str, parent: &str) -> bool {
-    dir.strip_prefix(parent)
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-}
-
-fn dir_of<'a>(crates: &'a [Crate], name: &str) -> Option<&'a str> {
+fn dir_of<'a>(crates: &'a [Package], name: &str) -> Option<&'a str> {
     crates
         .iter()
         .find(|c| c.name == name)
@@ -94,10 +74,10 @@ fn dir_of<'a>(crates: &'a [Crate], name: &str) -> Option<&'a str> {
 /// Test-only dependencies of `from` itself count if `own_tests` is set. Those of crates further
 /// along never do, because Cargo does not build them for a dependent.
 fn paths_to(
-    crates: &[Crate],
-    from: &Crate,
+    crates: &[Package],
+    from: &Package,
     own_tests: bool,
-    forbidden: impl Fn(&Crate) -> bool,
+    forbidden: impl Fn(&Package) -> bool,
 ) -> Vec<String> {
     let mut found = Vec::new();
     let mut seen = HashSet::from([from.name.as_str()]);
@@ -124,12 +104,18 @@ fn paths_to(
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
+    use xtask::Dep;
+
     use super::*;
 
-    fn krate(dir: &str, deps: &[&str]) -> Crate {
-        Crate {
+    fn krate(dir: &str, deps: &[&str]) -> Package {
+        Package {
             name: dir.rsplit('/').next().unwrap().to_owned(),
+            manifest: PathBuf::new(),
             dir: dir.to_owned(),
+            library: None,
             deps: deps
                 .iter()
                 .map(|name| Dep {
@@ -142,7 +128,7 @@ mod tests {
     }
 
     #[track_caller]
-    fn assert_one(crates: &[Crate], mentions: &[&str]) {
+    fn assert_one(crates: &[Package], mentions: &[&str]) {
         let found = violations(crates);
         assert_eq!(found.len(), 1, "{found:?}");
         for word in mentions {
@@ -223,6 +209,18 @@ mod tests {
             krate("mods/sandbox", &["sdk", "hs_world"]),
         ];
         assert_one(&crates, &["sandbox", "hs_world"]);
+        // Test mods follow the same rules as real ones.
+        let crates = [
+            krate("sdk", &["test:actions"]),
+            krate("sdk/tests/mods/actions", &["sdk", "trouble"]),
+            krate("sdk/tests/mods/trouble", &["sdk"]),
+        ];
+        assert_one(&crates, &["actions", "trouble"]);
+        let crates = [
+            krate("engine/hs_mod", &["test:actions"]),
+            krate("sdk/tests/mods/actions", &[]),
+        ];
+        assert_one(&crates, &["hs_mod", "actions"]);
     }
 
     #[test]

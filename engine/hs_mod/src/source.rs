@@ -5,6 +5,7 @@ use std::{
     fs::{self, File},
     io::{self, Read},
     path::{MAIN_SEPARATOR_STR, Path, PathBuf},
+    sync::Arc,
 };
 
 use crate::problem::{Problems, Report};
@@ -16,11 +17,17 @@ const MAX_FILES: usize = 10_000;
 const MAX_DEPTH: usize = 16;
 /// Bytes per file.
 const MAX_FILE: u64 = 4 << 20;
+/// Bytes of the code of a mod.
+const MAX_CODE: u64 = 32 << 20;
 /// Bytes of all files of all mods.
 const MAX_TOTAL: u64 = 256 << 20;
 
 pub(crate) const MANIFEST: &str = "mod.toml";
 const DATA: &str = "data";
+/// The code of a mod as its author wrote it.
+const CODE: &str = "code";
+/// What was built from it.
+const BUILT: &str = "server.wasm";
 
 /// The files of one mod.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -30,6 +37,18 @@ pub struct Source {
     /// The content of `mod.toml`, and of everything below `data`. Their paths start in the folder
     /// of the mod and use `/`.
     pub files: BTreeMap<String, String>,
+    pub code: Module,
+}
+
+/// The code of a mod.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Module {
+    #[default]
+    None,
+    /// It is there, but nobody has built it.
+    NotBuilt,
+    /// What stands in `server.wasm`. Nobody has checked it yet.
+    Built(Arc<[u8]>),
 }
 
 /// Reads all mods in these folders. Each folder in one of them is a mod.
@@ -51,7 +70,7 @@ pub fn read(folders: &[PathBuf]) -> Result<Vec<Source>, Problems> {
             }
             let mut source = Source {
                 folder: format!("{}/{name}", shown(folder).trim_end_matches('/')),
-                files: BTreeMap::new(),
+                ..Source::default()
             };
             reader.read_mod(&path, &mut source);
             mods.push(source);
@@ -106,6 +125,13 @@ impl Reader {
         if data.exists() {
             self.read_data(&data, DATA, 0, source);
         }
+        let built = folder.join(BUILT);
+        if built.exists() {
+            let bytes = self.read_bytes(&built, BUILT, MAX_CODE, source);
+            source.code = bytes.map_or(Module::None, |bytes| Module::Built(bytes.into()));
+        } else if folder.join(CODE).exists() {
+            source.code = Module::NotBuilt;
+        }
     }
 
     fn read_data(&mut self, folder: &Path, name: &str, depth: usize, source: &mut Source) {
@@ -134,29 +160,45 @@ impl Reader {
     }
 
     fn read_file(&mut self, path: &Path, name: String, source: &mut Source) {
+        let Some(bytes) = self.read_bytes(path, &name, MAX_FILE, source) else {
+            return;
+        };
+        match String::from_utf8(bytes) {
+            Ok(text) => _ = source.files.insert(name, text),
+            Err(_) => {
+                let file = format!("{}/{name}", source.folder);
+                self.report.about(&file, "the file is not UTF-8 text");
+            }
+        }
+    }
+
+    /// Reports it if this is not possible.
+    fn read_bytes(
+        &mut self,
+        path: &Path,
+        name: &str,
+        max: u64,
+        source: &Source,
+    ) -> Option<Vec<u8>> {
         if self.total > MAX_TOTAL {
             // This has been reported, and reading on could take forever.
-            return;
+            return None;
         }
         let mut bytes = vec![];
-        let read =
-            File::open(path).and_then(|file| file.take(MAX_FILE + 1).read_to_end(&mut bytes));
+        let read = File::open(path).and_then(|file| file.take(max + 1).read_to_end(&mut bytes));
         self.total += bytes.len() as u64;
-        let problem = match (read, String::from_utf8(bytes)) {
-            (Err(error), _) => format!("the file cannot be read: {error}"),
-            (Ok(_), _) if self.total > MAX_TOTAL => {
+        let problem = match read {
+            Err(error) => format!("the file cannot be read: {error}"),
+            Ok(_) if self.total > MAX_TOTAL => {
                 format!("all mods together have more than {} MiB", MAX_TOTAL >> 20)
             }
-            (Ok(length), _) if length as u64 > MAX_FILE => {
-                format!("the file has more than {} MiB", MAX_FILE >> 20)
+            Ok(length) if length as u64 > max => {
+                format!("the file has more than {} MiB", max >> 20)
             }
-            (Ok(_), Err(_)) => "the file is not UTF-8 text".to_owned(),
-            (Ok(_), Ok(text)) => {
-                source.files.insert(name, text);
-                return;
-            }
+            Ok(_) => return Some(bytes),
         };
         let file = format!("{}/{name}", source.folder);
         self.report.about(&file, problem);
+        None
     }
 }

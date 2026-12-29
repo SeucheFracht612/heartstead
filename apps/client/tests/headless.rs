@@ -494,6 +494,7 @@ fn the_inspector_explains_merged_materials() {
             ("data/x.toml".into(), data.into()),
         ]
         .into(),
+        ..Source::default()
     };
     let color = "[material]\ncopper.color = \"#ff8040\"";
     let tools = "[property.material]\nlevel = { type = \"integer\" }\n[material.copper]\n\
@@ -536,6 +537,7 @@ fn the_inspector_never_shows_endless_lines() {
         let content = Content::resolve(vec![Source {
             folder: "a".into(),
             files: files.map(|(path, text)| (path.into(), text.into())).into(),
+            ..Source::default()
         }]);
         inspector::lines(&content.unwrap(), MaterialId::AIR)
     };

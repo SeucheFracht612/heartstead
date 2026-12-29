@@ -335,8 +335,7 @@ impl Server {
                 if self.world.players.get(player).is_some() {
                     return Err(End::Taken);
                 }
-                self.world.players.insert(player, (self.spawn)(player));
-                self.world.memory.meet(player);
+                self.world.join(player, (self.spawn)(player));
                 session.introduce(player);
                 let commands = self.commands.iter().map(|(name, _)| name.clone());
                 session.send(&ToClient::Welcome {

@@ -10,6 +10,7 @@ fn source(folder: &str, manifest: &str) -> Source {
     Source {
         folder: folder.to_owned(),
         files: [("mod.toml".to_owned(), manifest.to_owned())].into(),
+        ..Source::default()
     }
 }
 

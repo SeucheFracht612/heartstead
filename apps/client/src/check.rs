@@ -35,6 +35,7 @@ mod tests {
                 files: [("mod.toml", manifest.as_str()), ("data/x.toml", data)]
                     .map(|(path, text)| (path.into(), text.into()))
                     .into(),
+                ..Source::default()
             }
         });
         Content::resolve(sources.collect()).unwrap()

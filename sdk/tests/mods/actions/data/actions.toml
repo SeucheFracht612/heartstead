@@ -1,0 +1,38 @@
+[property.material]
+hardness = { type = "number", default = 1.5 }
+level = { type = "integer", min = 0, max = 9 }
+label = { type = "text" }
+tool = { type = "choice", choices = ["axe", "pick"], default = "pick" }
+smooth = { type = "bool" }
+turns_into = { type = "material", default = "actions:moss" }
+
+[material.marble]
+color = "#f0f0f0"
+"actions:hardness" = 4.0
+"actions:level" = 3
+"actions:label" = "Märmör"
+"actions:smooth" = true
+
+[material.moss]
+color = "#306030"
+"actions:tool" = "axe"
+"actions:turns_into" = "actions:marble"
+
+[state.world.all]
+version = 1
+
+[state.world.all.fields]
+trace = { type = "bytes" }
+digest = { type = "integer", default = 0, visible = "server" }
+level = { type = "integer", min = 0, max = 200, default = 5, visible = "server" }
+weight = { type = "number", max = 100.0, default = 0.5, visible = "server" }
+note = { type = "text", default = "nothing", visible = "server" }
+tool = { type = "choice", choices = ["axe", "pick"], default = "axe", visible = "server" }
+is_on = { type = "bool", default = false, visible = "server" }
+best = { type = "material", default = "actions:marble", visible = "server" }
+
+[state.player.each]
+version = 1
+
+[state.player.each.fields]
+score = { type = "integer", default = 100, visible = "server" }

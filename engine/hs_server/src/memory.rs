@@ -16,11 +16,15 @@ type Place = (FieldId, Option<PlayerId>);
 /// nobody has set is the default of its field.
 #[derive(Debug, Default)]
 pub struct Memory {
-    fields: Vec<Field>,
+    fields: Fields,
     values: BTreeMap<Place, Value>,
     /// Everyone who has ever been here.
     met: BTreeSet<PlayerId>,
 }
+
+/// Every field about the world or about players.
+#[derive(Debug, Default)]
+pub(crate) struct Fields(Vec<Field>);
 
 #[derive(Debug)]
 struct Field {
@@ -48,10 +52,9 @@ pub enum MemoryError {
     Unfit { field: String, problem: String },
 }
 
-impl Memory {
-    /// From now on, has the fields of this content. A value stays if there still is a field with
-    /// this name that can have it. Everything else is forgotten.
-    pub fn use_content(&mut self, content: &Content) {
+impl Fields {
+    /// The same content always has the same numbers.
+    pub fn new(content: &Content) -> Self {
         let states = content.states().iter();
         let states = states.filter(|state| matches!(state.owner, Owner::World | Owner::Player));
         let fields = states.flat_map(|state| {
@@ -63,10 +66,32 @@ impl Memory {
                 default: field.default.clone(),
             })
         });
-        let old = std::mem::replace(&mut self.fields, fields.collect());
+        Self(fields.collect())
+    }
+
+    pub fn find(&self, owner: Owner, state: &str, name: &str) -> Option<FieldId> {
+        let is_it = |field: &Field| {
+            field.owner == owner && field.state.as_str() == state && field.name == name
+        };
+        let place = self.0.iter().position(is_it)?;
+        Some(FieldId(
+            place.try_into().expect("nobody has so many fields"),
+        ))
+    }
+
+    pub fn kind(&self, field: FieldId) -> Option<&Kind> {
+        Some(&self.0.get(field.0 as usize)?.kind)
+    }
+}
+
+impl Memory {
+    /// From now on, has the fields of this content. A value stays if there still is a field with
+    /// this name that can have it. Everything else is forgotten.
+    pub fn use_content(&mut self, content: &Content) {
+        let old = std::mem::replace(&mut self.fields, Fields::new(content)).0;
         for ((id, player), value) in std::mem::take(&mut self.values) {
             let old = &old[id.0 as usize];
-            let Some(id) = self.find(old.owner, old.state.as_str(), &old.name) else {
+            let Some(id) = self.fields.find(old.owner, old.state.as_str(), &old.name) else {
                 continue;
             };
             let value = match value {
@@ -77,7 +102,7 @@ impl Memory {
                 },
                 value => value,
             };
-            if self.fields[id.0 as usize].kind.check(&value).is_ok() {
+            if self.fields.0[id.0 as usize].kind.check(&value).is_ok() {
                 self.values.insert((id, player), value);
             }
         }
@@ -89,18 +114,7 @@ impl Memory {
     }
 
     pub fn find(&self, owner: Owner, state: &str, name: &str) -> Option<FieldId> {
-        let is_it = |field: &Field| {
-            field.owner == owner && field.state.as_str() == state && field.name == name
-        };
-        let place = self.fields.iter().position(is_it)?;
-        Some(FieldId(
-            place.try_into().expect("nobody has so many fields"),
-        ))
-    }
-
-    /// The field has to exist.
-    pub fn kind(&self, field: FieldId) -> &Kind {
-        &self.fields[field.0 as usize].kind
+        self.fields.find(owner, state, name)
     }
 
     /// `player` is `None` for a field about the world.
@@ -144,7 +158,7 @@ impl Memory {
     }
 
     fn check(&self, field: FieldId, player: Option<PlayerId>) -> Result<&Field, MemoryError> {
-        let field = self.fields.get(field.0 as usize);
+        let field = self.fields.0.get(field.0 as usize);
         let field = field.ok_or(MemoryError::NoField)?;
         match (field.owner, player) {
             (Owner::Player, None) => Err(MemoryError::AboutPlayers(field.name.clone())),
@@ -174,6 +188,7 @@ mod tests {
             Source {
                 folder: format!("mods/{id}"),
                 files: files.map(|(path, text)| (path.to_owned(), text)).into(),
+                ..Source::default()
             }
         };
         Content::resolve(vec![source("a", data), source("b", other)]).unwrap()
@@ -216,7 +231,7 @@ mod tests {
         ] {
             assert_eq!(memory.find(owner, state, name), None);
         }
-        assert_eq!(memory.kind(rain), &Kind::Bool);
+        assert_eq!(memory.fields.kind(rain), Some(&Kind::Bool));
 
         assert_eq!(memory.get(rain, None), Ok(&Value::Bool(true)));
         assert_eq!(memory.get(score, Some(ALICE)), Ok(&Value::Integer(7)));

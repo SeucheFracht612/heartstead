@@ -1,0 +1,8 @@
+# Does whatever a test tells it. Only for tests.
+id = "actions"
+name = "Actions"
+version = "1.0.0"
+
+[optional]
+trouble = "1"
+missing = "1"

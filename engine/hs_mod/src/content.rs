@@ -16,7 +16,7 @@ use crate::{
     order::{self, Reason},
     problem::{Problems, Report},
     resolve::{self, AIR, COLOR, Material, Property, SOLID},
-    source::{self, Source},
+    source::{self, Module, Source},
     state::State,
     value::{Kind, Value},
 };
@@ -34,6 +34,7 @@ pub struct Mod {
     pub needs: BTreeSet<String>,
     /// The mods that it knows, but which may be missing.
     pub optional: BTreeSet<String>,
+    pub code: Module,
 }
 
 impl Mod {

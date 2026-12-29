@@ -1,0 +1,4 @@
+# Does everything wrong that a mod can do wrong. Only for tests.
+id = "trouble"
+name = "Trouble"
+version = "1.0.0"

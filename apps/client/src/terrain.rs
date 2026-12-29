@@ -290,6 +290,7 @@ mod tests {
         let content = Content::resolve(vec![Source {
             folder: "mods/sandbox".into(),
             files: [("mod.toml".into(), mod_toml.into())].into(),
+            ..Source::default()
         }]);
         let error = Terrain::new(&content.unwrap(), Rules::all_solid(1)).err();
         assert!(error.unwrap().contains("`sandbox:grass`"));

@@ -1,0 +1,4 @@
+# Calls one function of the engine again and again. Only for measuring.
+id = "measure"
+name = "Measure"
+version = "1.0.0"

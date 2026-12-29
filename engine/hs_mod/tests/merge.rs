@@ -11,6 +11,7 @@ fn source(id: &str, manifest: &str, data: &str) -> Source {
     Source {
         folder: format!("mods/{id}"),
         files: files.map(|(path, text)| (path.to_owned(), text)).into(),
+        ..Source::default()
     }
 }
 

@@ -1,0 +1,48 @@
+# Enough for the most expensive bricks.
+[material.stone_0]
+color = "#008080"
+[material.stone_1]
+color = "#018080"
+[material.stone_2]
+color = "#028080"
+[material.stone_3]
+color = "#038080"
+[material.stone_4]
+color = "#048080"
+[material.stone_5]
+color = "#058080"
+[material.stone_6]
+color = "#068080"
+[material.stone_7]
+color = "#078080"
+[material.stone_8]
+color = "#088080"
+[material.stone_9]
+color = "#098080"
+[material.stone_10]
+color = "#0a8080"
+[material.stone_11]
+color = "#0b8080"
+[material.stone_12]
+color = "#0c8080"
+[material.stone_13]
+color = "#0d8080"
+[material.stone_14]
+color = "#0e8080"
+[material.stone_15]
+color = "#0f8080"
+[material.stone_16]
+color = "#108080"
+[material.stone_17]
+color = "#118080"
+[material.stone_18]
+color = "#128080"
+[material.stone_19]
+color = "#138080"
+
+[state.world.all]
+version = 1
+
+[state.world.all.fields]
+number = { type = "integer", default = 0, visible = "server" }
+bytes = { type = "bytes" }

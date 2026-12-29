@@ -52,7 +52,7 @@ pub struct Transaction {
 
 /// How much one transaction can change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Limits {
+pub struct Limits {
     pub edits: usize,
     /// For how many changes of voxels there is still room, until mods have been told about them.
     pub room: usize,
@@ -87,8 +87,14 @@ impl World {
         }
     }
 
+    /// From now on, this player is here.
+    pub fn join(&mut self, player: PlayerId, mover: Mover) {
+        self.players.insert(player, mover);
+        self.memory.meet(player);
+    }
+
     /// Moves the world into a transaction, until that has [ended](Self::end).
-    pub(crate) fn begin(&mut self, limits: Limits) -> Transaction {
+    pub fn begin(&mut self, limits: Limits) -> Transaction {
         let nothing = Self::new(Grid::new(self.grid.rules().clone()));
         let mut world = mem::replace(self, nothing);
         Transaction {
@@ -103,7 +109,7 @@ impl World {
     }
 
     /// Takes the world back, with all changes if there is a result, and otherwise without any.
-    pub(crate) fn end<T, E: From<WriteError>>(
+    pub fn end<T, E: From<WriteError>>(
         &mut self,
         transaction: Transaction,
         result: Result<T, E>,

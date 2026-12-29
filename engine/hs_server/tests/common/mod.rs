@@ -91,6 +91,7 @@ pub fn content() -> Arc<Content> {
         Source {
             folder: format!("mods/{id}"),
             files: files.map(|(path, text)| (path.to_owned(), text)).into(),
+            ..Source::default()
         }
     };
     Arc::new(Content::resolve(vec![source("a"), source("b")]).unwrap())
