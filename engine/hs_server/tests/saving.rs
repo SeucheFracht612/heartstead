@@ -756,20 +756,30 @@ fn what_everybody_can_do_also_changes_for_those_who_are_away() {
     assert!(runner.speed > ABILITIES.speed + 1.0 || runner.speed < ABILITIES.speed - 1.0);
     assert!(flyer.flying.is_some());
 
+    drop(server);
+    // What they can do when everybody can do this.
+    let saved = |usual: &Abilities| {
+        let mut save = Save::open(&folder.0).unwrap();
+        let world = save.world(&two_mods().0, usual).unwrap();
+        let away = world.players.away().map(|(_, mover)| *mover.abilities());
+        away.collect::<Vec<_>>()
+    };
     let new = Abilities {
         speed: 6.0,
         ..ABILITIES
     };
-    server.set_abilities(new).unwrap();
     let flying = flyer.flying;
     let expected = [new, Abilities { flying, ..new }];
+    assert_eq!(saved(&ABILITIES), [runner, flyer]);
+    assert_eq!(saved(&new), expected);
+
+    // The same while somebody plays.
+    let mut server = open_folder(&folder, &pool, rarely());
+    server.set_abilities(new).unwrap();
     assert_eq!(abilities(&server), expected);
     server.save().unwrap();
     drop(server);
-    let mut save = Save::open(&folder.0).unwrap();
-    let world = save.world(&two_mods().0, &new).unwrap();
-    let away = world.players.away().map(|(_, mover)| *mover.abilities());
-    assert_eq!(away.collect::<Vec<_>>(), expected);
+    assert_eq!(saved(&new), expected);
 }
 
 #[test]
@@ -1035,10 +1045,13 @@ fn chunks_that_wait_for_a_save_have_a_limit() {
         load(&mut server, [at]);
         set(&mut server, inside(at), GLASS);
     }
-    load(&mut server, [chunk(0, 1, 0)]);
-    tick_until(&mut server, |server| {
-        server.world().grid.positions().count() == 1
-    });
+    let unload_all = |server: &mut Server| {
+        load(server, [chunk(0, 1, 0)]);
+        tick_until(server, |server| {
+            server.world().grid.positions().count() == 1
+        });
+    };
+    unload_all(&mut server);
     // Like a crash.
     drop(server);
     let mut server = open_folder(&folder, &pool, settings());
@@ -1046,17 +1059,26 @@ fn chunks_that_wait_for_a_save_have_a_limit() {
     let lost = all().filter(|at| material_at(&server, inside(*at)) != GLASS);
     let lost = lost.count();
     assert!(lost <= LIMIT, "{lost}");
-    server.save().unwrap();
 
-    // Whatever is in the save already waits for nothing.
-    let begin = Instant::now();
-    for at in all() {
-        load(&mut server, [at]);
+    // Whatever is in the save already waits for nothing, no matter how it got there.
+    for has_changed in [false, true] {
+        if has_changed {
+            for at in all() {
+                load(&mut server, [at]);
+                set(&mut server, inside(at), SAND);
+            }
+            unload_all(&mut server);
+        }
+        server.save().unwrap();
+        let begin = Instant::now();
+        unload_all(&mut server);
+        for at in all() {
+            load(&mut server, [at]);
+        }
+        let since = begin.elapsed();
+        let (age, _) = server.storage().unwrap().last().unwrap();
+        assert!(age >= since, "it has been saved again: {has_changed}");
     }
-    server.tick();
-    let since = begin.elapsed();
-    let (age, _) = server.storage().unwrap().last().unwrap();
-    assert!(age >= since, "it has been saved again");
 }
 
 /// Does something with the file of a world that nobody plays in.
