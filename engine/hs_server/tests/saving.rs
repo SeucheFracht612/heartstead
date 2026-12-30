@@ -1018,8 +1018,15 @@ fn chunks_that_wait_for_a_save_have_a_limit() {
         max_unloaded: LIMIT,
         ..rarely()
     };
+    open_folder(&folder, &pool, settings()).save().unwrap();
+    // Like a very slow disk.
+    let slow = "CREATE TRIGGER slow BEFORE INSERT ON chunks BEGIN
+                SELECT count(*) FROM (WITH RECURSIVE numbers(n) AS
+                    (SELECT 1 UNION ALL SELECT n + 1 FROM numbers LIMIT 100000)
+                    SELECT n FROM numbers); END;";
+    tamper(&folder, slow);
     let mut server = open_folder(&folder, &pool, settings());
-    let all = || (0..100).map(|x| chunk(x, 0, 0));
+    let all = || (0..40).map(|x| chunk(x, 0, 0));
     let inside = |at: InSpace<ChunkPos>| InSpace {
         space: at.space,
         pos: at.pos.voxel(LocalPos::new(9, 9, 9).unwrap()),
@@ -1329,6 +1336,36 @@ fn mods_hear_of_materials_by_the_names_that_they_have_now() {
         before: MaterialId(1),
     };
     assert_eq!(changes, [change]);
+}
+
+#[test]
+fn what_happens_before_the_world_is_loaded_is_told_after_what_was_still_waiting() {
+    let folder = Folder::new();
+    let pool = JobPool::new(1, 1000).unwrap();
+    open_folder(&folder, &pool, rarely()).save().unwrap();
+    let old = |all: &mut Raw| still_waiting(all, ([1, 2, 3], STONE.0));
+    let mut save = open_changed(&folder, Table::World, old).unwrap();
+    let content = two_mods().0;
+    let world = save.world(&content, &ABILITIES).unwrap();
+    let mut server = Server::new(world, rarely(), ABILITIES, |_, _, _| None);
+    let heard = Heard::new();
+    let list = heard.clone();
+    let listener = listener(move |change, _| {
+        list.add(change);
+        Ok(())
+    });
+    server.use_mods(mods_with(content, vec![listener])).unwrap();
+    server.insert_chunk(chunk(5, 0, 0), Chunk::uniform(GLASS));
+    set(&mut server, at(165, 0, 0), SAND);
+    server.load_with(&pool, save, natural);
+    let mut changes = vec![];
+    tick_until(&mut server, |_| {
+        changes.extend(heard.take());
+        changes.len() == 2
+    });
+    let changes = changes.iter().map(|change| (change.at, change.before));
+    let expected = [(at(1, 2, 3), STONE), (at(165, 0, 0), GLASS)];
+    assert_eq!(changes.collect::<Vec<_>>(), expected);
 }
 
 #[test]
