@@ -275,6 +275,20 @@ fn a_new_world_keeps_its_mods_and_its_land_if_somebody_edits_them() {
     assert!(now.makes_same_as(&old));
 }
 
+#[test]
+fn a_world_can_save_everything_from_some_day_on() {
+    let place = Place::new("some-day");
+    let saves_all = |save_all| {
+        visit(Start {
+            save_all,
+            ..place.start()
+        });
+        let opened = Opened::new(&place.start()).unwrap();
+        opened.save.about().unwrap().save_all
+    };
+    assert_eq!([false, true, false].map(saves_all), [false, true, true]);
+}
+
 /// Every chunk in view, once all of them are there.
 fn see(start: &Start) -> BTreeMap<InSpace<ChunkPos>, Chunk> {
     let (mut client, mut renderer) = (Client::new(play(start)), Headless::new(SIZE));

@@ -161,7 +161,8 @@ fn a_stored_generator_makes_the_same_land() {
         let stored = first.stored();
         let again = Worldgen::from_stored(stored.clone(), Seed(seed), SMALL).unwrap();
         assert!(again.makes_same_as(&first));
-        assert_eq!(again.stored(), stored);
+        // A message would contain all of the code.
+        assert!(again.stored() == stored, "it is not the same any more");
         assert_eq!(again.beginning(), first.beginning());
         for _ in 0..4 {
             let at = somewhere(rng);
