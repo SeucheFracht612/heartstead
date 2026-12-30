@@ -301,10 +301,8 @@ impl Loader {
                         world.memory.put_chunk(at, state);
                     }
                     self.loaded.insert(at, origin);
-                    match origin {
-                        Origin::Changed => save.note_loaded(at),
-                        _ if keeps_all => self.note_changed(at, save),
-                        _ => {}
+                    if keeps_all && origin != Origin::Changed {
+                        self.note_changed(at, save);
                     }
                     // Clients do not need to hear of a new version that is the same.
                     if world.grid.chunk(at) != Some(&chunk) {

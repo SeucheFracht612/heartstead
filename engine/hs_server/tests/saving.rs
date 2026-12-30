@@ -1001,6 +1001,17 @@ fn chunks_that_wait_for_a_save_have_a_limit() {
     let lost = all().filter(|at| material_at(&server, inside(*at)) != GLASS);
     let lost = lost.count();
     assert!(lost <= LIMIT, "{lost}");
+    server.save().unwrap();
+
+    // Whatever is in the save already waits for nothing.
+    let begin = Instant::now();
+    for at in all() {
+        load(&mut server, [at]);
+    }
+    server.tick();
+    let since = begin.elapsed();
+    let (age, _) = server.storage().unwrap().last().unwrap();
+    assert!(age >= since, "it has been saved again");
 }
 
 /// Does something with the file of a world that nobody plays in.

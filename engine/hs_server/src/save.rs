@@ -110,7 +110,8 @@ struct Chunks {
     changed: BTreeMap<InSpace<ChunkPos>, IsThere>,
     /// What the save writes that is running now.
     writing: BTreeMap<InSpace<ChunkPos>, IsThere>,
-    /// Every one of both that is there, but not loaded.
+    /// Those of both that are not loaded any more, as they were then. Some may have been loaded
+    /// again, but nobody has changed them since.
     unloaded: BTreeMap<InSpace<ChunkPos>, Kept>,
 }
 
@@ -320,14 +321,12 @@ impl Save {
 
     /// A loaded chunk differs from the one in the save.
     pub(crate) fn note_chunk(&mut self, at: InSpace<ChunkPos>) {
-        self.chunks.changed.insert(at, true);
-        self.chunks.unloaded.remove(&at);
+        self.chunks.note(at, true);
     }
 
     /// Nothing that somebody has done in this chunk counts any more.
     pub(crate) fn forget_chunk(&mut self, at: InSpace<ChunkPos>) {
-        self.chunks.changed.insert(at, false);
-        self.chunks.unloaded.remove(&at);
+        self.chunks.note(at, false);
     }
 
     /// A chunk that somebody has changed is no longer loaded.
@@ -335,11 +334,6 @@ impl Save {
         if self.chunks.is_there(at) == Some(true) {
             self.chunks.unloaded.insert(at, chunk);
         }
-    }
-
-    /// It is loaded again, as it was.
-    pub(crate) fn note_loaded(&mut self, at: InSpace<ChunkPos>) {
-        self.chunks.unloaded.remove(&at);
     }
 
     /// Where to look for a chunk that is not loaded.
@@ -480,6 +474,12 @@ impl Save {
 const CREATED: &str = "somebody has created a world";
 
 impl Chunks {
+    /// From now on, the chunk differs from the save.
+    fn note(&mut self, at: InSpace<ChunkPos>, is_there: IsThere) {
+        self.changed.insert(at, is_there);
+        self.unloaded.remove(&at);
+    }
+
     /// `None` if it is as in the save.
     fn is_there(&self, at: InSpace<ChunkPos>) -> Option<IsThere> {
         let latest = self.changed.get(&at).or_else(|| self.writing.get(&at));
