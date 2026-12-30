@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, AtomicU32, Ordering},
@@ -378,6 +378,25 @@ fn temporary_ones_leave_nothing_behind() {
     let _third = Database::temporary(FORMAT).unwrap();
     assert!(!folder.exists());
     assert!(second.folder().exists());
+}
+
+/// So nobody loses the last saves by copying only that.
+#[test]
+fn a_closed_world_is_a_single_file() {
+    let folder = Folder::new();
+    let mut database = open(&folder.world());
+    let put = |records: &mut Records| records.put(Table::World, b"a", b"1");
+    write(&mut database, put).unwrap();
+    let reader = database.reader();
+    assert!(reader.get(Table::World, b"a").unwrap().is_some());
+    drop(database);
+    let files = fs::read_dir(folder.world()).unwrap();
+    let files = files.map(|file| file.unwrap().file_name().into_string().unwrap());
+    assert_eq!(
+        files.collect::<BTreeSet<_>>(),
+        ["lock", "world.db"].map(str::to_owned).into()
+    );
+    drop(reader);
 }
 
 #[test]
