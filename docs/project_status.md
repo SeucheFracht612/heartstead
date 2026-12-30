@@ -17,7 +17,7 @@ What is implemented, verified, and measured. The plan is in the [Roadmap](roadma
 | 8. Content pipeline | Done, 2026-12-29: [design](designs/08_content_pipeline.md), [plan](plans/08_content_pipeline.md) |
 | 9. Wasm host and mod SDK | Done, 2026-12-29: [design](designs/09_wasm_host_and_sdk.md), [plan](plans/09_wasm_host_and_sdk.md) |
 | 10. World generation framework | Done, 2026-12-30: [design](designs/10_world_generation.md), [plan](plans/10_world_generation.md) |
-| 11. Saves | Built, 2026-12-30, but not tried on the laptop yet: [design](designs/11_saves.md), [plan](plans/11_saves.md) |
+| 11. Saves | Done, 2026-12-30: [design](designs/11_saves.md), [plan](plans/11_saves.md) |
 
 The engine code so far:
 
@@ -50,39 +50,32 @@ After changes to the renderer or the window, also run `pwsh tools/window_test.ps
 
 ## The reference laptop
 
-Measured on 2026-12-30, after chunk 10: Core Ultra 7 258V, Arc 140V, 32 GB, Debian 13 with KDE on Wayland, kernel 7.3, Mesa 25.0, plugged in, with the "balanced" power profile. `pwsh tools/laptop.ps1` copies the working tree there and runs any command in it.
+Measured on 2026-12-30, after chunk 11: Core Ultra 7 258V, Arc 140V, 32 GB, Debian 13 with KDE on Wayland, kernel 7.3, Mesa 25.0, plugged in, with the "balanced" power profile. `pwsh tools/laptop.ps1` copies the working tree there and runs any command in it.
 
 - **Tests:** all of them pass there, as do the dependency rules, formatting, and lints.
 - **Window** (last looked at after chunk 9): it opens on Wayland and draws 1920x1080 at the full 120 fps of the screen, or about 470 without vsync. The validation layers found nothing. This was only standing still: nobody has tried resizing, minimizing, or the controls there yet, and `tools/window_test.ps1` only works on Windows.
 
 | Per picture at 1920x1080, of 16.7 ms | Processor, median (99%) | Graphics, median (99%) |
 |---|---:|---:|
-| Full view, looking around | 0.27 ms (0.80) | 1.74 ms (3.50) |
-| Flying at 50 m/s | 0.38 ms (2.37) | 3.86 ms (5.34) |
-| Flying at 200 m/s | 0.49 ms (4.33) | 3.76 ms (5.23) |
-| While holes appear | 0.29 ms (2.15) | 1.59 ms (2.83) |
-| Most boxes and lines allowed, and overlay | 0.56 ms | 0.57 ms |
+| Full view, looking around | 0.30 ms (0.96) | 1.74 ms (3.49) |
+| Flying at 50 m/s | 0.37 ms (4.07) | 3.51 ms (5.33) |
+| Flying at 200 m/s | 0.54 ms (4.45) | 2.39 ms (5.26) |
+| While holes appear | 0.33 ms (2.12) | 1.59 ms (3.09) |
+| Most boxes and lines allowed, and overlay | 0.55 ms | 0.57 ms |
 
 | Other | Result |
 |---|---:|
-| Full view appears, first chunk / all | 0.42 / 5.9 s |
-| Catching up after flying at 200 m/s | 3.5 s |
+| Full view appears, first chunk / all | 0.45 / 5.7 s |
+| Catching up after flying at 200 m/s | 3.3 s |
 | A dug voxel is on the screen | 14 ms |
-| A rough hole of 3 m is on the screen | 49 ms (longest 63) |
-| Tick with 8 clients that walk and dig | 1.1 ms |
-| The same, and all in a new chunk on every tick | 22 ms |
-| Merging 1,000 / 65,530 materials | 3.3 / 243 ms |
-
-Since chunk 10, this is another world, with trees. So these times cannot be compared with older ones exactly.
+| A rough hole of 3 m is on the screen | 49 ms (longest 78) |
+| Tick with 8 clients that walk and dig | 1.2 ms |
+| The same, and all in a new chunk on every tick | 20 ms |
+| Merging 1,000 / 65,530 materials | 3.4 / 287 ms |
 
 ## Chunk 11: Saves
 
-**Still missing,** mostly because the laptop could not be reached:
-
-- Nothing of this has run on Linux yet.
-- Nothing is measured there: how fast a full view appears, how much saving delays a tick, and how much memory a long flight takes.
-- No disk has really been full yet. The tests only have a database that may not grow any more, and a save that fails while somebody plays.
-- `tools/window_test.ps1` has not run on Windows since this chunk, because it needs a computer that nobody is using.
+**Still missing:** `tools/window_test.ps1` has not run since this chunk, because it needs a computer that nobody is using.
 
 **What works:**
 
@@ -92,27 +85,28 @@ Since chunk 10, this is another world, with trees. So these times cannot be comp
 - **Old land stays.** The same 702 chunks, by hash, after a mod of the world was changed, reordered, taken out, or deleted. With `--save-all`, places that somebody has seen stay the same, also with new land.
 - **Every damage is noticed.** For each of about 900 flipped bits in a save, either everything that was saved is still the same, or the save is refused with a reason. No record ever changes or disappears without a word.
 - **Messages:** a save that fails, a damaged one, a second game in the same world, a save from a newer version, a missing mod, and another number for an old world each end with a sentence that says what is wrong and what to do. If it happens while playing, a window in the middle says why the game has ended.
+- **Full disks,** really full ones of 0.2, 3, and 40 MB on the laptop: the game ends and says why. With room again, each of these worlds goes on from its last save.
 - **State of voxels** works like what mods remember about players, and is gone as soon as the voxel gets another material.
-- **Memory no longer grows with what somebody has changed.** After a flight of 17 km, client and server take 957 MiB, with and without `--save-all`.
+- **Memory no longer grows with what somebody has changed.** After a flight of 17 km, client and server take 957 MiB, with and without `--save-all`, and about 1,010 MiB on the laptop.
 - **Deliberate bugs:** 181 were planted, and 43 went unnoticed at first. Five of those showed code that was not needed, which is gone, and one makes no difference. For the other 37 there are tests now, and each one was planted again and caught.
 
 The most important of those bugs: without one of the checks when a world is opened, a single flipped bit in the index of the database would have hidden a changed chunk, and the game would have made a new one over it.
 
-| Measured on a Ryzen 5 7500F | Time |
-|---|---:|
-| What saving adds to a tick with 1,000 changed chunks, longest of all | 0.45 ms |
-| The same with 10 or 100 | 0.17 ms |
-| Saving 2,200 records with 5.6 MiB, in the background | 114 ms |
-| Full view appears, all of it | 4.3 s |
-| The longest save while flying at 50 m/s and digging, in the background | 32 ms |
-| The longest one while flying at 100 m/s with `--save-all`, 13,611 records | 1.2 s |
-| Closing the world after that, 657 MiB | 0.7 s |
+| | Ryzen 5 7500F | Laptop |
+|---|---:|---:|
+| The most that saving adds to a tick, with 10 to 1,000 changed chunks | 0.45 ms | 0.8 ms |
+| Full view appears, all of it | 4.3 s | 5.7 s |
+| The longest save while flying at 50 m/s and digging, in the background | 32 ms | 57 ms |
+| The longest one while flying at 100 m/s with `--save-all`, about 13,500 records | 1.2 s | 0.6 s |
+| Closing the world after that, about 700 MiB | 0.7 s | 0.7 s |
 
-`cargo bench -p hs_server --bench saving` measures the first three. It fails if saving adds more than 1 ms to a tick.
+`cargo bench -p hs_server --bench saving` measures the first one, and fails if it is more than 1 ms.
 
 **An old mistake that came up:** with 60 ms of delay, a computer that stood still for two seconds was enough, and its player could not move any more. The server goes on without players who say nothing for half a second, and it counted what it made up as their steps. So everything that they did afterwards came too late, for good. This has been there since chunk 7. Now only a player's own steps are counted, and they can go on as soon as the server hears of them, also with 100 to 120 ms of delay and 3% loss.
 
 One test should have noticed: "a player can go on after a long silence". It only counted the steps on the player's own screen, while not a single one happened on the server. Now the server has to confirm them.
+
+**A benchmark was broken since this chunk,** and only the runs on the laptop showed it: a generator that asks for as much as it can when it starts now reaches the limit for what a save keeps of it, 64 MiB, before the one for instructions. The benchmark expected the other one.
 
 **Good to know:**
 
