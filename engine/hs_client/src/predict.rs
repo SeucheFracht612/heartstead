@@ -140,8 +140,6 @@ impl Prediction {
     pub fn confirm(&mut self, player: Mover, step: u64, answered: Option<u64>) {
         self.known = player;
         self.confirmed = step;
-        // The server may have gone on without the client.
-        self.last_step = self.last_step.max(step);
         self.open.retain(|open| match open {
             Open::Step { number, .. } => *number > step,
             Open::Guess { command, .. } => answered.is_none_or(|answered| *command > answered),

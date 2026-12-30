@@ -470,6 +470,9 @@ fn confirm<'a>(
         Some(old) if you.step < old.confirmed() => {
             Err(Disconnected::Unexpected("a step from the past"))
         }
+        Some(old) if you.step > old.last_step() => {
+            Err(Disconnected::Unexpected("a step that nobody has made"))
+        }
         Some(old) => {
             old.confirm(player, you.step, answered);
             Ok(old)
@@ -785,14 +788,13 @@ mod tests {
         assert_eq!(confirm(&mut client, &mut server, 7, 12).corrected, None);
         assert_eq!(client.unconfirmed(), 2);
         assert_eq!(steps(&mut client, &mut server), (13, 2, vec![0, 0, 0]));
-        // The server has gone on without the client.
-        confirm(&mut client, &mut server, 8, 30);
+        confirm(&mut client, &mut server, 8, 15);
         assert_eq!(client.unconfirmed(), 0);
-        assert_eq!(steps(&mut client, &mut server), (31, 2, vec![0]));
+        assert_eq!(steps(&mut client, &mut server), (16, 2, vec![0]));
         // Now it stops, so the player has to wait at some point.
         let count = (0..500).filter(|_| client.step(Input::default())).count();
         assert_eq!((count, client.unconfirmed()), (MAX_AHEAD - 1, MAX_AHEAD));
-        confirm(&mut client, &mut server, 9, 33);
+        confirm(&mut client, &mut server, 9, 18);
         let count = (0..500).filter(|_| client.step(Input::default())).count();
         assert_eq!(count, 3);
     }
@@ -899,7 +901,7 @@ mod tests {
         let mut velocity = DVec3::ZERO;
         for (time, faster, corrected) in [(6, 0.0, false), (7, 1.0, true), (8, 0.0, false)] {
             velocity.x += faster;
-            let mut you = you(time);
+            let mut you = you(0);
             you.body.velocity = velocity;
             server.say(&tell(Update { you, ..empty(time) }));
             let applied = client.poll().unwrap().unwrap();
@@ -1266,14 +1268,16 @@ mod tests {
             );
         }
 
-        // Steps never become unconfirmed again.
-        let (mut client, mut server) = welcomed();
-        for (time, step) in [(6, 5), (7, 4)] {
-            let you = you(step);
-            server.say(&tell(Update { you, ..empty(time) }));
+        // Steps never become unconfirmed again, and only the client makes new ones.
+        for next in [4, 6] {
+            let (mut client, mut server) = welcomed();
+            for (time, step) in [(6, 5), (7, next)] {
+                let you = you(step);
+                server.say(&tell(Update { you, ..empty(time) }));
+            }
+            assert!(client.poll().unwrap().is_some());
+            assert!(matches!(client.poll(), Err(Disconnected::Unexpected(_))));
         }
-        assert!(client.poll().unwrap().is_some());
-        assert!(matches!(client.poll(), Err(Disconnected::Unexpected(_))));
         let (mut client, mut server) = welcomed();
         server.0.send(Kind::Reliable, vec![99]).unwrap();
         assert_eq!(

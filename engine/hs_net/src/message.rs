@@ -98,8 +98,8 @@ pub struct Update {
 /// The client's own player at the end of a tick.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct You {
-    /// The last step that is part of this. Steps that the server had to replace, because it heard
-    /// nothing for a while, count as well.
+    /// The last step that is part of this. After a while without any, the server goes on without
+    /// the client. That does not count, but some steps may be left out for it if they come late.
     pub step: u64,
     pub space: SpaceId,
     pub body: Body,

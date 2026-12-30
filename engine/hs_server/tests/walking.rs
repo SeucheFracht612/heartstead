@@ -175,12 +175,13 @@ fn players_move_as_they_say_and_hear_where_they_are() {
         assert_eq!(found, &alice.mover);
     }
     assert!(alice.mover.body().at.x > 4.0);
-    // Without anything new, gravity still does its work after a while.
+    // Without anything new, gravity still does its work after a while. These are not her steps.
+    assert_ne!(alice.mover.body().velocity, DVec3::ZERO);
     for _ in 0..60 {
         server.tick();
     }
     let you = alice.update().you;
-    assert!((60 + 85..60 + 95).contains(&you.step), "{}", you.step);
+    assert_eq!(you.step, 60);
     assert_eq!((you.body.velocity, you.body.on_ground), (DVec3::ZERO, true));
 }
 

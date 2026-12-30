@@ -23,7 +23,7 @@ const EXPECTED: u32 = STEPS_PER_TICK * 95;
 
 #[derive(Debug)]
 pub struct Walk<C> {
-    /// The number of the last step that has happened.
+    /// The number of the last step of the player that has happened, or that came too late.
     done: u64,
     /// The steps after that one, and the number of the last command before each.
     steps: VecDeque<(Input, u64)>,
@@ -34,6 +34,9 @@ pub struct Walk<C> {
     allowed: u32,
     /// How many steps are missing, in hundredths.
     missing: u32,
+    /// Whether the server has made steps without the player since steps are missing. They have no
+    /// number, or whatever a player does who comes back would always be a bit too old.
+    went_on: bool,
     /// Whole steps that the player may make on top, because the server was held up.
     owed: u32,
 }
@@ -67,6 +70,7 @@ impl<C> Default for Walk<C> {
             settled: 0,
             allowed: 0,
             missing: 0,
+            went_on: false,
             owed: 0,
         }
     }
@@ -130,6 +134,14 @@ impl<C> Walk<C> {
             true => STEPS_PER_TICK * WHOLE,
             false => EXPECTED,
         };
+        // If only the network was silent, the player has made steps for the same time. Whatever
+        // cannot happen at once would keep everything after it waiting.
+        if self.went_on {
+            let possible = self.allowed / WHOLE + self.owed;
+            let late = self.steps.len().saturating_sub(possible as usize);
+            self.steps.drain(..late);
+            self.done += late as u64;
+        }
     }
 
     /// The command that happens next, unless that is a step.
@@ -161,18 +173,22 @@ impl<C> Walk<C> {
             Some((_, command)) if *command > self.settled && !goes_on => return None,
             Some((input, command)) => {
                 self.settled = self.settled.max(*command);
+                self.done += 1;
                 *input
             }
-            None if goes_on => Input::default(),
+            None if goes_on => {
+                self.went_on = true;
+                Input::default()
+            }
             None => return None,
         };
         self.steps.pop_front();
-        self.done += 1;
         match self.owed {
             0 => self.allowed -= WHOLE,
             _ => self.owed -= 1,
         }
         self.missing = self.missing.saturating_sub(WHOLE);
+        self.went_on &= self.missing > 0;
         Some(Next::Step(input))
     }
 }
@@ -353,33 +369,74 @@ mod tests {
         let mut walk = Walk::default();
         let first = (1..).find(|_| !tick(&mut walk).is_empty()).unwrap();
         assert_eq!(first, 16, "half a second");
-        let start = walk.done();
+        let mut made = 0;
         for _ in 0..300 {
-            assert!(tick(&mut walk).iter().all(|next| *next == Next::Step(STAY)));
+            let next = tick(&mut walk);
+            assert!(next.iter().all(|next| *next == Next::Step(STAY)));
+            made += next.len();
         }
-        assert!(
-            (560..=600).contains(&(walk.done() - start)),
-            "{}",
-            walk.done()
-        );
-        // What the client did in the meantime comes too late, except for the end.
-        let done = walk.done();
-        walk.add_steps(done - 5, 0, &steps(done - 5, 10)).unwrap();
-        let next = tick(&mut walk);
-        let expected: Vec<_> = (done + 1..done + 5).map(Some).collect();
-        assert_eq!(numbers(&next, done + 1), expected);
+        assert!((560..=600).contains(&made), "{made}");
+        assert_eq!(walk.done(), 0, "the client has done nothing yet");
+
+        // If its computer was held up, everything counts that it does from now on.
+        for number in [1, 3, 5] {
+            walk.add_steps(number, 0, &steps(number, 2)).unwrap();
+            let next = tick(&mut walk);
+            assert_eq!(numbers(&next, number), [Some(number), Some(number + 1)]);
+        }
+    }
+
+    #[test]
+    fn what_comes_after_a_silence_is_too_late_except_for_the_end() {
+        for (ticks, late) in [(15, 0), (16, 2), (40, 50), (60, 90), (300, 90)] {
+            let mut walk = Walk::default();
+            (0..ticks).for_each(|_| _ = tick(&mut walk));
+            // Only the network was silent, so the client has made all of these steps.
+            let made = (ticks * 2).min(MAX_AHEAD as u64);
+            walk.add_steps(1, 0, &steps(1, made)).unwrap();
+            let next = tick(&mut walk);
+            let expected: Vec<_> = (late + 1..=made).map(Some).collect();
+            assert_eq!(numbers(&next, late + 1), expected, "{ticks}");
+            assert_eq!(walk.done(), made);
+        }
+
+        // If the server was held up as well, that much more can happen at once.
+        let mut walk = Walk::default();
+        (0..60).for_each(|_| _ = tick(&mut walk));
+        walk.make_up_for(10);
+        walk.add_steps(1, 0, &steps(1, 120)).unwrap();
+        let expected: Vec<_> = (71..=120).map(Some).collect();
+        assert_eq!(numbers(&tick(&mut walk), 71), expected);
+    }
+
+    #[test]
+    fn a_silence_is_forgiven_at_some_point() {
+        let mut walk = Walk::default();
+        (0..60).for_each(|_| _ = tick(&mut walk));
+        // As many as normal, for ten seconds.
+        for _ in 0..300 {
+            let next = walk.done() + 1;
+            walk.add_steps(next, 0, &steps(next, 2)).unwrap();
+            assert_eq!(tick(&mut walk).len(), 2);
+        }
+        // Then nothing is left out any more, even if it has to wait.
+        let first = walk.done() + 1;
+        walk.add_steps(first, 0, &steps(first, 100)).unwrap();
+        let expected: Vec<_> = (first..first + 30).map(Some).collect();
+        assert_eq!(numbers(&tick(&mut walk), first), expected);
     }
 
     #[test]
     fn a_little_now_and_then_is_not_enough_to_stay_in_the_air() {
         let mut walk = Walk::default();
+        let mut happened = 0;
         for time in 0..600u64 {
             if time % 14 == 0 {
                 let next = walk.done() + 1;
                 walk.add_steps(next, 0, &steps(next, 1)).unwrap();
             }
-            tick(&mut walk);
-            assert!(walk.done() + 32 >= time * 190 / 100, "{time}");
+            happened += tick(&mut walk).len() as u64;
+            assert!(happened + 32 >= time * 190 / 100, "{time}");
         }
     }
 
@@ -503,23 +560,26 @@ mod tests {
     #[test]
     fn after_a_gap_steps_wait_for_their_commands_again() {
         let mut walk = Walk::default();
-        while walk.done() < 10 {
+        (0..60).for_each(|_| _ = tick(&mut walk));
+        // The step after the first command is one of those that come too late.
+        let mut new = steps(1, 100);
+        new[5].commands = 1;
+        walk.add_steps(1, 0, &new).unwrap();
+        assert_eq!(tick(&mut walk).len(), 30);
+        walk.add_command(1, 5, 1).unwrap();
+        for first in [101, 103, 105] {
+            walk.add_steps(first, 1, &steps(first, 2)).unwrap();
             tick(&mut walk);
         }
-        // The server has replaced a step that came after a command, and never heard of it.
-        walk.add_command(1, 5, 1).unwrap();
-        assert_eq!(tick(&mut walk)[0], Next::Command(1));
-        let first = walk.done() + 1;
-        let last = first + 30;
-        let mut new = steps(first, 30);
-        new.push(step(last, 1));
-        walk.add_steps(first, 1, &new).unwrap();
+        assert_eq!(walk.done(), 106);
+        walk.add_steps(107, 1, &[step(107, 0), step(108, 1)])
+            .unwrap();
         for _ in 0..5 {
             tick(&mut walk);
         }
-        assert_eq!(walk.done(), last - 1, "the last one has to wait");
-        walk.add_command(2, last - 1, 2).unwrap();
-        let next = [Next::Command(2), Next::Step(input(last))];
+        assert_eq!(walk.done(), 107, "the last one has to wait");
+        walk.add_command(2, 107, 2).unwrap();
+        let next = [Next::Command(2), Next::Step(input(108))];
         assert_eq!(tick(&mut walk), next);
     }
 

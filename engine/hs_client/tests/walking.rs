@@ -22,6 +22,7 @@ use hs_net::{
     clock::Clock,
     connection::SendError,
     memory::{Link, pair},
+    message::MAX_AHEAD,
 };
 use hs_server::{Caller, Failure, Server, ServerThread, Settings, Transaction, World};
 use hs_sim::movement::{Abilities, Input, Target};
@@ -213,6 +214,8 @@ struct Player {
     look: DVec3,
     /// How often they were corrected since [`Self::has_arrived`].
     corrections: usize,
+    /// In which tick of the server the last one was.
+    last_corrected: WorldTime,
     farthest: f64,
     /// What they see, as reported.
     seen: BTreeMap<At, Snapshot>,
@@ -256,6 +259,7 @@ impl Player {
             input: Input::default(),
             look: DVec3::X,
             corrections: 0,
+            last_corrected: WorldTime(0),
             farthest: 0.0,
             seen: BTreeMap::new(),
             same: BTreeMap::new(),
@@ -300,6 +304,7 @@ impl Player {
                 assert_eq!((corrected.space, Some(corrected.pos)), (self.space, before));
                 let now = self.client.player().unwrap().body().at;
                 self.corrections += 1;
+                self.last_corrected = applied.time;
                 self.farthest = self.farthest.max(now.distance(corrected.pos));
             }
             self.did.answered += answers.len();
@@ -441,6 +446,15 @@ fn moment(server: &Server, spaces: &[SpaceId]) -> Vec<(At, Snapshot)> {
         .collect()
 }
 
+/// When the computers of all players do nothing at all, and how many steps they make up for at
+/// once afterwards.
+#[derive(Clone, Copy)]
+struct Pause {
+    begin: u32,
+    end: u32,
+    steps: u32,
+}
+
 /// Lets some players do what they want for some ticks, and then waits until everything has
 /// arrived. `disturb` can do something in each tick.
 fn run(
@@ -448,6 +462,7 @@ fn run(
     link: Link,
     together: bool,
     ticks: u32,
+    pause: Option<Pause>,
     mut disturb: impl FnMut(&mut Server, u32),
 ) -> Vec<Player> {
     let clock = Clock::manual();
@@ -459,14 +474,12 @@ fn run(
         })
         .collect();
     let mut history = BTreeMap::new();
-    let mut next = |server: &mut Server, players: &mut [Player], acts: bool| {
-        for player in players.iter_mut() {
+    let mut next = |server: &mut Server, players: &mut [Player], acts: Option<u32>| {
+        for player in players.iter_mut().filter(|_| acts != Some(0)) {
             player.listen(&history);
-            for _ in 0..2 {
-                match acts {
-                    true => player.act(),
-                    false => _ = player.client.step(Input::default()),
-                }
+            match acts {
+                Some(steps) => (0..steps).for_each(|_| player.act()),
+                None => (0..2).for_each(|_| _ = player.client.step(Input::default())),
             }
         }
         server.tick();
@@ -477,29 +490,34 @@ fn run(
     };
     let mut waited = 0;
     while !players.iter().all(Player::has_arrived) {
-        next(server, &mut players, false);
+        next(server, &mut players, None);
         waited += 1;
         assert!(waited < 1000, "nobody arrives");
     }
     // Nobody has expected that the ground would arrive so late.
-    (0..60).for_each(|_| next(server, &mut players, false));
+    (0..60).for_each(|_| next(server, &mut players, None));
     for player in &mut players {
         player.corrections = 0;
         player.farthest = 0.0;
     }
     for tick in 0..ticks {
         disturb(server, tick);
-        next(server, &mut players, true);
+        let steps = match pause {
+            Some(Pause { begin, end, .. }) if (begin..end).contains(&tick) => 0,
+            Some(Pause { end, steps, .. }) if tick == end => 2 + steps,
+            _ => 2,
+        };
+        next(server, &mut players, Some(steps));
     }
     let mut waited = 0;
     while players.iter().any(|p| p.did.answered < p.did.commands) {
-        next(server, &mut players, false);
+        next(server, &mut players, None);
         waited += 1;
         assert!(waited < 3000, "there are commands without an answer");
     }
     // Until everyone is at rest, and the client knows that.
     let ticks = 60 + 2 * (link.delay + link.jitter).div_duration_f32(TICK) as u32;
-    (0..ticks).for_each(|_| next(server, &mut players, false));
+    (0..ticks).for_each(|_| next(server, &mut players, None));
     for player in &mut players {
         println!(
             "corrected {} times, by up to {:.2} m, {:?}",
@@ -531,7 +549,7 @@ const BAD: Link = Link {
 #[test]
 fn whoever_is_alone_is_never_corrected() {
     let mut server = server(false);
-    let players = run(&mut server, BAD, false, 1800, |_, _| {});
+    let players = run(&mut server, BAD, false, 1800, None, |_, _| {});
     for player in players {
         assert_eq!(player.corrections, 0, "by up to {} m", player.farthest);
         let did = &player.did;
@@ -553,7 +571,7 @@ fn whoever_is_alone_is_never_corrected() {
 fn players_who_disturb_each_other_agree_in_the_end() {
     let mut server = server(true);
     let mut rng = Rng::new(Seed(9));
-    let players = run(&mut server, BAD, true, 1800, |server, tick| {
+    let players = run(&mut server, BAD, true, 1800, None, |server, tick| {
         let player = PlayerId(1 + u128::from(rng.below(3)));
         let near = server.world().players.get(player).unwrap().voxel();
         match tick % 30 {
@@ -613,10 +631,50 @@ fn a_player_can_go_on_after_a_long_silence() {
         jitter: 500 * MS,
         ..BAD
     };
-    for player in run(&mut server, link, false, 600, |_, _| {}) {
-        assert_eq!(player.did.highest_unconfirmed, 120);
-        assert!(player.did.steps < 1200);
-        assert!(player.did.steps > 600, "{:?}", player.did);
+    for player in run(&mut server, link, false, 600, None, |_, _| {}) {
+        assert_eq!(player.did.highest_unconfirmed, MAX_AHEAD);
+        // The server has confirmed all but the last ones, so they really happened.
+        let twice = MAX_AHEAD * 2..1200;
+        assert!(twice.contains(&player.did.steps), "{:?}", player.did);
+    }
+}
+
+/// Like while somebody drags the window, or while the computer is busy with something else.
+#[test]
+fn a_player_can_go_on_after_their_own_computer_was_held_up() {
+    let good = [0, 20, 60, 200].map(|delay| Link {
+        delay: delay * MS,
+        ..Link::default()
+    });
+    let pauses = [(20, 30), (60, 0), (60, 30), (300, 30)];
+    for link in good.into_iter().chain([BAD]) {
+        for (ticks, steps) in pauses {
+            let mut server = server(false);
+            let pause = Pause {
+                begin: 50,
+                end: 50 + ticks,
+                steps,
+            };
+            let mut back = 0;
+            let play = pause.end + 150;
+            let note = |server: &mut Server, tick| {
+                if tick == pause.end {
+                    back = server.world().time.0;
+                }
+            };
+            let players = run(&mut server, link, false, play, Some(pause), note);
+            // Only until the server hears of them.
+            let until = back + 3 + link.delay.div_duration_f32(TICK) as u64;
+            for player in players {
+                let last = player.last_corrected.0;
+                let why = format!("{link:?}, {ticks} ticks without them, then {steps} steps");
+                assert!(
+                    last <= until,
+                    "{why}: corrected {} ticks later",
+                    last - back
+                );
+            }
+        }
     }
 }
 
