@@ -225,27 +225,67 @@ fn an_old_world_keeps_its_land_until_somebody_wants_new_one() {
     assert_eq!(land(&check("the copy", start)), old_land);
 }
 
+const SIZE: [u32; 2] = [640, 360];
+
+/// Plays until this is so. Every client needs a renderer of its own.
+#[track_caller]
+fn play_until(client: &mut Client, renderer: &mut Headless, done: impl Fn(&Client) -> bool) {
+    let begin = Instant::now();
+    while !done(client) {
+        assert!(begin.elapsed() < Duration::from_secs(60), "it never is");
+        thread::sleep(Duration::from_millis(5));
+        client.frame(0.005, SIZE, 1.0, renderer).unwrap();
+    }
+}
+
+/// Already while somebody plays in it for the first time.
+#[test]
+fn a_new_world_keeps_its_mods_and_its_land_if_somebody_edits_them() {
+    let place = Place::new("edited");
+    let start = Start {
+        remove: list(&["lands"]),
+        ..place.start()
+    };
+    let old = Opened::new(&start).unwrap().loaded.worldgen;
+    let (mut client, mut renderer) = (Client::new(play(&start)), Headless::new(SIZE));
+    let manifest = place.a_mod("sandbox").join("mod.toml");
+    let text = fs::read_to_string(&manifest).unwrap();
+    assert!(text.contains("\"0.1.0\""));
+    let mut edit = |version: &str, more: &str| {
+        // As a whole, so that nobody can read half of it.
+        let new = place.0.join("new.toml");
+        let text = text.replace("0.1.0", version);
+        fs::write(&new, format!("{text}\n{more}")).unwrap();
+        fs::rename(new, &manifest).unwrap();
+        play_until(&mut client, &mut renderer, |client| {
+            let mods = &client.view.content.mods();
+            mods.iter().any(|one| one.version.to_string() == version)
+        });
+        let mods = client.view.content.mods().iter();
+        mods.map(|one| one.id.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(edit("0.1.1", ""), ["sandbox"]);
+    // Now it needs the other one, which makes land as well.
+    assert_eq!(
+        edit("0.1.2", "[needs]\nlands = \"*\""),
+        ["lands", "sandbox"]
+    );
+    client.close().unwrap();
+    let now = Opened::new(&place.start()).unwrap().loaded.worldgen;
+    assert!(now.makes_same_as(&old));
+}
+
 /// Every chunk in view, once all of them are there.
 fn see(start: &Start) -> BTreeMap<InSpace<ChunkPos>, Chunk> {
-    let mut client = Client::new(play(start));
-    let size = [640, 360];
-    let mut renderer = Headless::new(size);
-    let begin = Instant::now();
-    let seen = loop {
-        assert!(
-            begin.elapsed() < Duration::from_secs(60),
-            "they never arrive"
-        );
-        thread::sleep(Duration::from_millis(5));
-        client.frame(0.005, size, 1.0, &mut renderer).unwrap();
-        let grid = client.game().grid();
-        if client.game().player().is_some() && grid.positions().count() == 27 {
-            let all = grid.positions();
-            break all
-                .map(|at| (at, grid.chunk(at).unwrap().clone()))
-                .collect();
-        }
-    };
+    let (mut client, mut renderer) = (Client::new(play(start)), Headless::new(SIZE));
+    play_until(&mut client, &mut renderer, |client| {
+        client.game().player().is_some() && client.game().grid().positions().count() == 27
+    });
+    let grid = client.game().grid();
+    let all = grid.positions();
+    let seen = all
+        .map(|at| (at, grid.chunk(at).unwrap().clone()))
+        .collect();
     client.close().unwrap();
     seen
 }
