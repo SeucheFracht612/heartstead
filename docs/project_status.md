@@ -17,15 +17,17 @@ What is implemented, verified, and measured. The plan is in the [Roadmap](roadma
 | 8. Content pipeline | Done, 2026-12-29: [design](designs/08_content_pipeline.md), [plan](plans/08_content_pipeline.md) |
 | 9. Wasm host and mod SDK | Done, 2026-12-29: [design](designs/09_wasm_host_and_sdk.md), [plan](plans/09_wasm_host_and_sdk.md) |
 | 10. World generation framework | Done, 2026-12-30: [design](designs/10_world_generation.md), [plan](plans/10_world_generation.md) |
+| 11. Saves | Built, 2026-12-30, but not tried on the laptop yet: [design](designs/11_saves.md), [plan](plans/11_saves.md) |
 
 The engine code so far:
 
 - `hs_core`: positions, IDs, time, randomness, the job pool, and budgets
 - `hs_world`: chunks, microvoxels, fluid storage, batched edits, raycasts, sweeping boxes, and chunks as bytes
 - `hs_mod`: reads mods, sorts them, works out what they define together, with a record of who set what, runs their code in a sandbox with limits, and makes the world with their generators
+- `hs_persist`: the database of a world, with checksums for everything in it, saved in the background
 - `hs_sim`: how players move, the same for client and server
 - `hs_net`: messages, and connections inside one program that can imitate a bad network
-- `hs_server`: the world, players, commands, updates to clients, loading chunks around players, where new players appear, and what the code of mods can see and change
+- `hs_server`: the world, players, commands, updates to clients, loading chunks around players, saving, where new players appear, and what the code of mods can see and change
 - `hs_client`: a copy of the world that follows the server, the player's own steps and edits ahead of it, and which surfaces to redo
 - `hs_render`: what to draw, as plain data, the checks that every frame has to pass, and turning chunks into surfaces
 - `hs_render_vk`: draws it with Vulkan, into a window or an image
@@ -36,7 +38,9 @@ The engine code so far:
 - `tools/world`: draws maps and sections of a world, and checks its generators
 - `mods/sandbox`: a small test world with its materials, what players can do, and code that lets gravel fall and blasts holes
 
-Play with `cargo xtask play`. It builds the mods, starts the client, and builds the mods again whenever their code is saved. The overlay lists the controls, and `cargo xtask play --help` the options. `cargo xtask play --delay 100` shows how it plays on a slow connection. The client loads the mods in `mods` in the current folder, or in the folders given with `--mods`. It does not start if their code has never been built, which `cargo xtask mods` does without playing. Nothing is saved yet, so every start begins with a new copy of the same world. `cargo xtask play --seed 5` begins with another one.
+Play with `cargo xtask play`. It builds the mods, starts the client, and builds the mods again whenever their code is saved. The overlay lists the controls, and `cargo xtask play --help` the options. `cargo xtask play --delay 100` shows how it plays on a slow connection. The client loads the mods in `mods` in the current folder, or in the folders given with `--mods`. It does not start if their code has never been built, which `cargo xtask mods` does without playing. Without more options, every start begins with a new copy of the same world, which is gone in the end. `cargo xtask play --seed 5` begins with another one.
+
+`cargo xtask play --world saves/test` goes on in the world in this folder, or creates it. A world keeps its mods and its land, whatever happens to `mods`. `--add` and `--remove` change its mods, and `--new-land` its land. With `--save-all`, land that somebody has seen stays the same forever.
 
 `cargo xtask world map` and `cargo xtask world section` draw a world without starting the game, and `cargo xtask world check` looks for mistakes in its generators.
 
@@ -70,6 +74,59 @@ Measured on 2026-12-30, after chunk 10: Core Ultra 7 258V, Arc 140V, 32 GB, Debi
 | Merging 1,000 / 65,530 materials | 3.3 / 243 ms |
 
 Since chunk 10, this is another world, with trees. So these times cannot be compared with older ones exactly.
+
+## Chunk 11: Saves
+
+**Still missing,** mostly because the laptop could not be reached:
+
+- Nothing of this has run on Linux yet.
+- Nothing is measured there: how fast a full view appears, how much saving delays a tick, and how much memory a long flight takes.
+- No disk has really been full yet. The tests only have a database that may not grow any more, and a save that fails while somebody plays.
+- `tools/window_test.ps1` has not run on Windows since this chunk, because it needs a computer that nobody is using.
+
+**What works:**
+
+- **Worlds last.** What was built, where everybody stands, what mods remember, and what they have not been told about yet: everything is saved every ten seconds and at the end, all from the same moment. A world that is closed at random moments goes on tick by tick exactly like one that is never closed.
+- **Killed 100 times** while saving nonstop, at random moments. Each time, the world opens, and everything in it is from the same moment.
+- **Mods come and go.** In random orders, with chunks that change meanwhile, compared with a simpler program that only knows names: every place has the material that it had, and mods find everything that they remembered. Without their mod, materials are bright pink and otherwise stay as they were. I looked at pictures of a wall before, without, and after its mod.
+- **Old land stays.** The same 702 chunks, by hash, after a mod of the world was changed, reordered, taken out, or deleted. With `--save-all`, places that somebody has seen stay the same, also with new land.
+- **Every damage is noticed.** For each of about 900 flipped bits in a save, either everything that was saved is still the same, or the save is refused with a reason. No record ever changes or disappears without a word.
+- **Messages:** a save that fails, a damaged one, a second game in the same world, a save from a newer version, a missing mod, and another number for an old world each end with a sentence that says what is wrong and what to do. If it happens while playing, a window in the middle says why the game has ended.
+- **State of voxels** works like what mods remember about players, and is gone as soon as the voxel gets another material.
+- **Memory no longer grows with what somebody has changed.** After a flight of 17 km, client and server take 957 MiB, with and without `--save-all`.
+- **Deliberate bugs:** 181 were planted, and 43 went unnoticed at first. Five of those showed code that was not needed, which is gone, and one makes no difference. For the other 37 there are tests now, and each one was planted again and caught.
+
+The most important of those bugs: without one of the checks when a world is opened, a single flipped bit in the index of the database would have hidden a changed chunk, and the game would have made a new one over it.
+
+| Measured on a Ryzen 5 7500F | Time |
+|---|---:|
+| What saving adds to a tick with 1,000 changed chunks, longest of all | 0.45 ms |
+| The same with 10 or 100 | 0.17 ms |
+| Saving 2,200 records with 5.6 MiB, in the background | 114 ms |
+| Full view appears, all of it | 4.3 s |
+| The longest save while flying at 50 m/s and digging, in the background | 32 ms |
+| The longest one while flying at 100 m/s with `--save-all`, 13,611 records | 1.2 s |
+| Closing the world after that, 657 MiB | 0.7 s |
+
+`cargo bench -p hs_server --bench saving` measures the first three. It fails if saving adds more than 1 ms to a tick.
+
+**Good to know:**
+
+- After opening a world, its time already goes on while the chunks around players are still loading.
+- What a mod only keeps in its own memory is gone when a world is closed, as it is when the mod is loaded again.
+- If the game crashes, a mod may hear again of the first change that was waiting for it.
+- A mod that drops an entry in `renamed` turns that material pink again in chunks that have not been saved since.
+
+**Different from the design and the plan:**
+
+- When a mod changes what everybody can do, this also counts for those who were away. As while playing, it replaces what a mod had given to single players. Only whoever was flying still is.
+- F3 shows the chunk and its region in one line, because it has a new one for saving.
+
+**For later:**
+
+- Choosing mods, the seed, and the options of a world without the command line (chunk 17). It should ask whether the world gets new land when somebody adds a mod.
+- Mods converting their old values with code (chunk 14).
+- Regular backups.
 
 ## Chunk 10: World generation framework
 
@@ -108,7 +165,6 @@ Three mistakes only came up while measuring and checking on the laptop:
 
 **For later:**
 
-- Every world needs a copy of its generator, and of what the generator has asked for at its start (chunk 11).
 - Game code cannot read plans yet, for example to find out which biome a place is in (chunk 12).
 - The seed can only be chosen on the command line (chunk 17).
 - A cell of a plan reaches from the bottom to the top of the world. If something deep below needs plans of its own, they would have to be cubes.
@@ -255,8 +311,6 @@ Measured with `cargo bench -p client` at 1920x1080 on an RTX 4070 SUPER and a Ry
 
 - Where the detail of microvoxels changes, about 64 m away, the step is visible if you look for it.
 - A chunk with more than a million rectangles gets coarser, even right next to the camera.
-- Changed chunks stay in memory without a limit until there are saves (chunk 11).
-- The limit for refined voxels per chunk has to be saved with the world, or a changed chunk might not fit any more (chunk 11).
 - Light needs more than the 8 bytes per rectangle (chunk 16).
 - The edges of voxels are not smoothed yet (chunk 20).
 
