@@ -1,12 +1,10 @@
 //! Worlds that are opened again, with other mods than before.
 
+mod common;
+
 use std::{
     collections::BTreeMap,
-    fs,
-    path::{Path, PathBuf},
-    process,
-    sync::LazyLock,
-    thread,
+    fs, thread,
     time::{Duration, Instant},
 };
 
@@ -25,89 +23,22 @@ use hs_render_headless::Headless;
 use hs_world::chunk::Chunk;
 use world_tool::check::{Extent, hash};
 
+use common::Place;
+
 const SEED: Seed = Seed(10);
 
-/// The folders of the sandbox, and of a mod that makes land as well.
-static MODS: LazyLock<[PathBuf; 2]> = LazyLock::new(|| {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let folders = ["mods", "sdk/tests/mods"].map(|folder| root.join(folder));
-    for folder in &folders {
-        xtask::build_mods(folder).unwrap();
-    }
-    [folders[0].join("sandbox"), folders[1].join("lands")]
-});
-
-/// Mods and a world of its own for a test, which are gone in the end.
-struct Place(PathBuf);
-
-impl Place {
-    fn new(name: &str) -> Self {
-        let name = format!("{name}-{}", process::id());
-        let new = Self(Path::new(env!("CARGO_TARGET_TMPDIR")).join(name));
-        for folder in &*MODS {
-            new.install(folder);
-        }
-        new
-    }
-
-    /// Everything that the game needs, and none of the sources.
-    fn install(&self, from: &Path) {
-        let to = self.a_mod(from.file_name().unwrap().to_str().unwrap());
-        fs::create_dir_all(to.join("data")).unwrap();
-        for entry in fs::read_dir(from.join("data")).unwrap() {
-            let entry = entry.unwrap();
-            fs::copy(entry.path(), to.join("data").join(entry.file_name())).unwrap();
-        }
-        for file in ["mod.toml", "server.wasm", "world.wasm"] {
-            if from.join(file).exists() {
-                fs::copy(from.join(file), to.join(file)).unwrap();
-            }
-        }
-    }
-
-    /// Adds a mod that is nothing but this manifest.
-    fn write_mod(&self, id: &str, more: &str) {
-        fs::create_dir_all(self.a_mod(id)).unwrap();
-        let manifest = format!("id = \"{id}\"\nname = \"{id}\"\nversion = \"1.0.0\"\n{more}");
-        fs::write(self.a_mod(id).join("mod.toml"), manifest).unwrap();
-    }
-
-    fn a_mod(&self, id: &str) -> PathBuf {
-        self.0.join("mods").join(id)
-    }
-
-    fn world(&self) -> PathBuf {
-        self.0.join("world")
-    }
-
-    fn start(&self) -> Start {
-        Start {
-            mods: vec![self.0.join("mods")],
-            world: Some(self.world()),
-            ..Start::default()
-        }
-    }
-
-    /// Opens the world, and saves it.
-    #[track_caller]
-    fn play(&self, start: Start) -> Loaded {
-        let Opened { save, loaded } = Opened::new(&start).unwrap_or_else(|why| panic!("{why}"));
-        drop(save);
-        play(&start).close().unwrap();
-        loaded
-    }
-
-    #[track_caller]
-    fn refused(&self, start: Start) -> String {
-        Opened::new(&start).map(drop).unwrap_err()
-    }
+/// Opens the world, and saves it.
+#[track_caller]
+fn visit(start: Start) -> Loaded {
+    let Opened { save, loaded } = Opened::new(&start).unwrap_or_else(|why| panic!("{why}"));
+    drop(save);
+    play(&start).close().unwrap();
+    loaded
 }
 
-impl Drop for Place {
-    fn drop(&mut self) {
-        // Only temporary files.
-        _ = fs::remove_dir_all(&self.0);
-    }
+#[track_caller]
+fn refused(start: Start) -> String {
+    Opened::new(&start).map(drop).unwrap_err()
 }
 
 fn play(start: &Start) -> Game {
@@ -143,7 +74,7 @@ fn a_world_keeps_its_mods() {
     let place = Place::new("list");
     place.write_mod("copper", "");
     place.write_mod("tools", "[needs]\ncopper = \"1\"");
-    let opened = place.play(Start {
+    let opened = visit(Start {
         remove: list(&["lands", "tools"]),
         ..place.start()
     });
@@ -151,32 +82,26 @@ fn a_world_keeps_its_mods() {
 
     // More are installed, but nobody has asked for them.
     place.write_mod("lamps", "");
-    assert_eq!(mods(&place.play(place.start())), ["copper", "sandbox"]);
-    let opened = place.play(Start {
+    assert_eq!(mods(&visit(place.start())), ["copper", "sandbox"]);
+    let opened = visit(Start {
         remove: list(&["copper"]),
         ..place.start()
     });
     assert_eq!(mods(&opened), ["sandbox"]);
-    let opened = place.play(Start {
+    let opened = visit(Start {
         add: list(&["tools"]),
         ..place.start()
     });
     assert_eq!(mods(&opened), ["copper", "sandbox", "tools"]);
-    assert_eq!(
-        mods(&place.play(place.start())),
-        ["copper", "sandbox", "tools"]
-    );
+    assert_eq!(mods(&visit(place.start())), ["copper", "sandbox", "tools"]);
 
     // The list only changes if everything works.
     place.write_mod("broken", "[needs]\nnowhere = \"1\"");
-    place.refused(Start {
+    refused(Start {
         add: list(&["broken"]),
         ..place.start()
     });
-    assert_eq!(
-        mods(&place.play(place.start())),
-        ["copper", "sandbox", "tools"]
-    );
+    assert_eq!(mods(&visit(place.start())), ["copper", "sandbox", "tools"]);
 }
 
 #[test]
@@ -186,11 +111,11 @@ fn whatever_is_wrong_has_a_message_that_says_what_to_do() {
         seed: Some(SEED),
         ..place.start()
     };
-    place.play(start.clone());
+    visit(start.clone());
     // The same number changes nothing.
-    place.play(start.clone());
+    visit(start.clone());
 
-    let message = place.refused(Start {
+    let message = refused(Start {
         seed: Some(Seed(11)),
         ..place.start()
     });
@@ -200,7 +125,7 @@ fn whatever_is_wrong_has_a_message_that_says_what_to_do() {
     );
 
     let game = play(&start);
-    let message = place.refused(place.start());
+    let message = refused(place.start());
     assert!(
         message.contains("already open in another game"),
         "{message}"
@@ -208,20 +133,20 @@ fn whatever_is_wrong_has_a_message_that_says_what_to_do() {
     game.close().unwrap();
 
     fs::remove_dir_all(place.a_mod("lands")).unwrap();
-    let message = place.refused(place.start());
+    let message = refused(place.start());
     assert!(
         message.contains("`lands`") && message.contains("not installed"),
         "{message}"
     );
     assert!(message.contains("--remove"), "{message}");
-    place.play(Start {
+    visit(Start {
         remove: list(&["lands"]),
         ..place.start()
     });
 
     let database = place.world().join("world.db");
     fs::write(&database, "nonsense").unwrap();
-    let message = place.refused(place.start());
+    let message = refused(place.start());
     assert!(message.contains("is not a world"), "{message}");
     assert_eq!(
         fs::read(database).unwrap(),
@@ -237,10 +162,10 @@ fn an_old_world_keeps_its_land_until_somebody_wants_new_one() {
         seed: Some(SEED),
         ..place.start()
     };
-    let old = place.play(start).worldgen;
+    let old = visit(start).worldgen;
     let old_land = land(&old);
     let check = |what: &str, start: Start| {
-        let now = place.play(start).worldgen;
+        let now = visit(start).worldgen;
         assert!(now.makes_same_as(&old), "{what}");
         now
     };
@@ -255,13 +180,13 @@ fn an_old_world_keeps_its_land_until_somebody_wants_new_one() {
     // From now on, it comes last.
     let manifest = place.a_mod("lands").join("mod.toml");
     let text = fs::read_to_string(&manifest).unwrap();
-    assert_eq!(mods(&place.play(place.start())), ["lands", "sandbox"]);
+    assert_eq!(mods(&visit(place.start())), ["lands", "sandbox"]);
     fs::write(
         &manifest,
         format!("{text}\n[optional]\nsandbox = \"0.1\"\n"),
     )
     .unwrap();
-    assert_eq!(mods(&place.play(place.start())), ["sandbox", "lands"]);
+    assert_eq!(mods(&visit(place.start())), ["sandbox", "lands"]);
     check("another order", place.start());
 
     let without = Start {
@@ -279,13 +204,13 @@ fn an_old_world_keeps_its_land_until_somebody_wants_new_one() {
         new_land: true,
         ..place.start()
     };
-    let new_land = place.play(new.clone()).worldgen;
+    let new_land = visit(new.clone()).worldgen;
     assert_ne!(land(&new_land), old_land);
     let copied = fs::read(&copy).unwrap();
     // It is the same again, so there is nothing to copy.
     fs::write(&copy, "nonsense").unwrap();
     for start in [new, place.start()] {
-        assert!(place.play(start).worldgen.makes_same_as(&new_land));
+        assert!(visit(start).worldgen.makes_same_as(&new_land));
     }
     assert_eq!(fs::read(&copy).unwrap(), b"nonsense");
 
