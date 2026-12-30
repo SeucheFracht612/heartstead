@@ -735,6 +735,44 @@ fn whoever_comes_back_is_where_they_were_unless_something_is_there() {
 }
 
 #[test]
+fn what_everybody_can_do_also_changes_for_those_who_are_away() {
+    let folder = Folder::new();
+    let pool = JobPool::new(1, 1000).unwrap();
+    let mut server = open_folder(&folder, &pool, rarely());
+    let (mut runner, _) = arrive(&mut server, 1);
+    let (mut flyer, _) = arrive(&mut server, 2);
+    // One can walk faster, and the other one fly.
+    runner.command(&[6, 0, 0, 0, 7]);
+    flyer.command(&[5, 0, 0, 0, 0]);
+    server.tick();
+    drop((runner, flyer));
+    server.tick();
+    server.save().unwrap();
+    let abilities = |server: &Server| {
+        let players = &server.world().players;
+        [1, 2].map(|number| *players.find_away(PlayerId(number)).unwrap().abilities())
+    };
+    let [runner, flyer] = abilities(&server);
+    assert!(runner.speed > ABILITIES.speed + 1.0 || runner.speed < ABILITIES.speed - 1.0);
+    assert!(flyer.flying.is_some());
+
+    let new = Abilities {
+        speed: 6.0,
+        ..ABILITIES
+    };
+    server.set_abilities(new).unwrap();
+    let flying = flyer.flying;
+    let expected = [new, Abilities { flying, ..new }];
+    assert_eq!(abilities(&server), expected);
+    server.save().unwrap();
+    drop(server);
+    let mut save = Save::open(&folder.0).unwrap();
+    let world = save.world(&two_mods().0, &new).unwrap();
+    let away = world.players.away().map(|(_, mover)| *mover.abilities());
+    assert_eq!(away.collect::<Vec<_>>(), expected);
+}
+
+#[test]
 fn whoever_was_in_a_place_that_is_gone_begins_again() {
     let folder = Folder::new();
     let pool = JobPool::new(1, 1000).unwrap();
