@@ -8,21 +8,26 @@ use hs_core::{pos::InSpace, rng::Seed};
 use hs_mod::Content;
 use hs_sim::movement::{Abilities, Body, Mover};
 
-use crate::reload::Loaded;
+use crate::world::{Opened, Start};
 
 /// What the client loads when it is started normally.
-pub fn loaded() -> Loaded {
-    loaded_with(Seed(0))
+pub fn opened() -> Opened {
+    opened_with(Seed(0))
 }
 
-pub fn loaded_with(seed: Seed) -> Loaded {
+pub fn opened_with(seed: Seed) -> Opened {
     let mods = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mods");
     xtask::build_mods(&mods).unwrap();
-    Loaded::from(&[mods], seed).unwrap()
+    Opened::new(&Start {
+        mods: vec![mods],
+        seed: Some(seed),
+        ..Start::default()
+    })
+    .unwrap()
 }
 
 pub fn sandbox() -> Arc<Content> {
-    loaded().content
+    opened().loaded.content
 }
 
 /// Someone who can do what players of the sandbox can.

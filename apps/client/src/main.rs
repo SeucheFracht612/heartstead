@@ -9,8 +9,8 @@ use client::{
     game::{self, Game},
     keys,
     options::{HELP, Options},
-    reload::Loaded,
     report::Report,
+    world::Opened,
 };
 use hs_net::memory::Link;
 use hs_render::Drawn;
@@ -53,21 +53,24 @@ fn run() -> Result<(), Error> {
         println!("{HELP}");
         return Ok(());
     }
-    let loaded = Loaded::from(&options.mods, options.seed).map_err(|mistakes| {
-        format!("{mistakes}\n\nUse --mods to load mods from another folder.")
-    })?;
+    let opened = Opened::new(&options.start)?;
+    let content = &opened.loaded.content;
     if options.check {
-        print!("{}", check::text(&loaded.content));
+        print!("{}", check::text(content));
         return Ok(());
     }
-    match loaded.content.duplicates().len() {
+    match content.duplicates().len() {
         0 => {}
         count => tracing::info!("{count} materials probably exist twice. --check lists them"),
     }
-    let mut app = App::new(options, loaded)?;
+    let mut app = App::new(options, opened)?;
     EventLoop::new()?.run_app(&mut app)?;
-    if let Some(error) = app.error {
-        return Err(error);
+    let closed = app.client.close();
+    match (app.error, closed) {
+        (None, Ok(())) => {}
+        (Some(error), Ok(())) => return Err(error),
+        (None, Err(broken)) => return Err(broken.into()),
+        (Some(error), Err(broken)) => return Err(format!("{error}\n{broken}").into()),
     }
     // By now, everything is freed, which is a common source of mistakes as well.
     match app.problems.map_or(0, |problems| problems.list().len()) {
@@ -97,7 +100,7 @@ struct Screen {
 }
 
 impl App {
-    fn new(options: Options, loaded: Loaded) -> Result<Self, Error> {
+    fn new(options: Options, opened: Opened) -> Result<Self, Error> {
         let link = Link {
             delay: options.delay,
             loss: options.loss,
@@ -107,7 +110,7 @@ impl App {
             link,
             ..game::Settings::default()
         };
-        let mut client = Client::new(Game::start(loaded, settings)?);
+        let mut client = Client::new(Game::start(opened, settings)?);
         client.view.vsync = options.vsync;
         Ok(Self {
             options,

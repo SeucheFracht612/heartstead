@@ -66,6 +66,8 @@ pub struct Save {
     mods: Vec<UsedMod>,
     numbers: Numbers,
     land: Option<StoredWorldgen>,
+    /// Whether the land is still the one with which the world was opened.
+    has_old_land: bool,
     /// What the next save has to write because of the functions of this type.
     pending: Vec<Write>,
     chunks: Chunks,
@@ -137,11 +139,13 @@ impl Save {
             let what = "the names of all materials";
             return Err(failed(SaveError::Damaged(what.into())));
         }
+        let land = format::land(&reader).map_err(failed)?;
         Ok(Self {
             about: format::about(&reader).map_err(failed)?,
             mods: format::mods(&reader).map_err(failed)?,
             numbers,
-            land: format::land(&reader).map_err(failed)?,
+            has_old_land: land.is_some(),
+            land,
             pending: vec![],
             chunks: Chunks::default(),
             values: BTreeSet::new(),
@@ -210,20 +214,22 @@ impl Save {
         self.write(move |records| format::put_about(records, &about));
     }
 
-    /// From now on, this makes the land of the world.
-    pub fn set_land(&mut self, land: StoredWorldgen) {
-        if self.land.as_ref() == Some(&land) {
-            return;
+    /// From now on, this makes the land of the world. If the world had another one when it was
+    /// opened, a copy of its last save stays next to it, as `before_new_land.db`. That replaces an
+    /// older copy.
+    pub fn set_land(&mut self, land: StoredWorldgen) -> Result<(), SaveError> {
+        let known = self.land.as_ref().map(|land| &land.generators);
+        if known == Some(&land.generators) {
+            return Ok(());
         }
-        let before = self.land.as_ref().map_or(0, |land| land.generators.len());
+        let before = known.map_or(0, Vec::len);
+        if self.has_old_land {
+            self.database.copy("before_new_land")?;
+            self.has_old_land = false;
+        }
         self.land = Some(land.clone());
         self.write(move |records| format::put_land(records, &land, before));
-    }
-
-    /// Writes a copy of the world as it was saved the last time, next to it. Replaces the last one
-    /// with this name.
-    pub fn copy(&self, name: &str) -> Result<(), SaveError> {
-        self.database.copy(name)
+        Ok(())
     }
 
     /// The world as it was saved the last time, with this content, which has to continue

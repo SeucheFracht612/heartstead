@@ -24,13 +24,14 @@ use hs_net::{
     memory::{Link, pair},
 };
 use hs_render::{RenderError, Renderer};
-use hs_server::{About, Beginning, Report, Save, Server, ServerThread, generator};
+use hs_server::{Beginning, Report, Server, ServerThread, generator};
 use hs_sim::movement::{Input, Mover, STEP};
-use hs_world::grid::{DEFAULT_MAX_REFINED, Grid};
+use hs_world::grid::Grid;
 
 use crate::{
     reload::{Loaded, Watcher},
     sandbox::{self, Request},
+    world::Opened,
 };
 
 /// Jobs that can wait at once, from the server and the client together.
@@ -38,6 +39,8 @@ const MAX_WAITING: usize = 4_096;
 /// Steps that one picture can make up for, for example after the window stood still. As many as
 /// the server lets a player catch up with.
 const MAX_STEPS: f64 = 30.0;
+/// What is left if the game has ended because something went wrong.
+pub const SAVED: &str = "Everything up to the last save is still there.";
 /// How long the player can read why something was refused.
 const REFUSAL_TIME: Duration = Duration::from_secs(3);
 
@@ -100,15 +103,9 @@ pub struct Corrections {
 impl Game {
     /// From now on, the files of the mods are watched, and the game goes on with every new
     /// version that has no mistakes.
-    pub fn start(loaded: Loaded, settings: Settings) -> Result<Self, Box<dyn Error>> {
+    pub fn start(opened: Opened, settings: Settings) -> Result<Self, Box<dyn Error>> {
+        let Opened { mut save, loaded } = opened;
         let content = loaded.content.clone();
-        let mut save = Save::temporary()?;
-        save.create(About {
-            seed: loaded.seed,
-            max_refined: DEFAULT_MAX_REFINED,
-            save_all: false,
-        });
-        save.set_land(loaded.worldgen.stored());
         let world = save.world(&content, &loaded.abilities)?;
         let materials = world.grid.rules().materials.clone();
         let pool = JobPool::new(settings.threads, MAX_WAITING)?;
@@ -348,6 +345,18 @@ impl Game {
     pub fn end(&self) -> Option<&Disconnected> {
         self.end.as_ref()
     }
+
+    /// Ends the game, which saves the world. Fails in words for the player if that is impossible.
+    pub fn close(self) -> Result<(), String> {
+        let why = match self.server.stop() {
+            Ok(server) => match server.broken() {
+                None => return Ok(()),
+                Some(broken) => broken.to_string(),
+            },
+            Err(_) => "the server has crashed".to_owned(),
+        };
+        Err(format!("The game has ended: {why}.\n{SAVED}"))
+    }
 }
 
 /// New players appear at the beginning of the world. The server has to have a generator.
@@ -370,7 +379,7 @@ mod tests {
             height: 1,
             ..Settings::default()
         };
-        Game::start(testing::loaded(), settings).unwrap()
+        Game::start(testing::opened(), settings).unwrap()
     }
 
     fn wait(what: &str, mut done: impl FnMut() -> bool) {
@@ -394,8 +403,8 @@ mod tests {
             game.player().is_some()
         });
         // Another world of the same mods, which is as good as another version of them.
-        let old = testing::loaded().beginning;
-        let mut others = (1..100).map(|seed| testing::loaded_with(Seed(seed)));
+        let old = testing::opened().loaded.beginning;
+        let mut others = (1..100).map(|seed| testing::opened_with(Seed(seed)).loaded);
         let new = others.find(|new| new.beginning.chunks().is_disjoint(old.chunks()));
         let new = new.expect("not every world begins at the same place");
         let (beginning, materials) = (new.beginning.clone(), new.content.materials());
@@ -426,7 +435,7 @@ mod tests {
             game.player().is_some()
         });
         let made = calls(&game.worldgen);
-        let [same, other] = [0, 3].map(|seed| testing::loaded_with(Seed(seed)));
+        let [same, other] = [0, 3].map(|seed| testing::opened_with(Seed(seed)).loaded);
         let [is_same, is_other] = [&same, &other].map(|new| new.worldgen.clone());
         let before = calls(&is_same);
         assert!(made > before);

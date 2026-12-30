@@ -12,11 +12,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use client::{reload::Loaded, tools::RADIUS};
+use client::{
+    reload::Loaded,
+    tools::RADIUS,
+    world::{Opened, Start},
+};
 use hs_core::{
     id::PlayerId,
     pos::{ChunkPos, InSpace, MicroPos, SpaceId, VoxelPos},
-    rng::Seed,
 };
 use hs_server::{Caller, Settings, World};
 use hs_sim::movement::Target;
@@ -34,7 +37,11 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
     let start = Instant::now();
     let Loaded {
         content, mut mods, ..
-    } = Loaded::from(&[folder], Seed(0))?;
+    } = Opened::new(&Start {
+        mods: vec![folder],
+        ..Start::default()
+    })?
+    .loaded;
     println!("loading all mods: {:.0} ms", ms(start.elapsed()));
     let mut world = World::new(Grid::new(Rules {
         max_refined: DEFAULT_MAX_REFINED,

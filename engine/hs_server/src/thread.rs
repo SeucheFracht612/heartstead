@@ -1,7 +1,6 @@
 //! Runs a server at its own pace.
 
 use std::{
-    panic,
     sync::{
         Arc, Mutex,
         mpsc::{Receiver, Sender, TryRecvError, channel},
@@ -90,13 +89,10 @@ impl ServerThread {
         self.report.lock().expect(NEVER_POISONED).clone()
     }
 
-    /// Lets the server finish its tick and [save](Server::save), and returns it.
-    ///
-    /// # Panics
-    /// If the server has panicked.
-    pub fn stop(mut self) -> Server {
-        let result = self.join().expect("it only ends with this");
-        result.unwrap_or_else(|payload| panic::resume_unwind(payload))
+    /// Lets the server finish its tick and [save](Server::save), and returns it. Fails if the
+    /// server has panicked. Then, nothing is saved.
+    pub fn stop(mut self) -> thread::Result<Server> {
+        self.join().expect("it only ends with this")
     }
 
     /// `None` if it has ended before.

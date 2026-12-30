@@ -759,7 +759,7 @@ fn a_running_server_can_get_new_mods() {
         server.use_mods(new).unwrap();
         server.set_abilities(fast).unwrap();
     });
-    let mut server = thread.stop();
+    let mut server = thread.stop().unwrap();
     let _client = Client::new(&mut server);
     server.tick();
     let alice = server.world().players.get(ALICE).unwrap();

@@ -1117,7 +1117,7 @@ fn write_the_world_of_this_format() {
     let pool = JobPool::new(1, 1000).unwrap();
     let mut save = Save::open(&folder.0).unwrap();
     save.create(old_about());
-    save.set_land(old_land());
+    save.set_land(old_land()).unwrap();
     let mut server = open(save, &pool, rarely());
     load(&mut server, around(chunk(0, 0, 0), 1));
     let (mut traveller, _) = arrive(&mut server, TRAVELLER.0);

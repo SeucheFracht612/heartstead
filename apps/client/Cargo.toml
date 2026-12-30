@@ -28,6 +28,7 @@ winit.workspace = true
 [dev-dependencies]
 hs_render_headless.workspace = true
 proptest.workspace = true
+world_tool = { path = "../../tools/world" }
 xtask = { path = "../../xtask" }
 
 [lints]

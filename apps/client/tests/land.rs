@@ -2,7 +2,10 @@
 
 use std::path::Path;
 
-use client::{reload::Loaded, scene::SITES};
+use client::{
+    scene::SITES,
+    world::{Opened, Start},
+};
 use hs_core::{
     pos::{LocalPos, MicroPos, VoxelPos},
     rng::Seed,
@@ -12,7 +15,12 @@ use hs_world::{chunk::Solid, material::MaterialId};
 
 fn worldgen(seed: u64) -> Worldgen {
     let mods = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mods");
-    Loaded::from(&[mods], Seed(seed)).unwrap().worldgen
+    let start = Start {
+        mods: vec![mods],
+        seed: Some(Seed(seed)),
+        ..Start::default()
+    };
+    Opened::new(&start).unwrap().loaded.worldgen
 }
 
 fn voxel(x: i64, y: i64, z: i64) -> VoxelPos {

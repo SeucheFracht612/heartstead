@@ -790,7 +790,7 @@ fn a_server_in_its_own_thread_keeps_ticking() {
         std::thread::sleep(Duration::from_millis(1));
         heard = (clients[1].updates().last()).map_or(heard, |update| update.time.0);
     }
-    let server = thread.stop();
+    let server = thread.stop().unwrap();
     // A busy computer can only make it slower.
     let (time, passed) = (server.world().time.0, start.elapsed().as_secs_f64());
     assert!(time as f64 <= passed * 30.0 + 1.0, "{time} in {passed} s");

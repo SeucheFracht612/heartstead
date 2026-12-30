@@ -14,7 +14,7 @@ use hs_world::material::MaterialId;
 
 use crate::{
     camera::{self, Look},
-    game::Corrections,
+    game::{Corrections, SAVED},
     scene::{Borders, SITES},
     times::{KEPT, Times},
     tools::Size,
@@ -297,6 +297,22 @@ pub fn show_mods(ui: &mut egui::Ui, view: &View) {
                     ui.label(RichText::new(mistake).monospace());
                 });
             }
+        });
+}
+
+/// Says why the game has ended, whether the overlay is there or not.
+pub fn show_end(ui: &mut egui::Ui, view: &View) {
+    let Some(end) = &view.end else {
+        return;
+    };
+    Window::new("The game has ended")
+        .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+        .collapsible(false)
+        .auto_sized()
+        .show(ui.ctx(), |ui| {
+            ui.set_max_width(500.0);
+            ui.label(RichText::new(end).strong());
+            ui.label(SAVED);
         });
 }
 

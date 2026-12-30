@@ -18,5 +18,6 @@ mod testing;
 pub mod times;
 pub mod tools;
 mod ui;
+pub mod world;
 
 pub use client::{Button, Client, Hold, Input};

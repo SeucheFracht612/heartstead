@@ -2,11 +2,13 @@
 
 use std::{path::Path, sync::Arc, time::Duration};
 
-use client::reload::Loaded;
+use client::{
+    reload::Loaded,
+    world::{Opened, Start},
+};
 use hs_core::{
     id::PlayerId,
     pos::{ChunkPos, InSpace, MicroPos, SpaceId, VoxelPos},
-    rng::Seed,
 };
 use hs_server::{Caller, Settings, World};
 use hs_sim::movement::Target;
@@ -21,7 +23,12 @@ fn every_hole_is_blasted_or_refused_but_never_too_much_work() {
     xtask::build_mods(&folder).unwrap();
     let Loaded {
         content, mut mods, ..
-    } = Loaded::from(&[folder], Seed(0)).unwrap();
+    } = Opened::new(&Start {
+        mods: vec![folder],
+        ..Start::default()
+    })
+    .unwrap()
+    .loaded;
     let mut world = World::new(Grid::new(Rules {
         max_refined: DEFAULT_MAX_REFINED,
         materials: Arc::new(content.materials()),

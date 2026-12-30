@@ -373,6 +373,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "winit",
+ "world_tool",
  "xtask",
 ]
 

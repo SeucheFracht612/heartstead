@@ -14,10 +14,11 @@ use client::{
     Button, Client, Hold, Input,
     game::{Game, Settings},
     inspector::{self, Line},
-    reload::{Loaded, Watcher},
+    reload::Watcher,
     sandbox::FLYING,
     scene::SITES,
     tools::Size,
+    world::{Opened, Start},
 };
 use glam::{DVec3, dvec3};
 use hs_core::{
@@ -58,8 +59,18 @@ fn sandbox() -> Content {
 }
 
 /// The same, and two mods that want stone to have other colours.
-fn with_other_stones() -> Loaded {
-    Loaded::from(&[folder("tests/mods"), SANDBOX.clone()], SEED).unwrap()
+fn with_other_stones() -> Opened {
+    open(&[folder("tests/mods"), SANDBOX.clone()])
+}
+
+/// A new world with these mods, which is gone in the end.
+fn open(mods: &[PathBuf]) -> Opened {
+    Opened::new(&Start {
+        mods: mods.to_vec(),
+        seed: Some(SEED),
+        ..Start::default()
+    })
+    .unwrap()
 }
 
 fn stone() -> MaterialId {
@@ -89,13 +100,12 @@ impl Tester {
     }
 
     fn with(settings: Settings) -> Self {
-        let loaded = Loaded::from(slice::from_ref(&*SANDBOX), SEED);
-        Self::playing(loaded.unwrap(), settings)
+        Self::playing(open(slice::from_ref(&*SANDBOX)), settings)
     }
 
-    fn playing(loaded: Loaded, settings: Settings) -> Self {
+    fn playing(opened: Opened, settings: Settings) -> Self {
         Self {
-            client: Client::new(Game::start(loaded, settings).unwrap()),
+            client: Client::new(Game::start(opened, settings).unwrap()),
             renderer: Headless::new(SIZE),
             last: Instant::now(),
         }
@@ -108,6 +118,15 @@ impl Tester {
             assert!(start.elapsed() < Duration::from_secs(60), "never: {what}");
             self.live();
         }
+    }
+
+    /// Waits until the server knows everything that has happened until now.
+    fn let_server_catch_up(&mut self) {
+        let since = Instant::now();
+        self.play_until("the server knows it", |client| {
+            let unconfirmed = client.game().unconfirmed() as f64 * STEP;
+            unconfirmed + 0.1 < since.elapsed().as_secs_f64()
+        });
     }
 
     /// Draws one frame in real time.
@@ -199,11 +218,7 @@ impl Tester {
                 game.play_until("they fly there", |client| done(feet(client) - start));
                 game.hold(key, false);
                 game.play_until("they stop", |client| client.view.moving == 0.0);
-                let stopped = Instant::now();
-                game.play_until("the server knows that they stopped", |client| {
-                    let unconfirmed = client.game().unconfirmed() as f64 * STEP;
-                    unconfirmed + 0.1 < stopped.elapsed().as_secs_f64()
-                });
+                game.let_server_catch_up();
                 if done(game.feet() - start) {
                     break;
                 }
@@ -468,14 +483,14 @@ const WORLD: &str = "world.wasm";
 fn mods_can_be_edited_while_the_game_runs() {
     const NEW: &str = "data/new.toml";
     let mods = Edited::new("edited");
-    let loaded = Loaded::from(slice::from_ref(&mods.0), SEED).unwrap();
+    let opened = open(slice::from_ref(&mods.0));
     let settings = Settings {
         threads: 2,
         radius: 1,
         height: 1,
         ..Settings::default()
     };
-    let mut game = Tester::playing(loaded, settings);
+    let mut game = Tester::playing(opened, settings);
     game.land();
     game.capture();
     let gravel = sandbox().find("sandbox:gravel").unwrap();
@@ -591,16 +606,148 @@ fn mods_can_be_edited_while_the_game_runs() {
 }
 
 #[test]
-fn the_land_changes_while_the_game_runs() {
-    let mods = Edited::new("land");
-    let loaded = Loaded::from(slice::from_ref(&mods.0), SEED).unwrap();
+fn a_mod_can_be_taken_out_of_a_world_and_put_back() {
+    let place = Edited::new("away");
+    let amber_mod = place.0.with_extension("amber");
+    fs::create_dir_all(&amber_mod).unwrap();
+    let manifest = "id = \"amber\"\nname = \"Amber\"\nversion = \"1.0.0\"";
+    fs::write(amber_mod.join("mod.toml"), manifest).unwrap();
+    fs::create_dir_all(amber_mod.join("data")).unwrap();
+    let material = "[material.amber]\ncolor = \"#ffaa00\"";
+    fs::write(amber_mod.join("data/materials.toml"), material).unwrap();
+    let world = place.0.with_extension("world");
+    let start = Start {
+        mods: vec![place.0.clone()],
+        world: Some(world.clone()),
+        ..Start::default()
+    };
+    let play = |start: &Start| {
+        let settings = Settings {
+            threads: 2,
+            radius: 1,
+            height: 1,
+            ..Settings::default()
+        };
+        Tester::playing(Opened::new(start).unwrap(), settings)
+    };
+    let install = || fs::rename(&amber_mod, place.0.join("amber")).unwrap();
+    let find = |game: &Tester| game.client.view.content.find("amber:amber");
+    let color = |game: &Tester, of: MaterialId| game.renderer.materials()[usize::from(of.0)];
+
+    install();
+    let mut game = play(&start);
+    game.land();
+    game.capture();
+    let amber = find(&game).unwrap();
+    assert_eq!(color(&game, amber), Color([255, 170, 0]));
+    let [low, middle, high] = game.build_pillar([amber, stone(), amber]);
+    let stood = game.feet();
+    game.client.close().unwrap();
+
+    fs::rename(place.0.join("amber"), &amber_mod).unwrap();
+    let mut game = play(&Start {
+        remove: vec!["amber".into()],
+        ..start.clone()
+    });
+    game.arrive();
+    // Still in the air, because they were flying.
+    assert!(
+        (game.feet() - stood).length() < 0.1,
+        "{stood} {}",
+        game.feet()
+    );
+    game.capture();
+    assert_eq!(find(&game), None);
+    assert!(game.client.view.content.is_missing(amber));
+    assert_eq!(color(&game, amber), Color(Content::MISSING));
+    let materials = [low, middle, high].map(|at| game.material(at));
+    assert_eq!(materials, [amber, stone(), amber]);
+    // It can be dug out and built on like everything else.
+    game.click_at(high, Button::Left);
+    game.play_until("it is gone", |client| {
+        material_at(client, high) == MaterialId::AIR
+    });
+    game.client.view.material = stone();
+    game.click_at(middle + DVec3::Y * 0.5, Button::Right);
+    game.let_server_catch_up();
+    assert_eq!(game.material(high), stone());
+    assert_eq!(game.fact("Refused"), None);
+    game.client.close().unwrap();
+
+    install();
+    let mut game = play(&Start {
+        add: vec!["amber".into()],
+        ..start
+    });
+    game.arrive();
+    assert_eq!(find(&game), Some(amber), "it has another number");
+    assert_eq!(color(&game, amber), Color([255, 170, 0]));
+    let materials = [low, middle, high].map(|at| game.material(at));
+    assert_eq!(materials, [amber, stone(), stone()]);
+    game.client.close().unwrap();
+    fs::remove_dir_all(world).unwrap();
+}
+
+#[test]
+fn the_game_ends_and_says_why_if_the_world_cannot_be_written() {
+    let mods = Edited::new("unwritten");
+    let world = mods.0.with_extension("world");
+    let start = Start {
+        mods: vec![mods.0.clone()],
+        world: Some(world.clone()),
+        new_land: true,
+        ..Start::default()
+    };
     let settings = Settings {
         threads: 2,
         radius: 1,
         height: 1,
         ..Settings::default()
     };
-    let mut game = Tester::playing(loaded, settings);
+    Game::start(Opened::new(&start).unwrap(), settings)
+        .unwrap()
+        .close()
+        .unwrap();
+    let mut game = Tester::playing(Opened::new(&start).unwrap(), settings);
+    game.land();
+    // Without the overlay, there is only the cross.
+    game.client.input(Input::ToggleOverlay);
+    let drawn = |game: &mut Tester| {
+        (0..3).for_each(|_| _ = game.frame());
+        game.frame().overlay.vertices.len()
+    };
+    let cross = drawn(&mut game);
+
+    // The world does not get this one, because nobody has added it, until another one needs it.
+    // Then it has to be copied before it gets new land, but something is in the way.
+    fs::create_dir_all(world.join("before_new_land.unfinished/full")).unwrap();
+    mods.add_lands();
+    let manifest = String::from_utf8(mods.original("mod.toml")).unwrap();
+    mods.write("mod.toml", format!("{manifest}[needs]\nlands = \"1\""));
+    game.play_until("the game ends", |client| client.game().end().is_some());
+    assert!(drawn(&mut game) > cross + 100, "nobody can see why");
+    let why = game.fact("Game over").unwrap();
+    assert!(why.starts_with("the world cannot be saved"), "{why}");
+    let message = game.client.close().unwrap_err();
+    assert!(message.contains("the world cannot be saved"), "{message}");
+    assert!(
+        message.contains("Everything up to the last save"),
+        "{message}"
+    );
+    fs::remove_dir_all(world).unwrap();
+}
+
+#[test]
+fn the_land_changes_while_the_game_runs() {
+    let mods = Edited::new("land");
+    let opened = open(slice::from_ref(&mods.0));
+    let settings = Settings {
+        threads: 2,
+        radius: 1,
+        height: 1,
+        ..Settings::default()
+    };
+    let mut game = Tester::playing(opened, settings);
     game.land();
     game.capture();
     // Everything that nobody has changed is what the mods make.
@@ -649,7 +796,7 @@ fn the_overlay_says_what_is_missing_in_the_world() {
 #[test]
 fn every_mistake_is_reported_once() {
     let mods = Edited::new("mistakes");
-    let loaded = Loaded::from(slice::from_ref(&mods.0), SEED).unwrap();
+    let loaded = open(slice::from_ref(&mods.0)).loaded;
     let watcher = Watcher::new(&loaded, ["sandbox:blast".parse().unwrap()].into());
     let next = || {
         let start = Instant::now();
@@ -850,7 +997,7 @@ fn a_player_can_plant_a_bush_around_themselves_and_walk_through_it() {
 
 #[test]
 fn the_inspector_says_who_won_and_why() {
-    let content = with_other_stones().content;
+    let content = with_other_stones().loaded.content;
     let stone = content.find(STONE).unwrap();
     let shown = |path: &str| folder(path).to_string_lossy().replace('\\', "/");
     let value = |field: &str, value: &str| Line::Value(field.into(), value.into());
@@ -948,10 +1095,10 @@ fn the_inspector_never_shows_endless_lines() {
 
 #[test]
 fn the_winner_is_what_everyone_sees() {
-    let loaded = with_other_stones();
-    let stone = loaded.content.find(STONE).unwrap();
+    let opened = with_other_stones();
+    let stone = opened.loaded.content.find(STONE).unwrap();
     let mut game = Tester::playing(
-        loaded,
+        opened,
         Settings {
             threads: 2,
             radius: 1,

@@ -310,14 +310,16 @@ impl Server {
     }
 
     /// From now on, the world has this land instead, also in its save. See
-    /// [`Self::generate_anew`].
+    /// [`Save::set_land`] and [`Self::generate_anew`].
     ///
     /// # Panics
     /// If chunks are not loaded automatically.
     pub fn use_land(&mut self, worldgen: Worldgen) {
         let storage = self.storage.as_mut().expect(LOADS);
-        storage.save.set_land(worldgen.stored());
-        self.generate_anew(generator(worldgen));
+        match storage.save.set_land(worldgen.stored()) {
+            Ok(()) => self.generate_anew(generator(worldgen)),
+            Err(error) => self.stop(Broken::Saving(error)),
+        }
     }
 
     /// From now on, uses another generator. Chunks that nobody has changed are made again, and

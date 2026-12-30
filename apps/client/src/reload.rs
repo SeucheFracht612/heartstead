@@ -14,7 +14,7 @@ use std::{
 
 use hs_core::{id::Name, rng::Seed};
 use hs_mod::{
-    Content, Problems, Stamp,
+    Choice, Chosen, Content, Module, Numbers, Problems, Stamp, read,
     sandbox::Limits,
     stamp,
     worldgen::{self, Worldgen},
@@ -32,43 +32,108 @@ pub struct Loaded {
     pub mods: Mods,
     pub worldgen: Worldgen,
     pub beginning: Beginning,
-    pub seed: Seed,
-    folders: Vec<PathBuf>,
+    basis: Basis,
     /// From just before they were read, so that no edit can be missed.
     stamp: Stamp,
 }
 
+/// What stays the same if mods are loaded again.
+#[derive(Clone)]
+pub struct Basis {
+    /// Each folder in one of these is a mod.
+    pub folders: Vec<PathBuf>,
+    pub choice: Choice,
+    pub seed: Seed,
+    /// What makes the land of the world, whatever the mods contain. `None` if they decide.
+    pub land: Option<Worldgen>,
+}
+
 impl Loaded {
-    /// Loads all mods in these folders, and finds out where their world with this seed begins.
-    /// Reports everything that is wrong with them, in words for their author.
-    pub fn from(folders: &[PathBuf], seed: Seed) -> Result<Self, String> {
-        Self::replacing(None, folders, seed)
+    /// Loads the mods of a world that knows these materials and fields, and finds out where it
+    /// begins. Reports everything that is wrong with them, in words for their author.
+    pub fn new(basis: Basis, known: &Numbers) -> Result<Self, String> {
+        let (loaded, unused) = Self::load(basis, |content| content.continuing(known))?;
+        if !unused.is_empty() {
+            let unused: Vec<_> = unused.into_iter().collect();
+            tracing::info!("not in this world, but installed: {}", unused.join(", "));
+        }
+        if let Some(land) = &loaded.basis.land {
+            let kept = land.stored().generators;
+            let kept: Vec<_> = kept.into_iter().map(|one| (one.mod_id, one.code)).collect();
+            if kept != land_of(&loaded.content) {
+                tracing::info!("{KEEPS_LAND}");
+            }
+        }
+        Ok(loaded)
     }
 
-    fn replacing(old: Option<&Content>, folders: &[PathBuf], seed: Seed) -> Result<Self, String> {
+    /// The same mods again, while a world with the `old` content is running.
+    fn again(basis: Basis, old: &Content) -> Result<Self, String> {
+        let keeps_land = basis.land.is_some();
+        let (loaded, _) = Self::load(basis, |content| content.after(old))?;
+        if keeps_land && land_of(&loaded.content) != land_of(old) {
+            tracing::info!("{KEEPS_LAND}");
+        }
+        Ok(loaded)
+    }
+
+    /// Also returns the IDs of mods that are there, but not in the world.
+    fn load(
+        basis: Basis,
+        fit: impl FnOnce(Content) -> Result<Content, Problems>,
+    ) -> Result<(Self, BTreeSet<String>), String> {
         let words = |problems: Problems| problems.to_string();
-        let stamp = stamp(folders);
-        let content = Content::load(folders).map_err(words)?;
-        let content = Arc::new(match old {
-            Some(old) => content.after(old).map_err(words)?,
-            None => content,
-        });
+        let stamp = stamp(&basis.folders);
+        let installed = read(&basis.folders).map_err(words)?;
+        let Chosen { sources, unused } = basis.choice.apply(installed).map_err(words)?;
+        let content = Content::resolve(sources).and_then(fit);
+        let content = Arc::new(content.map_err(words)?);
         let abilities = content.player().map_err(words)?;
         let mods = Mods::load(content.clone(), Limits::default()).map_err(words)?;
-        let worldgen = Worldgen::load(&content, seed, worldgen::Settings::default());
-        let worldgen = worldgen.map_err(words)?;
+        let worldgen = match &basis.land {
+            Some(land) => land.clone(),
+            None => Worldgen::load(&content, basis.seed, worldgen::Settings::default())
+                .map_err(words)?,
+        };
         let materials = Arc::new(content.materials());
-        Ok(Self {
+        let loaded = Self {
             beginning: Beginning::find(&worldgen, &materials, &abilities)?,
             abilities,
             mods,
             worldgen,
             content,
-            seed,
-            folders: folders.to_vec(),
+            basis,
             stamp,
-        })
+        };
+        Ok((loaded, unused))
     }
+
+    /// From now on, the world always has these mods, and no others.
+    pub fn keep_mods(&mut self) {
+        let mods = self.content.mods().iter().map(|one| one.id.clone());
+        self.basis.choice = Choice {
+            now: Some(mods.collect()),
+            ..Choice::default()
+        };
+    }
+
+    /// From now on, the world always has this land.
+    pub fn keep_land(&mut self) {
+        self.basis.land = Some(self.worldgen.clone());
+    }
+}
+
+const KEEPS_LAND: &str = "this world keeps its land, although that of the mods is different now. \
+                          --new-land replaces it";
+
+/// The code that makes the land of these mods.
+fn land_of(content: &Content) -> Vec<(String, Arc<[u8]>)> {
+    let all = content.mods().iter();
+    let with_code = all.filter_map(|one| match &one.world {
+        Module::Built(code) => Some((one.id.clone(), code.clone())),
+        Module::None | Module::NotBuilt => None,
+    });
+    with_code.collect()
 }
 
 /// Mods to go on with, or what is wrong with them.
@@ -89,16 +154,16 @@ impl Watcher {
         // Only one, because nobody needs old versions while the game is busy.
         let (results, ready) = sync_channel(1);
         let (mut content, mut seen) = (now.content.clone(), now.stamp.clone());
-        let (folders, seed) = (now.folders.clone(), now.seed);
+        let basis = now.basis.clone();
         let watch = move || {
             while stopped.recv_timeout(CHECK_TIME) == Err(RecvTimeoutError::Timeout) {
-                let stamp = stamp(&folders);
+                let stamp = stamp(&basis.folders);
                 if stamp == seen {
                     continue;
                 }
                 seen = stamp;
                 let load = || -> New {
-                    let new = Loaded::replacing(Some(&content), &folders, seed)?;
+                    let new = Loaded::again(basis.clone(), &content)?;
                     let commands = new.mods.check_commands(&native);
                     commands.map_err(|error| error.to_string())?;
                     Ok(new)

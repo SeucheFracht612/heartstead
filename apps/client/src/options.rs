@@ -1,14 +1,25 @@
 //! What can be set when starting the client.
 
-use std::{path::PathBuf, time::Duration};
+use std::time::Duration;
 
 use hs_core::rng::Seed;
+
+use crate::world::Start;
 
 pub const HELP: &str = "\
 Usage: heartstead [options]
 
+  --world FOLDER  Play in the world in this folder. If there is none, it is created. Without this,
+                  the world is always new, and gone when the game ends
+  --seed NUMBER   Create the world that belongs to this number, instead of number 0
   --mods FOLDER   Load the mods in FOLDER instead of those in `mods`. Can be used several times
-  --seed NUMBER   Play in the world that belongs to this number, instead of number 0
+  --add MOD       Put a mod into the world, with everything it needs. New worlds have all mods. Can
+                  be used several times
+  --remove MOD    Take a mod out of the world, or leave it out of a new one. What it has made stays,
+                  and works again once the mod is back. Can be used several times
+  --new-land      Replace the land of the world with that of the mods as they are now, also while
+                  they are edited. Only what somebody has changed stays
+  --save-all      From now on, keep all land that somebody sees, and not only what they change
   --check         Look for mistakes in the mods and for materials that exist twice, and end
   --gpu NAME      Use the graphics card whose name contains NAME
   --no-vsync      Draw as many frames as possible
@@ -20,9 +31,7 @@ Usage: heartstead [options]
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Options {
-    /// Each folder in one of these is a mod.
-    pub mods: Vec<PathBuf>,
-    pub seed: Seed,
+    pub start: Start,
     pub check: bool,
     pub gpu: Option<String>,
     pub vsync: bool,
@@ -39,8 +48,7 @@ impl Options {
     /// Reads the words after the name of the program. The error is meant for the player.
     pub fn read(words: impl IntoIterator<Item = String>) -> Result<Self, String> {
         let mut options = Self {
-            mods: vec![],
-            seed: Seed(0),
+            start: Start::default(),
             check: false,
             gpu: None,
             vsync: true,
@@ -50,18 +58,32 @@ impl Options {
             loss: 0.0,
             help: false,
         };
+        let start = &mut options.start;
         let mut words = words.into_iter();
         while let Some(word) = words.next() {
             match word.as_str() {
                 "--mods" => {
                     let folder = words.next().ok_or("--mods needs the name of a folder.")?;
-                    options.mods.push(folder.into());
+                    start.mods.push(folder.into());
                 }
+                "--world" => {
+                    let folder = words.next().ok_or("--world needs the name of a folder.")?;
+                    start.world = Some(folder.into());
+                }
+                "--add" => start
+                    .add
+                    .push(words.next().ok_or("--add needs the ID of a mod.")?),
+                "--remove" => {
+                    let id = words.next().ok_or("--remove needs the ID of a mod.")?;
+                    start.remove.push(id);
+                }
+                "--new-land" => start.new_land = true,
+                "--save-all" => start.save_all = true,
                 "--seed" => {
                     let seed = words.next().and_then(|word| word.parse().ok());
                     let seed =
                         seed.ok_or("--seed needs a number from 0 to 18446744073709551615.")?;
-                    options.seed = Seed(seed);
+                    start.seed = Some(Seed(seed));
                 }
                 "--check" => options.check = true,
                 "--gpu" => {
@@ -85,8 +107,20 @@ impl Options {
                 _ => return Err(format!("There is no option \"{word}\".\n\n{HELP}")),
             }
         }
-        if options.mods.is_empty() {
-            options.mods.push("mods".into());
+        if start.mods.is_empty() {
+            start.mods.push("mods".into());
+        }
+        if start.world.is_none() {
+            let why = "needs --world, because every other world is new, and has all mods as they \
+                       are now.";
+            for (option, is_used) in [
+                ("--add", !start.add.is_empty()),
+                ("--new-land", start.new_land),
+            ] {
+                if is_used {
+                    return Err(format!("{option} {why}"));
+                }
+            }
         }
         Ok(options)
     }
@@ -107,8 +141,10 @@ mod tests {
     #[test]
     fn everything_has_a_default() {
         let expected = Options {
-            mods: vec!["mods".into()],
-            seed: Seed(0),
+            start: Start {
+                mods: vec!["mods".into()],
+                ..Start::default()
+            },
             check: false,
             gpu: None,
             vsync: true,
@@ -124,8 +160,15 @@ mod tests {
     #[test]
     fn everything_can_be_set() {
         let expected = Options {
-            mods: vec!["my mods".into(), "more".into()],
-            seed: Seed(u64::MAX),
+            start: Start {
+                mods: vec!["my mods".into(), "more".into()],
+                world: Some("saves/my world".into()),
+                seed: Some(Seed(u64::MAX)),
+                add: vec!["a".into(), "b".into()],
+                remove: vec!["c".into(), "d".into()],
+                new_land: true,
+                save_all: true,
+            },
             check: true,
             gpu: Some("Intel Arc".to_owned()),
             vsync: false,
@@ -153,6 +196,18 @@ mod tests {
             "3",
             "--mods",
             "more",
+            "--world",
+            "saves/my world",
+            "--add",
+            "a",
+            "--new-land",
+            "--remove",
+            "c",
+            "--add",
+            "b",
+            "--remove",
+            "d",
+            "--save-all",
         ];
         assert_eq!(read(&words), Ok(expected));
         for word in words.iter().filter(|word| word.starts_with("--")) {
@@ -165,7 +220,13 @@ mod tests {
         assert!(read(&["--vsync"]).unwrap_err().contains("--vsync"));
         assert!(read(&["fast"]).unwrap_err().contains("fast"));
         assert!(read(&["--report", "--gpu"]).unwrap_err().contains("--gpu"));
-        assert!(read(&["--mods"]).unwrap_err().contains("--mods"));
+        for option in ["--mods", "--world", "--add", "--remove"] {
+            assert!(read(&[option]).unwrap_err().contains(option));
+        }
+        for wrong in [&["--add", "a"][..], &["--new-land"]] {
+            let message = read(wrong).unwrap_err();
+            assert!(message.contains(wrong[0]) && message.contains("--world"));
+        }
         for (option, most) in [
             ("--delay", "10000"),
             ("--loss", "90"),

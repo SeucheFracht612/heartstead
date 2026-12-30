@@ -6,6 +6,7 @@ use std::{
 };
 
 use egui::{Event, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2, TouchPhase};
+use hs_client::Disconnected;
 use hs_core::pos::{ChunkPos, InSpace, VoxelPos};
 use hs_mod::Content;
 use hs_render::{Color, Drawn, Frame, RenderError, Renderer};
@@ -338,6 +339,11 @@ impl Client {
         self.pointer.map(|n| (n / scale) as f32).into()
     }
 
+    /// See [`Game::close`].
+    pub fn close(self) -> Result<(), String> {
+        self.game.close()
+    }
+
     /// Whether the mouse currently belongs to the game, so that the pointer should be hidden.
     pub fn captured(&self) -> bool {
         self.captured
@@ -374,11 +380,14 @@ impl Client {
         }
 
         let layout = self.ui.layout(size, scale, seconds, |ui| {
-            overlay::cross(ui);
+            if self.view.end.is_none() {
+                overlay::cross(ui);
+            }
             if self.view.overlay {
                 overlay::show(ui, &mut self.view);
             }
             overlay::show_mods(ui, &self.view);
+            overlay::show_end(ui, &self.view);
             if self.view.inspector {
                 let material = self.view.aimed.unwrap_or(self.view.material);
                 inspector::show(ui, &self.view.content, material);
@@ -450,7 +459,11 @@ impl Client {
         self.view.behind = self.game.unconfirmed();
         self.view.corrections = self.game.corrections();
         self.view.refusal = self.game.refusal().map(str::to_owned);
-        self.view.end = self.game.end().map(ToString::to_string);
+        self.view.end = self.game.end().map(|end| match end {
+            // Nobody has to know that there is a connection.
+            Disconnected::Goodbye(why) => why.clone(),
+            other => other.to_string(),
+        });
         let aim = self.aim();
         self.view.aimed = aim.map(|aim| aim.material);
         aim
@@ -544,7 +557,7 @@ mod tests {
     #[test]
     fn the_overlay_says_why_the_game_has_ended() {
         let game = Game::start(
-            testing::loaded(),
+            testing::opened(),
             Settings {
                 threads: 1,
                 radius: 1,
@@ -584,7 +597,7 @@ mod tests {
     #[test]
     fn a_request_waits_while_the_connection_is_full() {
         let game = Game::start(
-            testing::loaded(),
+            testing::opened(),
             Settings {
                 threads: 1,
                 radius: 1,
@@ -624,7 +637,7 @@ mod tests {
     #[test]
     fn only_the_last_request_of_each_kind_waits() {
         let game = Game::start(
-            testing::loaded(),
+            testing::opened(),
             Settings {
                 threads: 1,
                 radius: 1,
@@ -669,7 +682,7 @@ mod tests {
     #[test]
     fn the_overlay_says_why_something_was_refused() {
         let game = Game::start(
-            testing::loaded(),
+            testing::opened(),
             Settings {
                 threads: 1,
                 radius: 1,
