@@ -19,7 +19,7 @@ use hs_core::{
     time::WorldTime,
 };
 use hs_mod::{
-    Content, FieldId, Owner, Plain, PlainKind, Value,
+    Content, FieldId, Owner, Plain, PlainKind, Source, Value,
     worldgen::{Asked, Failure, Missing, StoredGenerator, StoredWorldgen},
 };
 use hs_net::{
@@ -1287,9 +1287,9 @@ fn whatever_no_game_would_have_written_is_refused() {
     assert!(why.contains("damaged"), "{why}");
 }
 
-/// One mod with this data, in this world or a new one. Nothing changes by itself, and `heard` gets
-/// all changes that the mod hears of.
-fn open_with(mut save: Save, pool: &JobPool, data: &str, heard: &Heard<Change>) -> Server {
+/// One mod in this world or a new one. Nothing changes by itself, and `heard` gets all changes that
+/// the mod hears of.
+fn open_with(mut save: Save, pool: &JobPool, one: Source, heard: &Heard<Change>) -> Server {
     let about = save.about().cloned().unwrap_or(About {
         seed: Seed(0),
         max_refined: DEFAULT_MAX_REFINED,
@@ -1298,7 +1298,7 @@ fn open_with(mut save: Save, pool: &JobPool, data: &str, heard: &Heard<Change>) 
     if save.about().is_none() {
         save.create(about);
     }
-    let content = Content::resolve(vec![source("a", "", data)]).unwrap();
+    let content = Content::resolve(vec![one]).unwrap();
     let content = Arc::new(content.continuing(save.numbers()).unwrap());
     let world = save.world(&content, &ABILITIES).unwrap();
     let mut server = Server::new(world, rarely(), ABILITIES, |_, _, _| None);
@@ -1319,13 +1319,15 @@ fn mods_hear_of_materials_by_the_names_that_they_have_now() {
     let heard = Heard::new();
     let two = material("new", true) + &material("old", true);
     let save = Save::open(&folder.0).unwrap();
-    open_with(save, &pool, &two, &heard).save().unwrap();
+    let mut server = open_with(save, &pool, source("a", "", &two), &heard);
+    server.save().unwrap();
+    drop(server);
     let old = |all: &mut Raw| still_waiting(all, ([1, 2, 3], 2));
     let save = open_changed(&folder, Table::World, old).unwrap();
     let names = save.numbers().materials.iter().map(|one| one.name.as_str());
     assert_eq!(names.collect::<Vec<_>>(), ["engine:air", "a:new", "a:old"]);
     let one = material("new", true) + "[renamed.material]\nold = \"new\"\n";
-    let mut server = open_with(save, &pool, &one, &heard);
+    let mut server = open_with(save, &pool, source("a", "", &one), &heard);
     let mut changes = vec![];
     tick_until(&mut server, |_| {
         changes.extend(heard.take());
@@ -1369,16 +1371,20 @@ fn what_happens_before_the_world_is_loaded_is_told_after_what_was_still_waiting(
 }
 
 #[test]
-fn the_save_knows_whether_materials_stop_players_now() {
+fn the_save_knows_what_mods_and_materials_are_like_now() {
     let folder = Folder::new();
     let pool = JobPool::new(1, 1000).unwrap();
-    for solid in [true, false, true] {
+    for (version, solid) in [("1.0.0", true), ("1.0.0", false), ("1.2.0", true)] {
         let save = Save::open(&folder.0).unwrap();
-        let mut server = open_with(save, &pool, &material("ice", solid), &Heard::new());
+        let mut ice = source("a", "", &material("ice", solid));
+        let manifest = ice.files.get_mut("mod.toml").unwrap();
+        *manifest = manifest.replace("1.0.0", version);
+        let mut server = open_with(save, &pool, ice, &Heard::new());
         server.save().unwrap();
         drop(server);
         let save = Save::open(&folder.0).unwrap();
         assert_eq!(save.numbers().materials[1].solid, solid);
+        assert_eq!(save.mods()[0].version, version);
     }
 }
 
