@@ -59,7 +59,7 @@ fn a_broken_file() {
     check(
         problems("[materials.x]\n[patch.block.x]\n[property.item.x]"),
         &[
-            "1: materials: there is no such field here, only `material`, `merge`, `patch`, `player`, `property`, `state`",
+            "1: materials: there is no such field here, only `material`, `merge`, `patch`, `player`, `property`, `renamed`, `state`",
             "2: patch.block: there is no such field here, only `material`",
             "3: property.item: there is no such field here, only `material`",
         ],
@@ -394,9 +394,51 @@ fn a_broken_merge() {
 }
 
 #[test]
+fn a_broken_new_name() {
+    let renamed = |line: &str| {
+        problems(&format!(
+            "[material]\nx.color = \"#000000\"\n[renamed.material]\n{line}"
+        ))
+    };
+    check(
+        renamed("y = \"z\""),
+        &["4: renamed.material.y: there is no material `a:z`"],
+    );
+    check(
+        renamed("x = \"x\""),
+        &["4: renamed.material.x: there still is a material with this name"],
+    );
+    check(
+        renamed("y = \"base:stone\""),
+        &[
+            "4: renamed.material.y: `a:base:stone` contains ':': only a-z, 0-9, and _ are allowed, and / after the colon",
+        ],
+    );
+    check(
+        renamed("Y = \"x\""),
+        &[
+            "4: renamed.material.Y: `a:Y` contains 'Y': only a-z, 0-9, and _ are allowed, and / after the colon",
+        ],
+    );
+    check(
+        renamed("y = 1"),
+        &["4: renamed.material.y: expected the new name, like \"oak_log\", found 1"],
+    );
+    check(
+        problems("[renamed.block]\nx = \"y\""),
+        &["1: renamed.block: there is no such field here, only `material`"],
+    );
+    // Once for the circle, and not for what only leads into it.
+    check(
+        renamed("a = \"b\"\nb = \"c\"\nc = \"b\"\nd = \"x\""),
+        &["5: renamed.material.b: this is now `a:c`, which leads back to it"],
+    );
+}
+
+#[test]
 fn the_same_thing_twice() {
-    let first = "[material.x]\ncolor = \"#000000\"\n[property.material.p]\ntype = \"bool\"\n[state.voxel.s]\nversion = 1\n[patch.material.\"base:stone\"]\nsolid = false\n\"base:burns\" = true\n[merge.material]\n\"a:x\" = \"base:stone\"";
-    let second = "[patch.material.\"base:stone\"]\n\"base:level\" = 3\n\"base:burns\" = true\n[state.item.s]\nversion = 1\n[state.voxel.s]\nversion = 1\n[property.material.p]\ntype = \"bool\"\n[material.x]\ncolor = \"#000000\"\n[merge.material]\n\"a:x\" = \"base:stone\"";
+    let first = "[material.x]\ncolor = \"#000000\"\n[property.material.p]\ntype = \"bool\"\n[state.voxel.s]\nversion = 1\n[patch.material.\"base:stone\"]\nsolid = false\n\"base:burns\" = true\n[merge.material]\n\"a:x\" = \"base:stone\"\n[renamed.material]\nold = \"x\"";
+    let second = "[patch.material.\"base:stone\"]\n\"base:level\" = 3\n\"base:burns\" = true\n[state.item.s]\nversion = 1\n[state.voxel.s]\nversion = 1\n[property.material.p]\ntype = \"bool\"\n[material.x]\ncolor = \"#000000\"\n[merge.material]\n\"a:x\" = \"base:stone\"\n[renamed.material]\nold = \"x\"";
     let mut one = source("a", "[needs]\nbase = \"1\"", first);
     one.files.insert("data/y.toml".into(), second.into());
     let problems = Content::resolve(vec![source("base", "", BASE), one]).unwrap_err();
@@ -406,6 +448,7 @@ fn the_same_thing_twice() {
         "mods/a/data/y.toml:8: property.material.p: this is already defined in mods/a/data/x.toml:3",
         "mods/a/data/y.toml:10: material.x: this is already defined in mods/a/data/x.toml:1",
         "mods/a/data/y.toml:13: merge.material.\"a:x\": the same mod sets this in mods/a/data/x.toml:11",
+        "mods/a/data/y.toml:15: renamed.material.old: this is already defined in mods/a/data/x.toml:13",
     ];
     assert_eq!(problems.to_string().lines().collect::<Vec<_>>(), expected);
 }
@@ -551,6 +594,8 @@ lines"""
 "magic:x" = [1, 2, { x = 1 }]
 [merge.material]
 "a:z" = "a:x/y"
+[renamed.material]
+"x/old" = "x/y"
 [state.voxel.heat]
 version = 1
 fields.value = { type = "integer", default = 0, visible = "everyone" }

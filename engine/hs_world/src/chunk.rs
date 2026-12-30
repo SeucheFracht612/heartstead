@@ -1,6 +1,10 @@
 //! One chunk of 32 x 32 x 32 voxels.
 
-use std::{collections::HashSet, hash::Hasher, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashSet},
+    hash::Hasher,
+    sync::Arc,
+};
 
 use hs_core::{
     hash::{FixedHashMap, FixedHasher},
@@ -253,6 +257,33 @@ impl Chunk {
         places.next()
     }
 
+    /// Replaces materials wherever they are, also in bricks and in fluids. Those that are not in
+    /// `new` stay. Air must not be in there.
+    pub fn replace_materials(&mut self, new: &BTreeMap<MaterialId, MaterialId>) {
+        if !self.materials().any(|material| new.contains_key(&material)) {
+            return;
+        }
+        let of = |material| new.get(&material).copied().unwrap_or(material);
+        let mut solids = vec![MaterialId::AIR; LocalPos::COUNT];
+        self.read_solids(&mut solids);
+        for material in &mut solids {
+            *material = of(*material);
+        }
+        let bricks = self.refined().map(|(pos, brick)| {
+            let mut cells = [MaterialId::AIR; MicroPos::COUNT];
+            brick.read(&mut cells);
+            (pos, Brick::from_cells(&cells.map(of)))
+        });
+        let mut chunk = Self::from_parts(&solids, bricks);
+        let mut fluids = vec![Fluid::default(); LocalPos::COUNT];
+        self.fluids.read(&mut fluids);
+        for fluid in &mut fluids {
+            fluid.material = of(fluid.material);
+        }
+        chunk.fluids = PackedGrid::from_cells(&fluids);
+        *self = chunk;
+    }
+
     /// Uses as little memory as possible without changing the content.
     ///
     /// This takes a while. Do it in the background with a copy of the chunk.
@@ -416,6 +447,7 @@ impl Chunk {
 mod tests {
     use std::collections::BTreeMap;
 
+    use hs_core::rng::Seed;
     use proptest::prelude::*;
 
     use super::*;
@@ -464,6 +496,65 @@ mod tests {
         assert_eq!(read, solids);
         assert_eq!(chunk.cell(at(699)).solid.material(), MaterialId(699));
         assert_eq!(chunk.uniform_solid(), None);
+    }
+
+    #[test]
+    fn replacing_materials_reaches_every_cell() {
+        let mut rng = Seed(4).at(5, 6, 7);
+        let mut becomes_whole = 0;
+        for _ in 0..50 {
+            let mut any = |most: u32| MaterialId(rng.below(most) as u16);
+            let new = (0..3).map(|_| (any(5), any(5)));
+            let new: BTreeMap<_, _> = new.filter(|(a, b)| *a != AIR && *b != AIR).collect();
+            let of = |material| *new.get(&material).unwrap_or(&material);
+            let solids: Vec<_> = (0..LocalPos::COUNT).map(|_| any(4)).collect();
+            let mut chunk = Chunk::from_solids(&solids);
+            for index in 0..20 {
+                let two = [any(5), any(5)];
+                let cells: Vec<_> = (0..MicroPos::COUNT)
+                    .map(|cell| two[cell * (index + 1) / MicroPos::COUNT % 2])
+                    .collect();
+                let brick = Brick::from_cells(&cells);
+                let parent = any(5);
+                (chunk.set_brick(at(index * 7), parent, brick, NO_LIMIT)).unwrap();
+                let fluid = Fluid {
+                    material: any(5),
+                    state: index as u8,
+                };
+                chunk.set_fluid(at(index * 5), Some(fluid));
+            }
+            let before = chunk.clone();
+            chunk.replace_materials(&new);
+            for index in 0..LocalPos::COUNT {
+                let [old, now] = [&before, &chunk].map(|chunk| chunk.cell(at(index)));
+                let fluid = old.fluid.map(|fluid| Fluid {
+                    material: of(fluid.material),
+                    ..fluid
+                });
+                assert_eq!(now.fluid, fluid);
+                match (old.solid, now.solid) {
+                    (Solid::Whole(old), Solid::Whole(now)) => assert_eq!(now, of(old)),
+                    (Solid::Refined { brick, .. }, Solid::Whole(now)) => {
+                        assert!((0..MicroPos::COUNT).all(|at| of(brick.get(micro(at))) == now));
+                        becomes_whole += 1;
+                    }
+                    (
+                        Solid::Refined { parent, brick },
+                        Solid::Refined {
+                            parent: now,
+                            brick: new,
+                        },
+                    ) => {
+                        assert_eq!(now, of(parent));
+                        let cells = (0..MicroPos::COUNT).map(micro);
+                        let mut cells = cells.map(|cell| (of(brick.get(cell)), new.get(cell)));
+                        assert!(cells.all(|(old, now)| old == now));
+                    }
+                    _ => panic!("a voxel cannot become a refined one"),
+                }
+            }
+        }
+        assert!(becomes_whole > 20);
     }
 
     #[test]

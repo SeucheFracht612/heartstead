@@ -9,14 +9,14 @@ use hs_core::{
     pos::{InSpace, MicroPos, SpaceId, VoxelPos},
     time::WorldTime,
 };
-use hs_mod::{Content, Kind, Lookup, Owner, Plain, PlainKind, Value};
+use hs_mod::{Content, FieldId, Kind, Lookup, Owner, Plain, PlainKind, Value};
 use hs_world::{
     chunk::{Brick, Solid},
     material::MaterialId,
 };
 
 use crate::{
-    memory::{FieldId, Fields},
+    memory::Fields,
     transaction::{Transaction, WriteError},
 };
 

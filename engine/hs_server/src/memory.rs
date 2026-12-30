@@ -3,17 +3,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use hs_core::id::{Name, PlayerId};
-use hs_mod::{Content, Kind, Owner, Value};
-
-/// Identifies a field for as long as the mods stay the same.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct FieldId(pub u32);
+use hs_mod::{Content, FieldId, Kind, Owner, Value};
 
 /// A field, and the player that it is about. `None` if it is about the world.
 type Place = (FieldId, Option<PlayerId>);
 
 /// Every value that a mod can ask for, and nothing that it has only calculated. A value that
 /// nobody has set is the default of its field.
+///
+/// Values never disappear by themselves. If a field is gone, or can no longer have its value, this
+/// stays until somebody sets another one.
 #[derive(Debug, Default)]
 pub struct Memory {
     fields: Fields,
@@ -22,9 +21,10 @@ pub struct Memory {
     met: BTreeSet<PlayerId>,
 }
 
-/// Every field about the world or about players.
+/// Every field about the world or about players, by number. `None` for those that no mod has any
+/// more, and for those that are about something else.
 #[derive(Debug, Default)]
-pub(crate) struct Fields(Vec<Field>);
+pub(crate) struct Fields(Vec<Option<Field>>);
 
 #[derive(Debug)]
 struct Field {
@@ -53,15 +53,14 @@ pub enum MemoryError {
 }
 
 impl Fields {
-    /// The same content always has the same numbers.
     pub fn new(content: &Content) -> Self {
-        let states = content.states().iter();
-        let states = states.filter(|state| matches!(state.owner, Owner::World | Owner::Player));
-        let fields = states.flat_map(|state| {
-            state.fields.iter().map(|(name, field)| Field {
+        let count = u32::try_from(content.field_count()).expect("nobody has so many fields");
+        let fields = (0..count).map(|number| {
+            let (state, name, field) = content.field(FieldId(number))?;
+            matches!(state.owner, Owner::World | Owner::Player).then(|| Field {
                 owner: state.owner,
                 state: state.name.clone(),
-                name: name.clone(),
+                name: name.to_owned(),
                 kind: field.kind.clone(),
                 default: field.default.clone(),
             })
@@ -70,42 +69,28 @@ impl Fields {
     }
 
     pub fn find(&self, owner: Owner, state: &str, name: &str) -> Option<FieldId> {
-        let is_it = |field: &Field| {
-            field.owner == owner && field.state.as_str() == state && field.name == name
+        let is_it = |field: &Option<Field>| {
+            field.as_ref().is_some_and(|field| {
+                field.owner == owner && field.state.as_str() == state && field.name == name
+            })
         };
         let place = self.0.iter().position(is_it)?;
-        Some(FieldId(
-            place.try_into().expect("nobody has so many fields"),
-        ))
+        Some(FieldId(place as u32))
+    }
+
+    fn get(&self, field: FieldId) -> Option<&Field> {
+        self.0.get(field.0 as usize)?.as_ref()
     }
 
     pub fn kind(&self, field: FieldId) -> Option<&Kind> {
-        Some(&self.0.get(field.0 as usize)?.kind)
+        Some(&self.get(field)?.kind)
     }
 }
 
 impl Memory {
-    /// From now on, has the fields of this content. A value stays if there still is a field with
-    /// this name that can have it. Everything else is forgotten.
+    /// From now on, has the fields of this content, which has to continue the last one.
     pub fn use_content(&mut self, content: &Content) {
-        let old = std::mem::replace(&mut self.fields, Fields::new(content)).0;
-        for ((id, player), value) in std::mem::take(&mut self.values) {
-            let old = &old[id.0 as usize];
-            let Some(id) = self.fields.find(old.owner, old.state.as_str(), &old.name) else {
-                continue;
-            };
-            let value = match value {
-                Value::Material(name) => match content.find(name.as_str()) {
-                    // It may have been merged into another one.
-                    Some(material) => Value::Material(content.name(material).clone()),
-                    None => continue,
-                },
-                value => value,
-            };
-            if self.fields.0[id.0 as usize].kind.check(&value).is_ok() {
-                self.values.insert((id, player), value);
-            }
-        }
+        self.fields = Fields::new(content);
     }
 
     /// From now on, there are values about this player.
@@ -120,7 +105,10 @@ impl Memory {
     /// `player` is `None` for a field about the world.
     pub fn get(&self, field: FieldId, player: Option<PlayerId>) -> Result<&Value, MemoryError> {
         let found = self.check(field, player)?;
-        Ok(self.values.get(&(field, player)).unwrap_or(&found.default))
+        let value = self.values.get(&(field, player));
+        // What an earlier version of the mod has set may not fit any more.
+        let value = value.filter(|value| found.kind.check(value).is_ok());
+        Ok(value.unwrap_or(&found.default))
     }
 
     /// Changes a value for the mod with this ID. Returns what [`Self::restore`] needs to undo it.
@@ -158,8 +146,7 @@ impl Memory {
     }
 
     fn check(&self, field: FieldId, player: Option<PlayerId>) -> Result<&Field, MemoryError> {
-        let field = self.fields.0.get(field.0 as usize);
-        let field = field.ok_or(MemoryError::NoField)?;
+        let field = self.fields.get(field).ok_or(MemoryError::NoField)?;
         match (field.owner, player) {
             (Owner::Player, None) => Err(MemoryError::AboutPlayers(field.name.clone())),
             (Owner::Player, Some(player)) if !self.met.contains(&player) => {
@@ -241,7 +228,7 @@ mod tests {
         assert_eq!(score_of(&memory, None), Err(about));
         let about = MemoryError::AboutWorld("rain".into());
         assert_eq!(memory.get(rain, Some(ALICE)), Err(about));
-        assert_eq!(memory.get(FieldId(2), None), Err(MemoryError::NoField));
+        assert_eq!(memory.get(FieldId(3), None), Err(MemoryError::NoField));
 
         memory.meet(BOB);
         let nine = Value::Integer(9);
@@ -268,48 +255,58 @@ mod tests {
     }
 
     #[test]
-    fn values_stay_if_the_new_field_can_have_them() {
+    fn values_stay_whatever_happens_to_their_fields() {
         let materials = "[material]\nold.color = \"#000000\"\nnew.color = \"#000000\"\n";
+        let block = ("block", "\"material\"", "\"a:new\"");
         let fields = [
             ("smaller", "\"integer\"", "1"),
             ("same", "\"integer\"", "1"),
             ("other", "\"integer\"", "1"),
             ("gone", "\"integer\"", "1"),
-            ("block", "\"material\"", "\"a:new\""),
+            block,
         ];
         let mut memory = Memory::default();
-        memory.use_content(&content(&(state("world.s", &fields) + materials), ""));
+        let first = content(&(state("world.s", &fields) + materials), "");
+        memory.use_content(&first);
         let find = |memory: &Memory, name| memory.find(Owner::World, "a:s", name);
         for (name, ..) in &fields[..4] {
             let field = find(&memory, name).unwrap();
             memory.set("a", field, None, Value::Integer(50)).unwrap();
         }
-        let block = |name: &str| Value::Material(format!("a:{name}").parse().unwrap());
+        let old = Value::Material("a:old".parse().unwrap());
         let field = find(&memory, "block").unwrap();
-        memory.set("a", field, None, block("old")).unwrap();
+        memory.set("a", field, None, old.clone()).unwrap();
 
-        // The numbers of the fields change as well.
-        let fields = [
+        let changed = [
             ("a_new_one", "\"integer\"", "2"),
             ("smaller", "\"integer\"\nmax = 10", "2"),
             ("same", "\"integer\"", "2"),
             ("other", "\"text\"", "\"2\""),
-            ("block", "\"material\"", "\"a:new\""),
+            block,
         ];
-        let merge = "[merge.material]\n\"a:old\" = \"a:new\"\n";
-        let data = state("world.s", &fields) + materials + merge;
-        memory.use_content(&content(&data, ""));
-        let get = |name| {
-            memory
-                .get(find(&memory, name).unwrap(), None)
-                .unwrap()
-                .clone()
+        let second = content(&(state("world.s", &changed) + materials), "");
+        let second = second.after(&first).unwrap();
+        memory.use_content(&second);
+        let get = |memory: &Memory, name| {
+            let value = memory.get(find(memory, name).unwrap(), None);
+            value.unwrap().clone()
         };
-        assert_eq!(get("a_new_one"), Value::Integer(2));
-        assert_eq!(get("smaller"), Value::Integer(2));
-        assert_eq!(get("same"), Value::Integer(50));
-        assert_eq!(get("other"), Value::Text("2".into()));
-        assert_eq!(get("block"), block("new"));
+        assert_eq!(get(&memory, "a_new_one"), Value::Integer(2));
+        assert_eq!(get(&memory, "smaller"), Value::Integer(2));
+        assert_eq!(get(&memory, "same"), Value::Integer(50));
+        assert_eq!(get(&memory, "other"), Value::Text("2".into()));
+        assert_eq!(get(&memory, "block"), old);
         assert_eq!(find(&memory, "gone"), None);
+
+        // Only what is set meanwhile is really gone.
+        let other = find(&memory, "other").unwrap();
+        memory
+            .set("a", other, None, Value::Text("x".into()))
+            .unwrap();
+        let third = content(&(state("world.s", &fields) + materials), "");
+        memory.use_content(&third.after(&second).unwrap());
+        assert_eq!(get(&memory, "smaller"), Value::Integer(50));
+        assert_eq!(get(&memory, "gone"), Value::Integer(50));
+        assert_eq!(get(&memory, "other"), Value::Integer(1));
     }
 }

@@ -13,7 +13,8 @@ use crate::{
     resolve::{Material, Settings},
 };
 
-/// What the mod at a place says about a material that is to disappear.
+/// What the mod at a place says about a material that is to disappear, or that has another name
+/// now.
 pub(crate) struct Merge<'t> {
     pub by: usize,
     /// It can be merged into yet another one.
@@ -24,8 +25,9 @@ pub(crate) struct Merge<'t> {
 /// Which material a merged one is in the end, and who said that it is merged.
 pub(crate) type Merged = BTreeMap<Name, (Name, Origin)>;
 
-/// Follows all merges to their end. One that leads back to itself is reported.
-pub(crate) fn follow(merges: BTreeMap<Name, Merge<'_>>) -> Merged {
+/// Follows all merges to their end. One that leads back to itself is reported. `what` says in words
+/// what happens to such a material.
+pub(crate) fn follow(merges: BTreeMap<Name, Merge<'_>>, what: &str) -> Merged {
     let mut ends: BTreeMap<&Name, &Name> = BTreeMap::new();
     for start in merges.keys() {
         let mut path = BTreeSet::new();
@@ -39,9 +41,7 @@ pub(crate) fn follow(merges: BTreeMap<Name, Merge<'_>>) -> Merged {
             };
             if !path.insert(at) {
                 let into = &merge.into;
-                (merge.node).report(format!(
-                    "this is merged into `{into}`, which leads back to it"
-                ));
+                (merge.node).report(format!("this is {what} `{into}`, which leads back to it"));
                 break at;
             }
             at = &merge.into;

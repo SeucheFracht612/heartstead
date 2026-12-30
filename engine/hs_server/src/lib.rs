@@ -21,7 +21,7 @@ mod wasm;
 pub use access::{Access, Person, Shape, voxel};
 pub use beginning::{Beginning, generator};
 pub use loader::Unmade;
-pub use memory::{FieldId, Memory, MemoryError};
+pub use memory::{Memory, MemoryError};
 pub use mods::{Call, Change, Code, Fault, Handlers, ModStatus, Mods};
 pub use pace::{Due, MAX_CATCH_UP, Pace};
 pub use players::Players;

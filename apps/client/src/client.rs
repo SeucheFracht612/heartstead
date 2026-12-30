@@ -161,7 +161,8 @@ impl Client {
         let content = game.content().clone();
         let materials = content.materials();
         let all = (0..content.material_count()).map(|number| MaterialId(number as u16));
-        let solid = { all }.find(|material| materials.is_solid(*material));
+        let is_useful = |one: &_| materials.is_solid(*one) && !content.is_missing(*one);
+        let useful = { all }.find(is_useful);
         Self {
             view: View {
                 eyes: scene::site(0).expect("there is a first site"),
@@ -171,7 +172,7 @@ impl Client {
                 flying: None,
                 flying_speed: FLYING_SPEED,
                 size: Size::Voxel,
-                material: solid.unwrap_or(MaterialId::AIR),
+                material: useful.unwrap_or(MaterialId::AIR),
                 aimed: None,
                 behind: 0,
                 corrections: game.corrections(),

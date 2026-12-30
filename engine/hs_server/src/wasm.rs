@@ -7,7 +7,7 @@ use hs_core::{
     pos::{InSpace, MicroPos, VoxelPos},
 };
 use hs_mod::{
-    Content, Module, Plain, PlainKind, Problem, Problems,
+    Content, FieldId, Module, Plain, PlainKind, Problem, Problems,
     sandbox::{ENTRY, Inside, Interface, Limits, NoNumber, Owes, Runtime, offer, offer_all, stop},
 };
 use hs_world::material::MaterialId;
@@ -15,7 +15,6 @@ use wasmtime::{Store, component::Linker};
 
 use crate::{
     access::{Access, Person, Shape, voxel},
-    memory::FieldId,
     mods::{Call, Code, Fault, Handlers, Mods},
     transaction::Transaction,
 };

@@ -21,10 +21,15 @@ pub fn lines(content: &Content, material: MaterialId) -> Vec<Line> {
         let place = place(content, origin);
         Line::About(format!("`{name}` is the same, because of {place}"))
     });
+    let missing = content.is_missing(material);
+    let missing = missing.then(|| Line::About("no mod defines it any more".to_owned()));
     let fields = content.fields(material);
-    let mut lines: Vec<_> = (merged.chain(fields.flat_map(|field| about(content, field))))
-        .take(MAX_LINES + 1)
-        .collect();
+    let mut lines: Vec<_> = (missing
+        .into_iter()
+        .chain(merged)
+        .chain(fields.flat_map(|field| about(content, field))))
+    .take(MAX_LINES + 1)
+    .collect();
     if lines.len() > MAX_LINES {
         lines[MAX_LINES] = Line::About("and more".to_owned());
     }

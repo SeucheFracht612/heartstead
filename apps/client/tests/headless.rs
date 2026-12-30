@@ -536,15 +536,12 @@ fn mods_can_be_edited_while_the_game_runs() {
     });
 
     // Whatever is wrong, the game goes on, and says why it does so with the mods from before.
+    let merged = b"[material.amber]\ncolor = \"#ffaa00\"\n[merge.material]\n\"sandbox:amber\" = \"sandbox:gravel\"";
     let nonsense: [(&str, &[u8], &str); 5] = [
         ("server.wasm", b"nonsense", "server.wasm"),
         (WORLD, b"nonsense", WORLD),
         (NEW, b"[material.amber]\ncolor = 1", "new.toml:2"),
-        (
-            NEW,
-            b"[material.glass]\ncolor = \"#ffffff\"",
-            "`sandbox:amber` is gone",
-        ),
+        (NEW, merged, "`sandbox:amber` is now `sandbox:gravel`"),
         (PLAYER, b"[player]\nspeed = 5", "`reach` is missing"),
     ];
     // Without the overlay, there is only the cross.
@@ -571,6 +568,24 @@ fn mods_can_be_edited_while_the_game_runs() {
         game.play_until("it is right again", |client| client.view.mistake.is_none());
         assert_eq!(drawn(&mut game), cross);
     }
+
+    // A material that is gone stays where it is, in a colour that nobody can overlook.
+    let place = low + DVec3::Y * 0.5;
+    game.client.view.material = amber;
+    game.click_at(place, Button::Right);
+    game.play_until("there is amber again", |client| {
+        let grid = client.game().grid();
+        grid.cell(voxel(high)).unwrap().solid.material() == amber
+    });
+    mods.write(NEW, "");
+    game.play_until("amber is missing", |client| {
+        client.view.content.is_missing(amber)
+    });
+    assert_eq!(game.material(high), amber);
+    let pink = game.renderer.materials()[usize::from(amber.0)];
+    assert_eq!(pink, Color(Content::MISSING));
+    let lines = inspector::lines(&game.client.view.content, amber);
+    assert_eq!(lines[0], Line::About("no mod defines it any more".into()));
     assert_eq!(game.fact("Refused"), None);
     assert_eq!(game.fact("Game over"), None);
 }

@@ -25,7 +25,7 @@ pub(crate) const AIR: &str = "engine:air";
 pub(crate) const COLOR: &str = "color";
 pub(crate) const SOLID: &str = "solid";
 /// Materials besides air. Their numbers have 16 bits.
-const MAX_MATERIALS: usize = u16::MAX as usize;
+pub(crate) const MAX_MATERIALS: usize = u16::MAX as usize;
 
 /// Every type that a property can have.
 const TYPES: &[&str] = &["bool", "integer", "number", "text", "choice", "material"];
@@ -53,6 +53,8 @@ pub(crate) struct Resolved {
     pub properties: BTreeMap<Arc<str>, Property>,
     /// Also air, but not those that are merged into others.
     pub materials: BTreeMap<Name, Material>,
+    /// What the materials of the past are called now.
+    pub renamed: BTreeMap<Name, Name>,
     pub states: Vec<State>,
     pub player: Player,
 }
@@ -104,6 +106,7 @@ struct Tables<'t> {
     materials: Vec<Entry<'t>>,
     patches: Vec<Entry<'t>>,
     merges: Vec<Entry<'t>>,
+    renames: Vec<Entry<'t>>,
     states: Vec<(Owner, Entry<'t>)>,
     players: Vec<(usize, Fields<'t>)>,
 }
@@ -112,7 +115,7 @@ impl<'t> Tables<'t> {
     /// Adds one more file.
     fn read(&mut self, by: usize, mut file: Fields<'t>) {
         let table = |node: Option<Node<'t>>| node.and_then(|node| node.table());
-        // So far, only materials have properties, and can be changed and merged.
+        // So far, only materials have properties, and can be changed, merged, and renamed.
         let of_materials = |node| {
             let mut kinds = table(node)?;
             let materials = table(kinds.get("material"));
@@ -127,6 +130,7 @@ impl<'t> Tables<'t> {
         (self.merges).extend(entries(of_materials(file.get("merge"))));
         (self.patches).extend(entries(of_materials(file.get("patch"))));
         (self.properties).extend(entries(of_materials(file.get("property"))));
+        (self.renames).extend(entries(of_materials(file.get("renamed"))));
         (self.players).extend(table(file.get("player")).map(|table| (by, table)));
         if let Some(mut owners) = table(file.get("state")) {
             for (name, owner) in Owner::ALL {
@@ -162,6 +166,7 @@ impl Resolver<'_> {
             }
         }
         self.merged = self.merges(tables.merges);
+        let renamed = self.renames(tables.renames);
         for (by, path, node) in tables.properties {
             if let Some(name) = self.define(by, path, &node) {
                 let property = node.table().and_then(|fields| self.property(by, fields));
@@ -199,6 +204,7 @@ impl Resolver<'_> {
             materials: materials
                 .filter_map(|(name, it)| Some((name, it?)))
                 .collect(),
+            renamed,
             states,
             player,
         }
@@ -255,7 +261,39 @@ impl Resolver<'_> {
             }
             merges.insert(name, Merge { by, into, node });
         }
-        merge::follow(merges)
+        merge::follow(merges, "merged into")
+    }
+
+    /// The new names of all materials that the mods have renamed.
+    fn renames(&mut self, entries: Vec<Entry<'_>>) -> BTreeMap<Name, Name> {
+        let mut renames: BTreeMap<Name, Merge<'_>> = BTreeMap::new();
+        for (by, path, node) in entries {
+            let Some(name) = self.define(by, path, &node) else {
+                continue;
+            };
+            let Some(new) = node.expect("the new name, like \"oak_log\"", node.text()) else {
+                continue;
+            };
+            let into = match Name::from_str(&format!("{}:{new}", self.mods[by].id)) {
+                Ok(into) => into,
+                Err(error) => {
+                    node.report(error.to_string());
+                    continue;
+                }
+            };
+            if self.materials.contains_key(&name) {
+                node.report("there still is a material with this name");
+                continue;
+            }
+            renames.insert(name, Merge { by, into, node });
+        }
+        for Merge { into, node, .. } in renames.values() {
+            if !self.materials.contains_key(into) && !renames.contains_key(into) {
+                node.report(format!("there is no material `{into}`"));
+            }
+        }
+        let ends = merge::follow(renames, "now").into_iter();
+        ends.map(|(name, (end, _))| (name, end)).collect()
     }
 
     /// The whole name of something that a mod defines.

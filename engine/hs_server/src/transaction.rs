@@ -8,7 +8,7 @@ use hs_core::{
     pos::{InSpace, MicroPos, VoxelPos},
     time::WorldTime,
 };
-use hs_mod::Value;
+use hs_mod::{FieldId, Value};
 use hs_sim::movement::{Abilities, BadMover, Mover};
 use hs_world::{
     chunk::{Brick, Fluid},
@@ -17,7 +17,7 @@ use hs_world::{
 };
 
 use crate::{
-    memory::{FieldId, Memory, MemoryError},
+    memory::{Memory, MemoryError},
     players::Players,
 };
 

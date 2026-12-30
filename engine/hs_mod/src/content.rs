@@ -14,12 +14,13 @@ use semver::Version;
 
 use crate::{
     manifest::{ENGINE, Manifest},
+    numbers::{FieldId, KnownField, KnownMaterial, Numbers},
     order::{self, Reason},
     player::Player,
     problem::{Problems, Report},
-    resolve::{self, AIR, COLOR, Material, Property, SOLID},
+    resolve::{self, AIR, COLOR, MAX_MATERIALS, Material, Property, SOLID},
     source::{self, Module, Source},
-    state::State,
+    state::{Owner, State, StateField},
     value::{Kind, Value},
 };
 
@@ -104,31 +105,57 @@ impl<'a> Field<'a> {
     }
 }
 
-/// The number of each material, also of merged ones.
-fn numbers(materials: &[(Name, Material)]) -> BTreeMap<Name, MaterialId> {
-    let mut numbers = BTreeMap::new();
-    for (number, (name, material)) in materials.iter().enumerate() {
-        let number = MaterialId(number.try_into().expect("their number is limited"));
-        let others = material.merged.iter().map(|(name, _)| name);
-        numbers.extend(others.chain([name]).map(|name| (name.clone(), number)));
-    }
-    numbers
+fn id(number: usize) -> MaterialId {
+    MaterialId(number.try_into().expect("there are not more materials"))
 }
 
-/// Everything that the mods of a world define. Never changes while the world is loaded.
+/// What is left of a material that no mod defines any more.
+fn gone(known: &KnownMaterial) -> Material {
+    let settings = [
+        (COLOR, Value::Color(Content::MISSING)),
+        (SOLID, Value::Bool(known.solid)),
+    ];
+    let settings = settings.map(|(name, value)| {
+        let setting = Setting {
+            value,
+            about: None,
+            origin: None,
+        };
+        (name.into(), vec![setting])
+    });
+    Material {
+        settings: settings.into(),
+        merged: vec![],
+    }
+}
+
+/// Everything that the mods of a world define, and what the world still knows from other mods.
+/// Never changes while the world is loaded.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Content {
     mods: Vec<Mod>,
     properties: BTreeMap<Arc<str>, Property>,
-    /// By number.
+    /// By number, also those that no mod defines any more.
     materials: Vec<(Name, Material)>,
-    /// Also of merged materials.
+    /// What mods can ask for: all materials that are there, and those that are merged into them.
     numbers: BTreeMap<Name, MaterialId>,
+    /// What the materials of the past are called now.
+    renamed: BTreeMap<Name, Name>,
+    /// Every material that no mod defines any more, and what stands for it: the one that it is
+    /// now, or itself if it is missing.
+    gone: BTreeMap<Name, MaterialId>,
+    /// Those of them that are another one now.
+    replaced: Arc<BTreeMap<MaterialId, MaterialId>>,
     states: Vec<State>,
+    /// By number, also those that no state has any more.
+    fields: Vec<KnownField>,
     player: Player,
 }
 
 impl Content {
+    /// The colour of materials that are missing, in sRGB. Nobody can take it for an ordinary one.
+    pub const MISSING: [u8; 3] = [255, 0, 220];
+
     /// Loads all mods in these folders. Each folder in one of them is a mod.
     pub fn load(folders: &[PathBuf]) -> Result<Self, Problems> {
         Self::resolve(source::read(folders)?)
@@ -153,46 +180,120 @@ impl Content {
         // Everything else stays in the order of the names.
         let air = materials.iter().position(|(name, _)| name.as_str() == AIR);
         materials[..=air.expect("it is always there")].rotate_right(1);
-        Ok(Self {
+        let content = Self {
             mods,
             properties: resolved.properties,
-            numbers: numbers(&materials),
             materials,
+            numbers: BTreeMap::new(),
+            renamed: resolved.renamed,
+            gone: BTreeMap::new(),
+            replaced: Arc::default(),
             states: resolved.states,
+            fields: vec![],
             player: resolved.player,
-        })
+        };
+        content.continuing(&Numbers::default())
     }
 
-    /// The same, but it can take the place of `old` while a world is loaded: all materials of
-    /// `old` keep their numbers, and new ones come after them. Fails if one of them is gone, or
-    /// merged into another one.
-    pub fn after(mut self, old: &Self) -> Result<Self, Problems> {
-        let report = Report::default();
-        for (name, _) in &old.materials {
-            if self
-                .numbers
-                .get(name)
-                .is_none_or(|new| self.name(*new) != name)
-            {
-                let from = old.mods.iter().find(|one| one.id == name.namespace());
-                let message = format!(
-                    "the material `{name}` is gone, but the world may still contain it. Start the \
-                     game again to go on without it"
-                );
-                report.about(&from.expect("it is from one of the mods").folder, message);
+    /// The same, but for a world that already knows these materials and fields. They keep their
+    /// numbers, and new ones come after them. Fails if there are not enough numbers.
+    ///
+    /// # Panics
+    /// If it already knows materials that are gone.
+    pub fn continuing(mut self, known: &Numbers) -> Result<Self, Problems> {
+        assert!(self.gone.is_empty(), "this is for another world");
+        let mut new: BTreeMap<Name, (usize, Material)> = BTreeMap::new();
+        for (place, (name, material)) in self.materials.into_iter().enumerate() {
+            new.insert(name, (place, material));
+        }
+        let mut missing = vec![];
+        self.materials = vec![];
+        for one in &known.materials {
+            let here = new.remove(&one.name).map(|(_, material)| material);
+            if here.is_none() {
+                missing.push((one.name.clone(), id(self.materials.len())));
+            }
+            let material = here.unwrap_or_else(|| gone(one));
+            self.materials.push((one.name.clone(), material));
+        }
+        let (count, total) = (new.len(), self.materials.len() + new.len() - 1);
+        if total > MAX_MATERIALS {
+            let report = Report::default();
+            let message = format!(
+                "with {count} new materials, this world would have had {total} since it was \
+                 created, but it can only have {MAX_MATERIALS}"
+            );
+            report.about("all mods", message);
+            report.check()?;
+        }
+        // They stay in the order that they had.
+        let mut new: Vec<_> = new.into_iter().collect();
+        new.sort_by_key(|(_, (place, _))| *place);
+        let new = new.into_iter();
+        (self.materials).extend(new.map(|(name, (_, material))| (name, material)));
+
+        let missing_ones: BTreeSet<_> = missing.iter().map(|(_, number)| *number).collect();
+        self.numbers = BTreeMap::new();
+        for (number, (name, material)) in self.materials.iter().enumerate() {
+            let number = id(number);
+            if !missing_ones.contains(&number) {
+                let others = material.merged.iter().map(|(name, _)| name);
+                (self.numbers).extend(others.chain([name]).map(|name| (name.clone(), number)));
             }
         }
-        report.check()?;
-        self.materials.sort_by_key(|(name, _)| {
-            let number = old
-                .numbers
-                .get(name)
-                .filter(|old_one| old.name(**old_one) == name);
-            // The others stay in the order of their names.
-            number.map_or(usize::MAX, |number| number.0.into())
+        let mut replaced = BTreeMap::new();
+        for (name, number) in missing {
+            let now = self.renamed.get(&name).unwrap_or(&name);
+            let now = self.numbers.get(now).copied();
+            replaced.extend(now.map(|now| (number, now)));
+            self.gone.insert(name, now.unwrap_or(number));
+        }
+        self.replaced = Arc::new(replaced);
+
+        self.fields = known.fields.clone();
+        let old: BTreeSet<_> = known.fields.iter().collect();
+        let fields = self.states.iter().flat_map(|state| {
+            state.fields.keys().map(|name| KnownField {
+                owner: state.owner,
+                state: state.name.clone(),
+                name: name.clone(),
+            })
         });
-        self.numbers = numbers(&self.materials);
+        (self.fields).extend(fields.filter(|field| !old.contains(field)));
         Ok(self)
+    }
+
+    /// What a world has to remember, so that other content can continue it one day.
+    pub fn numbers(&self) -> Numbers {
+        let solid = self.materials();
+        let known = |(number, (name, _)): (usize, &(Name, _))| KnownMaterial {
+            name: name.clone(),
+            solid: solid.is_solid(id(number)),
+        };
+        Numbers {
+            materials: self.materials.iter().enumerate().map(known).collect(),
+            fields: self.fields.clone(),
+        }
+    }
+
+    /// The same, but it can take the place of `old` while a world is loaded. Fails if a material
+    /// is another one now, because the world may be full of it.
+    pub fn after(self, old: &Self) -> Result<Self, Problems> {
+        let new = self.continuing(&old.numbers())?;
+        let report = Report::default();
+        let changed = new.replaced.iter();
+        for (from, to) in changed.filter(|(from, _)| !old.replaced.contains_key(from)) {
+            let [from, to] = [from, to].map(|material| new.name(*material));
+            let owner = new.mods.iter().find(|one| one.id == from.namespace());
+            let owner = owner.expect("whatever is renamed or merged has a mod");
+            let message = format!(
+                "the material `{from}` is now `{to}`, but the world may still contain it. Start \
+                 the game again to replace it"
+            );
+            report.about(&owner.folder, message);
+        }
+        report.check()?;
+        Ok(new)
     }
 
     /// In the order in which they load.
@@ -217,14 +318,31 @@ impl Content {
         order::reason(&self.mods, later, earlier)
     }
 
-    /// Including air. All numbers below this one are a material.
+    /// Including air and those that are gone. All numbers below this one are a material.
     pub fn material_count(&self) -> usize {
         self.materials.len()
     }
 
-    /// If it is merged into another one, it is that one.
+    /// If it is merged into another one, it is that one. `None` if no mod defines it.
     pub fn find(&self, name: &str) -> Option<MaterialId> {
         self.numbers.get(&name.parse().ok()?).copied()
+    }
+
+    /// The same, but also finds what only the world still knows.
+    pub fn number(&self, name: &Name) -> Option<MaterialId> {
+        let found = self.numbers.get(name).or_else(|| self.gone.get(name));
+        found.copied()
+    }
+
+    /// Whether no mod defines this material any more.
+    pub fn is_missing(&self, material: MaterialId) -> bool {
+        self.gone.contains_key(self.name(material))
+    }
+
+    /// Materials that are another one now, because they have been merged or renamed. They have to
+    /// be replaced wherever they are.
+    pub fn replaced(&self) -> &Arc<BTreeMap<MaterialId, MaterialId>> {
+        &self.replaced
     }
 
     /// The material has to be one of this content, here and below.
@@ -241,7 +359,10 @@ impl Content {
     /// first one of each pair could be merged into the second one.
     pub fn duplicates(&self) -> Vec<(&Name, &Name)> {
         let place = |name: &Name| self.mods.iter().position(|one| one.id == name.namespace());
-        let mut names: Vec<_> = self.materials[1..].iter().map(|(name, _)| name).collect();
+        let names = self.materials[1..].iter().map(|(name, _)| name);
+        let mut names: Vec<_> = names
+            .filter(|name| !self.gone.contains_key(*name))
+            .collect();
         names.sort_by_cached_key(|name| (name.path(), place(name)));
         let groups = names.chunk_by(|a, b| a.path() == b.path());
         let pairs = groups.flat_map(|group| group[1..].iter().map(|name| (*name, group[0])));
@@ -270,8 +391,33 @@ impl Content {
     /// What the world has to know about them.
     pub fn materials(&self) -> Materials {
         // Air is not one of them.
-        let numbers = (1..self.materials.len()).map(|number| MaterialId(number as u16));
+        let numbers = (1..self.materials.len()).map(id);
         Materials::new(numbers.map(|number| self.value(number, SOLID) == Some(&Value::Bool(true))))
+    }
+
+    /// The field with this number, the state that it belongs to, and its name there. `None` if no
+    /// mod has it any more.
+    pub fn field(&self, field: FieldId) -> Option<(&State, &str, &StateField)> {
+        let known = self.fields.get(field.0 as usize)?;
+        let mut states = self.states.iter();
+        let state = states.find(|one| (one.owner, &one.name) == (known.owner, &known.state))?;
+        let (name, field) = state.fields.get_key_value(&known.name)?;
+        Some((state, name, field))
+    }
+
+    /// Including those that are gone. All numbers below this one are a field.
+    pub fn field_count(&self) -> usize {
+        self.fields.len()
+    }
+
+    /// `None` if no mod has it.
+    pub fn find_field(&self, owner: Owner, state: &str, name: &str) -> Option<FieldId> {
+        let is_it = |field: &KnownField| {
+            field.owner == owner && field.state.as_str() == state && field.name == name
+        };
+        let place = self.fields.iter().position(is_it)?;
+        let field = FieldId(place.try_into().expect("nobody has so many fields"));
+        self.field(field).map(|_| field)
     }
 
     /// Red, green, and blue, in sRGB. `None` for air, which nobody can see.

@@ -8,6 +8,7 @@ mod content;
 mod fields;
 mod manifest;
 mod merge;
+mod numbers;
 mod order;
 mod player;
 mod problem;
@@ -22,6 +23,7 @@ pub mod worldgen;
 
 pub use access::{Lookup, Plain, PlainKind};
 pub use content::{Content, Field, Mod, Origin, Setting};
+pub use numbers::{FieldId, KnownField, KnownMaterial, Numbers};
 pub use order::Reason;
 pub use problem::{Problem, Problems};
 pub use source::{Module, Source, read};

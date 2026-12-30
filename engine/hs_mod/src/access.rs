@@ -141,7 +141,7 @@ impl Lookup {
             Value::Number(number) => Plain::Number(*number),
             Value::Text(text) | Value::Choice(text) => Plain::Text(text.clone()),
             Value::Material(name) => {
-                let material = self.content.find(name.as_str());
+                let material = self.content.number(name);
                 Plain::Material(material.expect("every name in a value is checked"))
             }
             Value::Color(color) => Plain::Color(*color),
