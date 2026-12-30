@@ -326,6 +326,15 @@ pub struct InSpace<T> {
     pub pos: T,
 }
 
+impl InSpace<VoxelPos> {
+    pub fn chunk(self) -> InSpace<ChunkPos> {
+        InSpace {
+            space: self.space,
+            pos: self.pos.chunk(),
+        }
+    }
+}
+
 impl<T: fmt::Display> fmt::Display for InSpace<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} in space {}", self.pos, self.space.0)

@@ -4,17 +4,16 @@
 use std::{cell::RefCell, sync::Arc};
 
 use hs_core::{
-    id::PlayerId,
     pos::{InSpace, MicroPos, VoxelPos},
     time::WorldTime,
 };
 use hs_mod::{FieldId, Plain, PlainKind};
-use hs_server::{Access, Person, Shape, Transaction, voxel};
+use hs_server::{Access, Person, Shape, Transaction, inside, voxel};
 use hs_world::material::MaterialId;
 
 use crate::{
     types::{Brick, Cell, Material, Place, Player},
-    value::{Any, Kind, Owner},
+    value::{Any, Kind, Owner, Subject},
 };
 
 thread_local! {
@@ -102,6 +101,7 @@ pub fn field(owner: Owner, state: &str, name: &str, kind: Kind) -> Result<u32, S
     let owner = match owner {
         Owner::World => hs_mod::Owner::World,
         Owner::Player => hs_mod::Owner::Player,
+        Owner::Voxel => hs_mod::Owner::Voxel,
     };
     let field = ask(|access| access.field(owner, state, name, plain_kind(kind)))?;
     Ok(field.0)
@@ -153,11 +153,13 @@ pub fn time() -> WorldTime {
     read(|access, world| access.time(world))
 }
 
-pub fn get(field: u32, player: Option<PlayerId>) -> Result<Any, String> {
-    read(|access, world| access.get(world, FieldId(field), player)).map(any)
+pub fn get(field: u32, of: Subject) -> Result<Any, String> {
+    let of = subject(of)?;
+    read(|access, world| access.get(world, FieldId(field), of)).map(any)
 }
 
-pub fn put(field: u32, player: Option<PlayerId>, value: Any) -> Result<(), String> {
+pub fn put(field: u32, of: Subject, value: Any) -> Result<(), String> {
+    let of = subject(of)?;
     let value = match value {
         Any::Bool(value) => Plain::Bool(value),
         Any::Integer(number) => Plain::Integer(number),
@@ -167,7 +169,7 @@ pub fn put(field: u32, player: Option<PlayerId>, value: Any) -> Result<(), Strin
         Any::Color(color) => Plain::Color(color),
         Any::Bytes(bytes) => Plain::Bytes(bytes.into()),
     };
-    write(|access, world| access.put(world, FieldId(field), player, value))
+    write(|access, world| access.put(world, FieldId(field), of, value))
 }
 
 pub fn log(line: &str) {
@@ -187,6 +189,14 @@ pub(crate) fn from_pos(at: InSpace<VoxelPos>) -> Place {
 
 pub(crate) fn pos(at: Place) -> Option<InSpace<VoxelPos>> {
     voxel(at.space.0, [at.x, at.y, at.z])
+}
+
+fn subject(of: Subject) -> Result<hs_server::Subject, String> {
+    Ok(match of {
+        Subject::World => hs_server::Subject::World,
+        Subject::Player(player) => hs_server::Subject::Player(player),
+        Subject::Voxel(at) => hs_server::Subject::Voxel(inside(pos(at))?),
+    })
 }
 
 pub(crate) fn from_id(material: MaterialId) -> Material {

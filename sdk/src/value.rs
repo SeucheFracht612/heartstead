@@ -2,7 +2,9 @@
 
 use std::marker::PhantomData;
 
-use crate::types::Material;
+use hs_core::id::PlayerId;
+
+use crate::types::{Material, Place};
 
 /// Every type that a value can have.
 #[doc(hidden)]
@@ -34,6 +36,15 @@ pub enum Kind {
 pub(crate) enum Owner {
     World,
     Player,
+    Voxel,
+}
+
+/// What a value is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Subject {
+    World,
+    Player(PlayerId),
+    Voxel(Place),
 }
 
 /// A type that a value can have.
@@ -149,4 +160,8 @@ remembered! {
 remembered! {
     /// A value that some mod remembers about each player.
     PlayerValue
+}
+remembered! {
+    /// A value that some mod remembers about each voxel.
+    VoxelValue
 }

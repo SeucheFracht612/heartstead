@@ -70,9 +70,13 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
         let result = mods.command(&mut world, &settings, &blast, &caller, &content);
         holes.push(start.elapsed());
         let changes = result.expect("the mod has this command")?;
-        voxels = changes.iter().map(|change| change.voxels.len()).sum();
+        voxels = changes
+            .chunks
+            .iter()
+            .map(|change| change.voxels.len())
+            .sum();
 
-        mods.note(&changes);
+        mods.note(&changes.chunks);
         mods.begin_telling();
         let start = Instant::now();
         while mods.tell(&mut world, &settings).is_some() {}

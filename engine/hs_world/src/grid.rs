@@ -299,11 +299,7 @@ impl Grid {
 }
 
 fn split(at: InSpace<VoxelPos>) -> (InSpace<ChunkPos>, LocalPos) {
-    let chunk = InSpace {
-        space: at.space,
-        pos: at.pos.chunk(),
-    };
-    (chunk, at.pos.local())
+    (at.chunk(), at.pos.local())
 }
 
 #[derive(Clone, Copy)]

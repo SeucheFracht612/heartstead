@@ -5,7 +5,7 @@ use std::any::type_name;
 use crate::{
     host,
     types::{Caller, Change, Material, Result},
-    value::{Owner, PlayerValue, Property, Value, WorldValue},
+    value::{Owner, PlayerValue, Property, Value, VoxelValue, WorldValue},
     world::World,
 };
 
@@ -76,6 +76,12 @@ impl<M: Mod> Start<M> {
     pub fn player_value<T: Value>(&self, state: &str, field: &str) -> Result<PlayerValue<T>> {
         let field = host::field(Owner::Player, state, field, T::KIND)?;
         Ok(PlayerValue::new(field))
+    }
+
+    /// A field that is declared below `[state.voxel.<name>]`.
+    pub fn voxel_value<T: Value>(&self, state: &str, field: &str) -> Result<VoxelValue<T>> {
+        let field = host::field(Owner::Voxel, state, field, T::KIND)?;
+        Ok(VoxelValue::new(field))
     }
 }
 

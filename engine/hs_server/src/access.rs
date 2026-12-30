@@ -16,7 +16,7 @@ use hs_world::{
 };
 
 use crate::{
-    memory::Fields,
+    memory::{Fields, Subject},
     transaction::{Transaction, WriteError},
 };
 
@@ -75,6 +75,7 @@ impl Access {
         let found = found.ok_or_else(|| {
             let of = match owner {
                 Owner::Player => "players",
+                Owner::Voxel => "voxels",
                 _ => "the world",
             };
             format!("there is no field `{name}` in a state `{state}` of {of}")
@@ -175,9 +176,9 @@ impl Access {
         &self,
         world: &Transaction,
         field: FieldId,
-        player: Option<PlayerId>,
+        subject: Subject,
     ) -> Result<Plain, String> {
-        let value = world.memory().get(field, player);
+        let value = world.recall(field, subject);
         let value = value.map_err(|error| error.to_string())?;
         Ok(self.lookup.plain(value))
     }
@@ -186,7 +187,7 @@ impl Access {
         &self,
         world: &mut Transaction,
         field: FieldId,
-        player: Option<PlayerId>,
+        subject: Subject,
         value: Plain,
     ) -> Result<(), String> {
         let value = match value {
@@ -201,7 +202,7 @@ impl Access {
             Plain::Color(color) => Value::Color(color),
             Plain::Bytes(bytes) => Value::Bytes(bytes),
         };
-        done(world.remember(self.lookup.id(), field, player, value))
+        done(world.remember(self.lookup.id(), field, subject, value))
     }
 
     fn name(&self, material: MaterialId) -> Result<Name, String> {
@@ -213,7 +214,8 @@ impl Access {
     }
 }
 
-fn inside(at: Option<InSpace<VoxelPos>>) -> Result<InSpace<VoxelPos>, String> {
+/// Fails in words for the author of a mod if a place is outside the world.
+pub fn inside(at: Option<InSpace<VoxelPos>>) -> Result<InSpace<VoxelPos>, String> {
     at.ok_or_else(|| "this is outside the world".to_owned())
 }
 
@@ -275,7 +277,7 @@ mod tests {
         let field = field.unwrap();
         let mut put = |number| {
             let value = Plain::Material(MaterialId(number));
-            access.put(&mut world, field, None, value)
+            access.put(&mut world, field, Subject::World, value)
         };
         assert_eq!(put(0), Ok(()));
         assert_eq!(put(1), Ok(()));
@@ -359,9 +361,15 @@ mod tests {
         for (number, (_, kind, value)) in kinds.into_iter().enumerate() {
             let name = format!("field{number}");
             let field = access.field(Owner::World, "a:all", &name, kind).unwrap();
-            assert_ne!(access.get(&world, field, None).as_ref(), Ok(&value));
-            assert_eq!(access.put(&mut world, field, None, value.clone()), Ok(()));
-            assert_eq!(access.get(&world, field, None), Ok(value));
+            assert_ne!(
+                access.get(&world, field, Subject::World).as_ref(),
+                Ok(&value)
+            );
+            assert_eq!(
+                access.put(&mut world, field, Subject::World, value.clone()),
+                Ok(())
+            );
+            assert_eq!(access.get(&world, field, Subject::World), Ok(value));
         }
     }
 }

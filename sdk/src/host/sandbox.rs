@@ -14,7 +14,7 @@ use hs_core::{
 use crate::{
     start::{Mod, Running},
     types::{Brick, Caller, Cell, Change, Material, Place, Player, Target},
-    value::{Any, Kind, Owner},
+    value::{Any, Kind, Owner, Subject},
 };
 
 use bindings::heartstead::server::{content, game, report, types};
@@ -122,6 +122,7 @@ pub fn field(owner: Owner, state: &str, name: &str, kind: Kind) -> Result<u32, S
     let owner = match owner {
         Owner::World => types::Owner::World,
         Owner::Player => types::Owner::Player,
+        Owner::Voxel => types::Owner::Voxel,
     };
     content::find_field(owner, state, name, to_kind(kind))
 }
@@ -171,11 +172,11 @@ pub fn time() -> WorldTime {
     WorldTime(game::get_time())
 }
 
-pub fn get(field: u32, player: Option<PlayerId>) -> Result<Any, String> {
-    game::get_value(field, player.map(to_player_id)).map(any)
+pub fn get(field: u32, of: Subject) -> Result<Any, String> {
+    game::get_value(field, subject(of)).map(any)
 }
 
-pub fn put(field: u32, player: Option<PlayerId>, value: Any) -> Result<(), String> {
+pub fn put(field: u32, of: Subject, value: Any) -> Result<(), String> {
     let value = match value {
         Any::Bool(value) => types::Value::Boolean(value),
         Any::Integer(number) => types::Value::Integer(number),
@@ -185,7 +186,7 @@ pub fn put(field: u32, player: Option<PlayerId>, value: Any) -> Result<(), Strin
         Any::Color(color) => types::Value::Color(color.into()),
         Any::Bytes(bytes) => types::Value::Bytes(bytes),
     };
-    game::set_value(field, player.map(to_player_id), &value)
+    game::set_value(field, subject(of), &value)
 }
 
 pub fn log(line: &str) {
@@ -224,6 +225,14 @@ fn to_player_id(id: PlayerId) -> types::PlayerId {
     types::PlayerId {
         high: (id.0 >> 64) as u64,
         low: id.0 as u64,
+    }
+}
+
+fn subject(of: Subject) -> types::Subject {
+    match of {
+        Subject::World => types::Subject::World,
+        Subject::Player(player) => types::Subject::Player(to_player_id(player)),
+        Subject::Voxel(at) => types::Subject::Voxel(to_place(at)),
     }
 }
 

@@ -1,11 +1,14 @@
 //! Changes that happen as a whole or not at all.
 
-use std::{collections::BTreeMap, mem};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    mem,
+};
 
 use glam::DVec3;
 use hs_core::{
     id::PlayerId,
-    pos::{InSpace, MicroPos, VoxelPos},
+    pos::{ChunkPos, InSpace, MicroPos, VoxelPos},
     time::WorldTime,
 };
 use hs_mod::{FieldId, Value};
@@ -17,7 +20,7 @@ use hs_world::{
 };
 
 use crate::{
-    memory::{Memory, MemoryError},
+    memory::{Memory, MemoryError, Subject},
     players::Players,
 };
 
@@ -43,7 +46,7 @@ pub struct Transaction {
     batch: Batch,
     /// What everything else that has changed was like before.
     movers: BTreeMap<PlayerId, Mover>,
-    values: BTreeMap<(FieldId, Option<PlayerId>), Option<Value>>,
+    values: BTreeMap<(FieldId, Subject), Option<Value>>,
     /// How often a value was changed.
     remembered: usize,
     limits: Limits,
@@ -56,6 +59,26 @@ pub struct Limits {
     pub edits: usize,
     /// For how many changes of voxels there is still room, until mods have been told about them.
     pub room: usize,
+}
+
+/// What a transaction has changed.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Changes {
+    pub chunks: Vec<ChunkChange>,
+    /// Values that somebody has set, or that are gone because their voxel is another one now.
+    pub values: Vec<(FieldId, Subject)>,
+}
+
+impl Changes {
+    /// All chunks in which something has changed, or what is remembered about a voxel.
+    pub fn in_chunks(&self) -> BTreeSet<InSpace<ChunkPos>> {
+        let chunks = self.chunks.iter().map(|change| change.at);
+        let values = self.values.iter().filter_map(|(_, of)| match of {
+            Subject::Voxel(at) => Some(at.chunk()),
+            Subject::World | Subject::Player(_) => None,
+        });
+        chunks.chain(values).collect()
+    }
 }
 
 /// Why a change was refused.
@@ -113,7 +136,7 @@ impl World {
         &mut self,
         transaction: Transaction,
         result: Result<T, E>,
-    ) -> Result<(T, Vec<ChunkChange>), E> {
+    ) -> Result<(T, Changes), E> {
         let Transaction {
             world,
             batch,
@@ -135,15 +158,21 @@ impl World {
         });
         let edit = self.grid.resume(batch);
         match result {
-            Ok(result) => Ok((result, edit.commit())),
+            Ok(result) => {
+                let changes = Changes {
+                    chunks: edit.commit(),
+                    values: values.into_keys().collect(),
+                };
+                Ok((result, changes))
+            }
             Err(error) => {
                 // Without a commit, this takes its changes back.
                 drop(edit);
                 for (player, mover) in movers {
                     self.players.insert(player, mover);
                 }
-                for ((field, player), before) in values {
-                    self.memory.restore(field, player, before);
+                for ((field, subject), before) in values {
+                    self.memory.replace(field, subject, before);
                 }
                 Err(error)
             }
@@ -154,7 +183,7 @@ impl World {
         &mut self,
         limits: Limits,
         run: impl FnOnce(&mut Transaction) -> Result<T, E>,
-    ) -> Result<(T, Vec<ChunkChange>), E> {
+    ) -> Result<(T, Changes), E> {
         let mut transaction = self.begin(limits);
         let result = run(&mut transaction);
         self.end(transaction, result)
@@ -188,21 +217,39 @@ impl Transaction {
         &self.world.memory
     }
 
-    /// Changes a value for the mod with this ID. `player` is `None` for a field about the world.
+    /// A value, including the changes made so far. That of a voxel can only be read if it is
+    /// loaded.
+    pub fn recall(&self, field: FieldId, subject: Subject) -> Result<&Value, WriteError> {
+        self.check_loaded(subject)?;
+        Ok(self.world.memory.get(field, subject)?)
+    }
+
+    /// Changes a value for the mod with this ID. That of a voxel is gone as soon as the voxel gets
+    /// another material.
     pub fn remember(
         &mut self,
         by: &str,
         field: FieldId,
-        player: Option<PlayerId>,
+        subject: Subject,
         value: Value,
     ) -> Result<(), WriteError> {
+        self.check_loaded(subject)?;
         if !self.too_many {
-            let before = self.world.memory.set(by, field, player, value)?;
-            self.values.entry((field, player)).or_insert(before);
+            let before = self.world.memory.set(by, field, subject, value)?;
+            self.values.entry((field, subject)).or_insert(before);
             self.remembered += 1;
             self.count();
         }
         self.check()
+    }
+
+    fn check_loaded(&self, subject: Subject) -> Result<(), EditError> {
+        match subject {
+            Subject::Voxel(at) if self.world.grid.cell(at).is_none() => {
+                Err(EditError::Unloaded { chunk: at.chunk() })
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Changes what a player can do.
@@ -234,7 +281,7 @@ impl Transaction {
 
     /// See [`Edit::set`].
     pub fn set(&mut self, at: InSpace<VoxelPos>, material: MaterialId) -> Result<bool, WriteError> {
-        self.write(|edit| edit.set(at, material))
+        self.write(at, |edit| edit.set(at, material))
     }
 
     /// See [`Edit::set_micro`].
@@ -244,7 +291,7 @@ impl Transaction {
         micro: MicroPos,
         material: MaterialId,
     ) -> Result<bool, WriteError> {
-        self.write(|edit| edit.set_micro(at, micro, material))
+        self.write(at, |edit| edit.set_micro(at, micro, material))
     }
 
     /// See [`Edit::set_brick`].
@@ -254,7 +301,7 @@ impl Transaction {
         parent: MaterialId,
         brick: Brick,
     ) -> Result<bool, WriteError> {
-        self.write(|edit| edit.set_brick(at, parent, brick))
+        self.write(at, |edit| edit.set_brick(at, parent, brick))
     }
 
     /// See [`Edit::set_fluid`].
@@ -263,17 +310,29 @@ impl Transaction {
         at: InSpace<VoxelPos>,
         fluid: Option<Fluid>,
     ) -> Result<bool, WriteError> {
-        self.write(|edit| edit.set_fluid(at, fluid))
+        self.write(at, |edit| edit.set_fluid(at, fluid))
     }
 
     fn write(
         &mut self,
+        at: InSpace<VoxelPos>,
         write: impl FnOnce(&mut Edit) -> Result<bool, EditError>,
     ) -> Result<bool, WriteError> {
         self.check()?;
+        let material = |grid: &Grid| grid.cell(at).map(|cell| cell.solid.material());
+        // Hardly any voxel has some.
+        let state = self.world.memory.fields_of(at);
+        let before = (!state.is_empty()).then(|| material(&self.world.grid));
         let mut edit = self.world.grid.resume(mem::take(&mut self.batch));
         let result = write(&mut edit);
         self.batch = edit.pause();
+        if before.is_some_and(|before| before != material(&self.world.grid)) {
+            let subject = Subject::Voxel(at);
+            for field in state {
+                let value = self.world.memory.replace(field, subject, None);
+                self.values.entry((field, subject)).or_insert(value);
+            }
+        }
         self.count();
         self.check()?;
         Ok(result?)
@@ -295,7 +354,11 @@ impl Transaction {
 mod tests {
     use std::sync::Arc;
 
-    use hs_core::pos::{ChunkPos, SpaceId};
+    use hs_core::{
+        pos::SpaceId,
+        rng::{Rng, Seed},
+    };
+    use hs_mod::{Content, Owner, Source};
     use hs_world::{
         chunk::Chunk,
         grid::{DEFAULT_MAX_REFINED, Rules},
@@ -337,6 +400,128 @@ mod tests {
         grid.cell(voxel(x)).unwrap().solid.material()
     }
 
+    /// Every way to change a voxel, at random. A plain list knows what has to be remembered.
+    #[test]
+    fn the_state_of_a_voxel_is_gone_as_soon_as_it_has_another_material() {
+        const VOXELS: usize = 4;
+        let manifest = "id = 'a'\nname = 'A'\nversion = '1.0.0'";
+        let data = "[state.voxel.crop]\nversion = 1\n[state.voxel.crop.fields]\n\
+                    growth = { type = 'integer', visible = 'server', default = 0 }\n\
+                    water = { type = 'integer', visible = 'server', default = 0 }";
+        let files = [("mod.toml", manifest), ("data/x.toml", data)];
+        let content = Content::resolve(vec![Source {
+            folder: "mods/a".into(),
+            files: files.map(|(at, text)| (at.into(), text.into())).into(),
+            ..Source::default()
+        }]);
+        let mut world = world();
+        world.memory.use_content(&content.unwrap());
+        let find = |name| world.memory.find(Owner::Voxel, "a:crop", name).unwrap();
+        let fields = [find("growth"), find("water")];
+
+        let mut rng = Rng::new(Seed(5));
+        let mut state = [[0; 2]; VOXELS];
+        let (mut lost, mut kept, mut failed) = (0, 0, 0);
+        for _ in 0..3000 {
+            let before = state;
+            let done = world.transact(TEN, |transaction| {
+                for _ in 0..1 + rng.below(4) {
+                    let who = rng.below(VOXELS as u32) as usize;
+                    let at = voxel(who as i64);
+                    let some = MaterialId(rng.below(2) as u16);
+                    let old = material(transaction.grid(), who as i64);
+                    match rng.below(7) {
+                        0 => transaction.set(at, some)?,
+                        1 => transaction.set_micro(at, MicroPos::from_index(7).unwrap(), some)?,
+                        2 => {
+                            let split = rng.below(3) as usize * MicroPos::COUNT / 2;
+                            let cells = (0..MicroPos::COUNT)
+                                .map(|index| MaterialId(u16::from(index < split)));
+                            let brick = Brick::from_cells(&cells.collect::<Vec<_>>());
+                            transaction.set_brick(at, some, brick)?
+                        }
+                        3 => transaction.set_fluid(at, None)?,
+                        _ => {
+                            let (field, value) =
+                                (rng.below(2) as usize, 1 + i64::from(rng.below(9)));
+                            let subject = Subject::Voxel(at);
+                            let new = Value::Integer(value);
+                            transaction.remember("a", fields[field], subject, new)?;
+                            state[who][field] = value;
+                            continue;
+                        }
+                    };
+                    if material(transaction.grid(), who as i64) != old {
+                        lost += u32::from(state[who] != [0; 2]);
+                        state[who] = [0; 2];
+                    } else {
+                        kept += u32::from(state[who] != [0; 2]);
+                    }
+                    for (who, state) in state.iter().enumerate() {
+                        for (field, value) in fields.into_iter().zip(state) {
+                            let subject = Subject::Voxel(voxel(who as i64));
+                            let found = transaction.recall(field, subject);
+                            assert_eq!(found, Ok(&Value::Integer(*value)));
+                        }
+                    }
+                }
+                match rng.below(3) {
+                    0 => Err(WriteError::NoPlayer),
+                    _ => Ok(()),
+                }
+            });
+            if done.is_err() {
+                failed += 1;
+                state = before;
+            }
+            let at = voxel(0).pos.chunk();
+            let chunk = InSpace {
+                space: SpaceId::DEFAULT,
+                pos: at,
+            };
+            // Without any state, there is nothing at all.
+            let known = world.memory.chunk(chunk);
+            let known = known.map_or(vec![], |state| state.iter().collect());
+            let mut expected = vec![];
+            for (who, state) in state.iter().enumerate() {
+                for (field, value) in fields.into_iter().zip(state) {
+                    if *value != 0 {
+                        let at = voxel(who as i64).pos.local();
+                        expected.push((at, field, Value::Integer(*value)));
+                    }
+                }
+            }
+            let known: Vec<_> = (known.into_iter())
+                .map(|(at, field, value)| (at, field, value.clone()))
+                .collect();
+            assert_eq!(known, expected);
+        }
+        assert!(
+            lost > 200 && kept > 200 && failed > 200,
+            "{lost} {kept} {failed}"
+        );
+    }
+
+    #[test]
+    fn the_state_of_voxels_that_are_not_loaded_is_out_of_reach() {
+        let mut world = world();
+        let done = world.transact(TEN, |transaction| {
+            let field = FieldId(0);
+            let subject = Subject::Voxel(voxel(99));
+            let value = Value::Integer(1);
+            let refused = transaction.recall(field, subject).cloned().unwrap_err();
+            assert!(matches!(
+                refused,
+                WriteError::Edit(EditError::Unloaded { .. })
+            ));
+            transaction.remember("a", field, subject, value)
+        });
+        assert!(matches!(
+            done,
+            Err(WriteError::Edit(EditError::Unloaded { .. }))
+        ));
+    }
+
     #[test]
     fn success_keeps_the_changes_and_reports_them() {
         let mut world = world();
@@ -347,7 +532,7 @@ mod tests {
             Ok::<_, WriteError>("result")
         });
         let (result, changes) = done.unwrap();
-        assert_eq!((result, changes.len()), ("result", 1));
+        assert_eq!((result, changes.chunks.len()), ("result", 1));
         assert_eq!(material(&world.grid, 3), STONE);
     }
 

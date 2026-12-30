@@ -16,7 +16,7 @@ use hs_core::{
 use hs_mod::worldgen::{Failure, Missing, Pending};
 use hs_world::{chunk::Chunk, encode::Codec, grid::Rules};
 
-use crate::{copy, server::Settings, session::Session, transaction::World};
+use crate::{copy, memory::ChunkState, server::Settings, session::Session, transaction::World};
 
 /// How many chunks can be in the making at the same time.
 const IN_PROGRESS: usize = 256;
@@ -75,9 +75,14 @@ pub struct Loader {
     kept: Arc<BTreeSet<InSpace<ChunkPos>>>,
     /// The loaded chunk that was looked at last to find those that nobody needs.
     last_checked: Option<InSpace<ChunkPos>>,
-    /// Changed chunks that are not loaded, in the format of the network. Lives in memory until
-    /// worlds can be saved.
-    stored: FixedHashMap<InSpace<ChunkPos>, Arc<Vec<u8>>>,
+    /// Changed chunks that are not loaded. Lives in memory until worlds can be saved.
+    stored: FixedHashMap<InSpace<ChunkPos>, Stored>,
+}
+
+struct Stored {
+    /// In the format of the network.
+    bytes: Arc<Vec<u8>>,
+    state: Option<Arc<ChunkState>>,
 }
 
 impl Loader {
@@ -239,13 +244,16 @@ impl Loader {
                 Outcome::Cancelled => continue,
                 Outcome::Panicked(reason) => Err(Missing::Failed(failure(at, reason))),
             };
-            let was_stored = self.stored.remove(&at).is_some();
+            let stored = self.stored.remove(&at);
             match made {
                 Ok(chunk) => {
-                    let origin = match was_stored {
-                        true => Origin::Changed,
-                        false => Origin::Made,
+                    let origin = match stored {
+                        Some(_) => Origin::Changed,
+                        None => Origin::Made,
                     };
+                    if let Some(state) = stored.and_then(|stored| stored.state) {
+                        world.memory.put_chunk(at, state);
+                    }
                     self.loaded.insert(at, origin);
                     // Clients do not need to hear of a new version that is the same.
                     if world.grid.chunk(at) != Some(&chunk) {
@@ -256,7 +264,10 @@ impl Loader {
                     }
                 }
                 Err(Missing::Failed(failure)) => {
-                    assert!(!was_stored, "a changed chunk cannot be read: {failure}");
+                    assert!(
+                        stored.is_none(),
+                        "a changed chunk cannot be read: {failure}"
+                    );
                     self.give_up(at, failure);
                     if self.loaded.remove(&at).is_some() {
                         world.grid.remove(at);
@@ -351,8 +362,8 @@ impl Loader {
             return false;
         }
         let rules = self.rules.clone();
-        let result = if let Some(bytes) = self.stored.get(&at) {
-            let bytes = bytes.clone();
+        let result = if let Some(stored) = self.stored.get(&at) {
+            let bytes = stored.bytes.clone();
             self.lane.submit(priority, move |_| {
                 let chunk = Codec::new(rules).read_chunk(&bytes);
                 chunk.map_err(|error| Missing::Failed(failure(at, error.to_string())))
@@ -399,9 +410,10 @@ impl Loader {
                 let Some(removed) = world.grid.remove(at) else {
                     continue;
                 };
+                let state = world.memory.take_chunk(at);
                 if origin == Origin::Changed {
-                    let bytes = codec.write_chunk(removed.chunk());
-                    self.stored.insert(at, Arc::new(bytes));
+                    let bytes = Arc::new(codec.write_chunk(removed.chunk()));
+                    self.stored.insert(at, Stored { bytes, state });
                 }
                 self.loaded.remove(&at);
                 for session in &mut *sessions {

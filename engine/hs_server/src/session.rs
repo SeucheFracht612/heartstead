@@ -173,10 +173,7 @@ impl Session {
         if let (Some(player), Some((radius, height))) = (player, self.sight) {
             let at = player.voxel();
             self.copy.look(View {
-                center: InSpace {
-                    space: at.space,
-                    pos: at.pos.chunk(),
-                },
+                center: at.chunk(),
                 radius,
                 height,
             });

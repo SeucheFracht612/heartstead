@@ -295,10 +295,10 @@ mod tests {
                 Request::Dig(target, size),
             ] {
                 let guess = request.guess(&server.world().grid, &player);
-                let before = server.world().grid.chunk(chunk_of(&target)).unwrap();
+                let before = server.world().grid.chunk(target.at.chunk()).unwrap();
                 let before = before.clone();
                 let mut expected = Grid::new(rules());
-                expected.insert(chunk_of(&target), before.clone());
+                expected.insert(target.at.chunk(), before.clone());
                 let mut edit = expected.edit();
                 for change in guess.iter().flatten() {
                     match *change {
@@ -310,20 +310,13 @@ mod tests {
                 }
                 edit.commit();
                 let done = run(&mut server, &request).is_ok();
-                let after = server.world().grid.chunk(chunk_of(&target)).unwrap();
-                assert!(expected.chunk(chunk_of(&target)).unwrap() == after);
+                let after = server.world().grid.chunk(target.at.chunk()).unwrap();
+                assert!(expected.chunk(target.at.chunk()).unwrap() == after);
                 let again = request.guess(&server.world().grid, &player);
                 assert_eq!(again, None, "there is nothing left to do");
                 // Whatever the client does not even ask for would change nothing.
                 assert!(guess.is_some() && done || after == &before);
             }
-        }
-    }
-
-    fn chunk_of(target: &Target) -> InSpace<ChunkPos> {
-        InSpace {
-            space: target.at.space,
-            pos: target.at.pos.chunk(),
         }
     }
 

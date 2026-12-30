@@ -1,12 +1,26 @@
-//! What mods remember about the world and about players, in the fields that they have declared.
+//! What mods remember about the world, players, and voxels, in the fields that they have declared.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
-use hs_core::id::{Name, PlayerId};
+use hs_core::{
+    id::{Name, PlayerId},
+    pos::{ChunkPos, InSpace, LocalPos, VoxelPos},
+};
 use hs_mod::{Content, FieldId, Kind, Owner, Value};
 
-/// A field, and the player that it is about. `None` if it is about the world.
-type Place = (FieldId, Option<PlayerId>);
+/// How much can be remembered about the voxels of one chunk, in bytes.
+pub const MAX_CHUNK_STATE: usize = 1 << 20;
+
+/// What a value is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Subject {
+    World,
+    Player(PlayerId),
+    Voxel(InSpace<VoxelPos>),
+}
 
 /// Every value that a mod can ask for, and nothing that it has only calculated. A value that
 /// nobody has set is the default of its field.
@@ -16,13 +30,24 @@ type Place = (FieldId, Option<PlayerId>);
 #[derive(Debug, Default)]
 pub struct Memory {
     fields: Fields,
-    values: BTreeMap<Place, Value>,
+    /// By the player that they are about. `None` if they are about the world.
+    values: BTreeMap<(Option<PlayerId>, FieldId), Value>,
+    /// About voxels, for loaded chunks. Those without any are left out.
+    chunks: BTreeMap<InSpace<ChunkPos>, Arc<ChunkState>>,
     /// Everyone who has ever been here.
     met: BTreeSet<PlayerId>,
 }
 
-/// Every field about the world or about players, by number. `None` for those that no mod has any
-/// more, and for those that are about something else.
+/// What mods remember about the voxels of a chunk.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ChunkState {
+    values: BTreeMap<(LocalPos, FieldId), Value>,
+    /// What all of them count as.
+    bytes: usize,
+}
+
+/// Every field about the world, players, or voxels, by number. `None` for those that no mod has
+/// any more, and for those that are about something else.
 #[derive(Debug, Default)]
 pub(crate) struct Fields(Vec<Option<Field>>);
 
@@ -44,12 +69,53 @@ pub enum MemoryError {
     AboutPlayers(String),
     #[error("the field `{0}` is about the world")]
     AboutWorld(String),
+    #[error("the field `{0}` is about voxels")]
+    AboutVoxels(String),
     #[error("this player has never been here")]
     NotMet,
     #[error("only `{owner}` can change `{field}`")]
     Foreign { owner: String, field: String },
     #[error("the field `{field}` cannot have this value: {problem}")]
     Unfit { field: String, problem: String },
+    #[error("the state of all voxels in a chunk can have at most {} KiB", MAX_CHUNK_STATE >> 10)]
+    ChunkFull,
+}
+
+impl ChunkState {
+    /// What a value counts as, including its place.
+    fn cost(value: &Value) -> usize {
+        let more = match value {
+            Value::Text(text) | Value::Choice(text) => text.len(),
+            Value::Bytes(bytes) => bytes.len(),
+            Value::Material(name) => name.as_str().len(),
+            _ => 0,
+        };
+        16 + more
+    }
+
+    /// Returns what was there before.
+    fn put(&mut self, at: LocalPos, field: FieldId, value: Option<Value>) -> Option<Value> {
+        self.bytes += value.as_ref().map_or(0, Self::cost);
+        let before = match value {
+            Some(value) => self.values.insert((at, field), value),
+            None => self.values.remove(&(at, field)),
+        };
+        self.bytes -= before.as_ref().map_or(0, Self::cost);
+        before
+    }
+
+    /// By place and field.
+    pub fn iter(&self) -> impl Iterator<Item = (LocalPos, FieldId, &Value)> {
+        let values = self.values.iter();
+        values.map(|(&(at, field), value)| (at, field, value))
+    }
+
+    fn of(&self, at: LocalPos) -> impl Iterator<Item = (FieldId, &Value)> {
+        let all = (at, FieldId(0))..=(at, FieldId(u32::MAX));
+        self.values
+            .range(all)
+            .map(|((_, field), value)| (*field, value))
+    }
 }
 
 impl Fields {
@@ -57,7 +123,7 @@ impl Fields {
         let count = u32::try_from(content.field_count()).expect("nobody has so many fields");
         let fields = (0..count).map(|number| {
             let (state, name, field) = content.field(FieldId(number))?;
-            matches!(state.owner, Owner::World | Owner::Player).then(|| Field {
+            matches!(state.owner, Owner::World | Owner::Player | Owner::Voxel).then(|| Field {
                 owner: state.owner,
                 state: state.name.clone(),
                 name: name.to_owned(),
@@ -102,10 +168,17 @@ impl Memory {
         self.fields.find(owner, state, name)
     }
 
-    /// `player` is `None` for a field about the world.
-    pub fn get(&self, field: FieldId, player: Option<PlayerId>) -> Result<&Value, MemoryError> {
-        let found = self.check(field, player)?;
-        let value = self.values.get(&(field, player));
+    /// Nobody checks whether a voxel is loaded. If it is not, this is the default.
+    pub fn get(&self, field: FieldId, subject: Subject) -> Result<&Value, MemoryError> {
+        let found = self.check(field, subject)?;
+        let value = match subject {
+            Subject::World => self.values.get(&(None, field)),
+            Subject::Player(player) => self.values.get(&(Some(player), field)),
+            Subject::Voxel(at) => {
+                let state = self.chunks.get(&at.chunk());
+                state.and_then(|state| state.values.get(&(at.pos.local(), field)))
+            }
+        };
         // What an earlier version of the mod has set may not fit any more.
         let value = value.filter(|value| found.kind.check(value).is_ok());
         Ok(value.unwrap_or(&found.default))
@@ -116,10 +189,10 @@ impl Memory {
         &mut self,
         by: &str,
         field: FieldId,
-        player: Option<PlayerId>,
+        subject: Subject,
         value: Value,
     ) -> Result<Option<Value>, MemoryError> {
-        let found = self.check(field, player)?;
+        let found = self.check(field, subject)?;
         if found.state.namespace() != by {
             return Err(MemoryError::Foreign {
                 owner: found.state.namespace().to_owned(),
@@ -130,30 +203,76 @@ impl Memory {
             let field = found.name.clone();
             return Err(MemoryError::Unfit { field, problem });
         }
-        Ok(self.values.insert((field, player), value))
+        if let Subject::Voxel(at) = subject {
+            let state = self.chunks.get(&at.chunk());
+            let old = state.and_then(|state| state.values.get(&(at.pos.local(), field)));
+            let rest = state.map_or(0, |state| state.bytes) - old.map_or(0, ChunkState::cost);
+            if rest + ChunkState::cost(&value) > MAX_CHUNK_STATE {
+                return Err(MemoryError::ChunkFull);
+            }
+        }
+        Ok(self.replace(field, subject, Some(value)))
     }
 
-    pub(crate) fn restore(
+    /// Returns what was there before. `None` stands for the default.
+    pub(crate) fn replace(
         &mut self,
         field: FieldId,
-        player: Option<PlayerId>,
-        before: Option<Value>,
-    ) {
-        match before {
-            Some(value) => self.values.insert((field, player), value),
-            None => self.values.remove(&(field, player)),
+        subject: Subject,
+        value: Option<Value>,
+    ) -> Option<Value> {
+        let key = match subject {
+            Subject::World => (None, field),
+            Subject::Player(player) => (Some(player), field),
+            Subject::Voxel(at) => {
+                let chunk = at.chunk();
+                let state = Arc::make_mut(self.chunks.entry(chunk).or_default());
+                let before = state.put(at.pos.local(), field, value);
+                if state.values.is_empty() {
+                    self.chunks.remove(&chunk);
+                }
+                return before;
+            }
         };
+        match value {
+            Some(value) => self.values.insert(key, value),
+            None => self.values.remove(&key),
+        }
     }
 
-    fn check(&self, field: FieldId, player: Option<PlayerId>) -> Result<&Field, MemoryError> {
+    /// Which fields somebody has set for a voxel.
+    pub(crate) fn fields_of(&self, at: InSpace<VoxelPos>) -> Vec<FieldId> {
+        let state = self.chunks.get(&at.chunk());
+        let fields = state.map(|state| state.of(at.pos.local()).map(|(field, _)| field));
+        fields.into_iter().flatten().collect()
+    }
+
+    /// Everything about the voxels of a chunk. `None` if there is nothing.
+    pub fn chunk(&self, at: InSpace<ChunkPos>) -> Option<&Arc<ChunkState>> {
+        self.chunks.get(&at)
+    }
+
+    /// The same, but from now on, there is nothing.
+    pub(crate) fn take_chunk(&mut self, at: InSpace<ChunkPos>) -> Option<Arc<ChunkState>> {
+        self.chunks.remove(&at)
+    }
+
+    pub(crate) fn put_chunk(&mut self, at: InSpace<ChunkPos>, state: Arc<ChunkState>) {
+        self.chunks.insert(at, state);
+    }
+
+    fn check(&self, field: FieldId, subject: Subject) -> Result<&Field, MemoryError> {
         let field = self.fields.get(field).ok_or(MemoryError::NoField)?;
-        match (field.owner, player) {
-            (Owner::Player, None) => Err(MemoryError::AboutPlayers(field.name.clone())),
-            (Owner::Player, Some(player)) if !self.met.contains(&player) => {
+        match (field.owner, subject) {
+            (Owner::Player, Subject::Player(player)) if !self.met.contains(&player) => {
                 Err(MemoryError::NotMet)
             }
-            (Owner::World, Some(_)) => Err(MemoryError::AboutWorld(field.name.clone())),
-            _ => Ok(field),
+            (Owner::Player, Subject::Player(_))
+            | (Owner::World, Subject::World)
+            | (Owner::Voxel, Subject::Voxel(_)) => Ok(field),
+            (Owner::Player, _) => Err(MemoryError::AboutPlayers(field.name.clone())),
+            (Owner::Voxel, _) => Err(MemoryError::AboutVoxels(field.name.clone())),
+            _ => Err(MemoryError::AboutWorld(field.name.clone())),
         }
     }
 }
@@ -162,10 +281,19 @@ impl Memory {
 mod tests {
     use hs_mod::Source;
 
-    use super::*;
+    use hs_core::pos::SpaceId;
 
-    const ALICE: PlayerId = PlayerId(1);
-    const BOB: PlayerId = PlayerId(2);
+    use super::{Subject::*, *};
+
+    const ALICE: Subject = Player(PlayerId(1));
+    const BOB: Subject = Player(PlayerId(2));
+
+    fn voxel(x: i64) -> Subject {
+        Voxel(InSpace {
+            space: SpaceId(1),
+            pos: VoxelPos::new(x, 3, 7).unwrap(),
+        })
+    }
 
     /// One mod with the ID `a`, and one with `b`.
     fn content(data: &str, other: &str) -> Content {
@@ -204,54 +332,68 @@ mod tests {
             + &state("player.stats", &[("score", "\"integer\"\nmax = 100", "7")])
             + &state("voxel.heat", &[("degrees", "\"integer\"", "20")]);
         let mut memory = Memory::default();
-        assert_eq!(memory.get(FieldId(0), None), Err(MemoryError::NoField));
+        assert_eq!(memory.get(FieldId(0), World), Err(MemoryError::NoField));
         memory.use_content(&content(&data, ""));
-        memory.meet(ALICE);
+        memory.meet(PlayerId(1));
         let rain = memory.find(Owner::World, "a:weather", "rain").unwrap();
         let score = memory.find(Owner::Player, "a:stats", "score").unwrap();
         for (owner, state, name) in [
             (Owner::Player, "a:weather", "rain"),
             (Owner::World, "b:weather", "rain"),
             (Owner::World, "a:weather", "snow"),
-            // Nothing stores the state of voxels yet.
-            (Owner::Voxel, "a:heat", "degrees"),
+            (Owner::Voxel, "a:stats", "score"),
         ] {
             assert_eq!(memory.find(owner, state, name), None);
         }
         assert_eq!(memory.fields.kind(rain), Some(&Kind::Bool));
 
-        assert_eq!(memory.get(rain, None), Ok(&Value::Bool(true)));
-        assert_eq!(memory.get(score, Some(ALICE)), Ok(&Value::Integer(7)));
         let score_of = |memory: &Memory, player| memory.get(score, player).cloned();
-        assert_eq!(score_of(&memory, Some(BOB)), Err(MemoryError::NotMet));
-        let about = MemoryError::AboutPlayers("score".into());
-        assert_eq!(score_of(&memory, None), Err(about));
-        let about = MemoryError::AboutWorld("rain".into());
-        assert_eq!(memory.get(rain, Some(ALICE)), Err(about));
-        assert_eq!(memory.get(FieldId(3), None), Err(MemoryError::NoField));
+        assert_eq!(score_of(&memory, BOB), Err(MemoryError::NotMet));
+        let degrees = memory.find(Owner::Voxel, "a:heat", "degrees").unwrap();
+        let all = [
+            (rain, World, Value::Bool(true)),
+            (score, ALICE, Value::Integer(7)),
+            (degrees, voxel(-5), Value::Integer(20)),
+        ];
+        for (field, own, default) in &all {
+            for (other, subject, _) in &all {
+                let found = memory.get(*field, *subject);
+                if other == field {
+                    assert_eq!(found, Ok(default));
+                    continue;
+                }
+                let about = match own {
+                    World => MemoryError::AboutWorld("rain".into()),
+                    Player(_) => MemoryError::AboutPlayers("score".into()),
+                    Voxel(_) => MemoryError::AboutVoxels("degrees".into()),
+                };
+                assert_eq!(found, Err(about));
+            }
+        }
+        assert_eq!(memory.get(FieldId(3), World), Err(MemoryError::NoField));
 
-        memory.meet(BOB);
+        memory.meet(PlayerId(2));
         let nine = Value::Integer(9);
-        assert_eq!(memory.set("a", score, Some(ALICE), nine.clone()), Ok(None));
-        assert_eq!(score_of(&memory, Some(ALICE)), Ok(nine.clone()));
-        assert_eq!(score_of(&memory, Some(BOB)), Ok(Value::Integer(7)));
-        let foreign = memory.set("b", score, Some(ALICE), Value::Integer(1));
+        assert_eq!(memory.set("a", score, ALICE, nine.clone()), Ok(None));
+        assert_eq!(score_of(&memory, ALICE), Ok(nine.clone()));
+        assert_eq!(score_of(&memory, BOB), Ok(Value::Integer(7)));
+        let foreign = memory.set("b", score, ALICE, Value::Integer(1));
         assert_eq!(
             foreign.unwrap_err().to_string(),
             "only `a` can change `score`"
         );
-        let unfit = memory.set("a", score, Some(ALICE), Value::Integer(101));
+        let unfit = memory.set("a", score, ALICE, Value::Integer(101));
         assert_eq!(
             unfit.unwrap_err().to_string(),
             "the field `score` cannot have this value: expected a whole number of at most 100, \
              found 101"
         );
-        let before = memory.set("a", score, Some(ALICE), Value::Integer(10));
+        let before = memory.set("a", score, ALICE, Value::Integer(10));
         assert_eq!(before, Ok(Some(nine.clone())));
-        memory.restore(score, Some(ALICE), before.unwrap());
-        assert_eq!(score_of(&memory, Some(ALICE)), Ok(nine));
-        memory.restore(score, Some(ALICE), None);
-        assert_eq!(score_of(&memory, Some(ALICE)), Ok(Value::Integer(7)));
+        memory.replace(score, ALICE, before.unwrap());
+        assert_eq!(score_of(&memory, ALICE), Ok(nine));
+        memory.replace(score, ALICE, None);
+        assert_eq!(score_of(&memory, ALICE), Ok(Value::Integer(7)));
     }
 
     #[test]
@@ -271,11 +413,11 @@ mod tests {
         let find = |memory: &Memory, name| memory.find(Owner::World, "a:s", name);
         for (name, ..) in &fields[..4] {
             let field = find(&memory, name).unwrap();
-            memory.set("a", field, None, Value::Integer(50)).unwrap();
+            memory.set("a", field, World, Value::Integer(50)).unwrap();
         }
         let old = Value::Material("a:old".parse().unwrap());
         let field = find(&memory, "block").unwrap();
-        memory.set("a", field, None, old.clone()).unwrap();
+        memory.set("a", field, World, old.clone()).unwrap();
 
         let changed = [
             ("a_new_one", "\"integer\"", "2"),
@@ -288,7 +430,7 @@ mod tests {
         let second = second.after(&first).unwrap();
         memory.use_content(&second);
         let get = |memory: &Memory, name| {
-            let value = memory.get(find(memory, name).unwrap(), None);
+            let value = memory.get(find(memory, name).unwrap(), World);
             value.unwrap().clone()
         };
         assert_eq!(get(&memory, "a_new_one"), Value::Integer(2));
@@ -301,12 +443,43 @@ mod tests {
         // Only what is set meanwhile is really gone.
         let other = find(&memory, "other").unwrap();
         memory
-            .set("a", other, None, Value::Text("x".into()))
+            .set("a", other, World, Value::Text("x".into()))
             .unwrap();
         let third = content(&(state("world.s", &fields) + materials), "");
         memory.use_content(&third.after(&second).unwrap());
         assert_eq!(get(&memory, "smaller"), Value::Integer(50));
         assert_eq!(get(&memory, "gone"), Value::Integer(50));
         assert_eq!(get(&memory, "other"), Value::Integer(1));
+    }
+
+    #[test]
+    fn a_chunk_can_only_have_so_much_state() {
+        let data = state("voxel.sign", &[("text", "\"text\"", "\"\"")]);
+        let raw =
+            "[state.voxel.box]\nversion = 1\n[state.voxel.box.fields.raw]\ntype = \"bytes\"\n";
+        let mut memory = Memory::default();
+        memory.use_content(&content(&(data + raw), ""));
+        let raw = memory.find(Owner::Voxel, "a:box", "raw").unwrap();
+        let text = memory.find(Owner::Voxel, "a:sign", "text").unwrap();
+        let bytes = |count: usize| Value::Bytes(vec![1; count].into());
+        const MOST: usize = 64 << 10;
+        // Each value counts as 16 bytes more.
+        for x in 0..15 {
+            memory.set("a", raw, voxel(x), bytes(MOST)).unwrap();
+        }
+        let left = MAX_CHUNK_STATE - 15 * (MOST + 16) - 16;
+        let full = Err(MemoryError::ChunkFull);
+        assert_eq!(memory.set("a", raw, voxel(20), bytes(left + 1)), full);
+        assert_eq!(memory.set("a", raw, voxel(20), bytes(left)), Ok(None));
+        let hi = || Value::Text("hi".into());
+        assert_eq!(memory.set("a", text, voxel(20), hi()), full);
+        // Only the difference counts, and other chunks have room of their own.
+        memory.set("a", raw, voxel(20), bytes(left - 18)).unwrap();
+        assert_eq!(memory.set("a", text, voxel(20), hi()), Ok(None));
+        assert_eq!(memory.set("a", text, voxel(21), hi()), full);
+        assert_eq!(memory.set("a", text, voxel(-1), hi()), Ok(None));
+        let error = memory.set("a", text, voxel(21), hi()).unwrap_err();
+        let words = "the state of all voxels in a chunk can have at most 1024 KiB";
+        assert_eq!(error.to_string(), words);
     }
 }

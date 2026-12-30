@@ -31,6 +31,13 @@ tool = { type = "choice", choices = ["axe", "pick"], default = "axe", visible = 
 is_on = { type = "bool", default = false, visible = "server" }
 best = { type = "material", default = "actions:marble", visible = "server" }
 
+[state.voxel.mark]
+version = 1
+
+[state.voxel.mark.fields]
+count = { type = "integer", default = 3, visible = "server" }
+label = { type = "text", default = "blank", visible = "server" }
+
 [state.player.each]
 version = 1
 

@@ -16,6 +16,8 @@ pub struct Actions {
     best: WorldValue<Material>,
     foreign: WorldValue<i64>,
     score: PlayerValue<i64>,
+    marks: VoxelValue<i64>,
+    label: VoxelValue<String>,
     /// Everything that it has seen when it started.
     seen: String,
 }
@@ -45,6 +47,8 @@ impl Mod for Actions {
             best: start.world_value("actions:all", "best")?,
             foreign: start.world_value("trouble:all", "count")?,
             score: start.player_value("actions:each", "score")?,
+            marks: start.voxel_value("actions:mark", "count")?,
+            label: start.voxel_value("actions:mark", "label")?,
             seen: look_around(start)?,
         })
     }
@@ -101,6 +105,16 @@ fn look_around(start: &Start<Actions>) -> Result<String> {
         seen,
         "{:?}",
         start.player_value::<i64>("missing:all", "level")
+    )?;
+    writeln!(
+        seen,
+        "{:?}",
+        start.voxel_value::<i64>("actions:mark", "label")
+    )?;
+    writeln!(
+        seen,
+        "{:?}",
+        start.voxel_value::<i64>("actions:all", "level")
     )?;
     Ok(seen)
 }
@@ -163,7 +177,7 @@ impl Actions {
     }
 
     fn act_once(&self, world: &mut World, script: &mut Script<'_>, seen: &mut String) -> Result {
-        match script.below(18) {
+        match script.below(21) {
             0..=2 => {
                 let (at, material) = (script.place(), self.material(script));
                 writeln!(seen, "set: {:?}", world.set(at, material))?;
@@ -249,12 +263,31 @@ impl Actions {
                 let mut rng = Seed(script.below(9).into()).at(1, -2, 3);
                 writeln!(seen, "random: {} {:?}", rng.below(1000), rng.unit_f32())?;
             }
+            // Often in the same places, so that some are changed, and some lose what they have.
+            17..=19 => {
+                let at = script.place();
+                let (marks, label) = (self.marks, self.label);
+                writeln!(seen, "marks: {:?}", self.marks_at(world, at))?;
+                let more = world.get_at(marks, at).unwrap_or(0) + 1;
+                writeln!(seen, "marks: {:?}", world.put_at(marks, at, more))?;
+                let long = "ö".repeat(usize::from(script.below(505)));
+                writeln!(seen, "label: {:?}", world.put_at(label, at, long))?;
+                if script.below(3) == 0 {
+                    let material = self.material(script);
+                    writeln!(seen, "set: {:?}", world.set(at, material))?;
+                    writeln!(seen, "marks: {:?}", self.marks_at(world, at))?;
+                }
+            }
             _ if script.below(6) == 0 => {
                 return Err(format!("gave up after {} characters", seen.len()).into());
             }
             _ => {}
         }
         Ok(())
+    }
+
+    fn marks_at(&self, world: &World, at: Place) -> (Result<i64>, Result<String>) {
+        (world.get_at(self.marks, at), world.get_at(self.label, at))
     }
 
     /// Sometimes changes something next to it, and sometimes gives up. Dies out by itself.

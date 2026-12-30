@@ -76,6 +76,14 @@ interface types {
     enum owner {
         %world,
         player,
+        voxel,
+    }
+
+    /// What a value is about.
+    variant subject {
+        %world,
+        player(player-id),
+        voxel(place),
     }
 
     record handlers {
@@ -101,7 +109,7 @@ interface content {
 
 /// The world. Only handlers can use it.
 interface game {
-    use types.{cell, place, player, player-id, value};
+    use types.{cell, place, player, subject, value};
 
     /// Nothing if that place is not loaded.
     get-cell: func(at: place) -> option<cell>;
@@ -118,10 +126,11 @@ interface game {
     /// In ticks.
     get-time: func() -> u64;
 
-    /// The player is needed for the fields of players, and only for those.
-    get-value: func(field: u32, player: option<player-id>) -> result<value, string>;
-    /// Only possible for fields that this mod has declared.
-    set-value: func(field: u32, player: option<player-id>, value: value) -> result<_, string>;
+    /// Fails for a voxel that is not loaded.
+    get-value: func(field: u32, of: subject) -> result<value, string>;
+    /// Only possible for fields that this mod has declared. What is remembered about a voxel is
+    /// gone as soon as it gets another material.
+    set-value: func(field: u32, of: subject, value: value) -> result<_, string>;
 }
 
 interface report {

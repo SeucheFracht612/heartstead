@@ -15,17 +15,13 @@ use hs_net::{
     message::{Answer, Refusal, ToClient, ToServer},
 };
 use hs_sim::movement::{Abilities, BadAbility, Body, Mover, Target};
-use hs_world::{
-    chunk::Chunk,
-    encode::Codec,
-    grid::{ChunkChange, Snapshot},
-};
+use hs_world::{chunk::Chunk, encode::Codec, grid::Snapshot};
 
 use crate::{
     loader::{Loader, Unmade},
     mods::{ModStatus, Mods, shorten},
     session::{Command, End, Session},
-    transaction::{Transaction, World, WriteError},
+    transaction::{Changes, Transaction, World, WriteError},
     walk::Next,
 };
 
@@ -348,9 +344,10 @@ impl Server {
         Ok(result)
     }
 
-    /// Loads a chunk, or replaces it as a whole. This counts as a change.
+    /// Loads a chunk, or replaces it as a whole. This counts as a change. Its voxels have no state.
     pub fn insert_chunk(&mut self, at: InSpace<ChunkPos>, chunk: Chunk) {
         self.world.grid.insert(at, chunk);
+        self.world.memory.take_chunk(at);
         if let Some(loader) = &mut self.loader {
             loader.note_changed(at);
         }
@@ -365,6 +362,7 @@ impl Server {
         if let Some(loader) = &mut self.loader {
             loader.forget(at);
         }
+        self.world.memory.take_chunk(at);
         let removed = self.world.grid.remove(at)?;
         for session in &mut self.sessions {
             session.copy.note_unloaded(at);
@@ -373,12 +371,14 @@ impl Server {
     }
 
     /// Remembers for every client what is out of date now, and for mods what has changed.
-    fn note(&mut self, changes: Vec<ChunkChange>) {
-        self.mods.note(&changes);
-        for change in changes {
-            if let Some(loader) = &mut self.loader {
-                loader.note_changed(change.at);
+    fn note(&mut self, changes: Changes) {
+        self.mods.note(&changes.chunks);
+        if let Some(loader) = &mut self.loader {
+            for at in changes.in_chunks() {
+                loader.note_changed(at);
             }
+        }
+        for change in changes.chunks {
             for session in &mut self.sessions {
                 let voxels = change.voxels.iter().map(|voxel| voxel.pos);
                 session.copy.note_changed(change.at, voxels);

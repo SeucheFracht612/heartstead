@@ -158,7 +158,7 @@ impl Trouble {
         use heartstead::internal::bindings::heartstead::server::{
             content::{Kind, Owner, find_field, find_material, get_property},
             game::{get_micro, get_value, set_brick, set_cell, set_micro, set_value},
-            types::{Place, PlayerId, Value},
+            types::{Place, PlayerId, Subject, Value},
         };
         self.touch(world)?;
         let place = |x| Place {
@@ -182,10 +182,10 @@ impl Trouble {
                 )
                 .map(|_| ()),
                 3 => set_brick(place(0), 0, &[60_000; 4096]).map(|_| ()),
-                4 => get_value(60_000, None).map(|_| ()),
-                5 => set_value(0, Some(nobody), &Value::Integer(1)),
-                6 => set_value(0, None, &Value::Text("no".into())),
-                7 => set_value(0, None, &Value::Material(60_000)),
+                4 => get_value(60_000, Subject::World).map(|_| ()),
+                5 => set_value(0, Subject::Player(nobody), &Value::Integer(1)),
+                6 => set_value(0, Subject::World, &Value::Text("no".into())),
+                7 => set_value(0, Subject::World, &Value::Material(60_000)),
                 8 => find_material("nobody:nothing").map(|_| ()),
                 9 => find_material("").map(|_| ()),
                 10 => get_property("nothing", Kind::Text).map(|_| ()),

@@ -14,7 +14,8 @@ use hs_world::material::MaterialId;
 use wasmtime::{Store, component::Linker};
 
 use crate::{
-    access::{Access, Person, Shape, voxel},
+    access::{Access, Person, Shape, inside, voxel},
+    memory::Subject,
     mods::{Call, Code, Fault, Handlers, Mods},
     transaction::Transaction,
 };
@@ -265,6 +266,7 @@ fn link(linker: &mut Linker<InMod>) -> wasmtime::Result<()> {
             let owner = match owner {
                 types::Owner::World => hs_mod::Owner::World,
                 types::Owner::Player => hs_mod::Owner::Player,
+                types::Owner::Voxel => hs_mod::Owner::Voxel,
             };
             let field = guest.access.field(owner, &state, &name, plain_kind(kind));
             Ok(field.map(|field| field.0))
@@ -349,26 +351,21 @@ fn link(linker: &mut Linker<InMod>) -> wasmtime::Result<()> {
         let (access, world) = guest.world()?;
         Ok(access.time(world).0)
     })?;
-    type Get = (u32, Option<types::PlayerId>);
-    offer(to, "get-value", WORLD, |guest, (field, player): Get| {
+    type Get = (u32, types::Subject);
+    offer(to, "get-value", WORLD, |guest, (field, of): Get| {
         let (access, world) = guest.world()?;
-        let value = access.get(world, FieldId(field), player.map(player_id));
+        let value = subject(of).and_then(|of| access.get(world, FieldId(field), of));
         let value = value.map(from_plain);
         guest.owe_bytes(value.as_ref().map_or(0, size));
         Ok(value)
     })?;
-    type Set = (u32, Option<types::PlayerId>, types::Value);
-    offer(
-        to,
-        "set-value",
-        WORLD,
-        |guest, (field, player, value): Set| {
-            guest.owe_bytes(size(&value));
-            let (access, world) = guest.world()?;
-            let (field, player) = (FieldId(field), player.map(player_id));
-            Ok(access.put(world, field, player, to_plain(value)))
-        },
-    )?;
+    type Set = (u32, types::Subject, types::Value);
+    offer(to, "set-value", WORLD, |guest, (field, of, value): Set| {
+        guest.owe_bytes(size(&value));
+        let (access, world) = guest.world()?;
+        let (field, value) = (FieldId(field), to_plain(value));
+        Ok(subject(of).and_then(|of| access.put(world, field, of, value)))
+    })?;
 
     let mut report = linker.instance(&name("report"))?;
     let to = &mut report;
@@ -418,6 +415,14 @@ fn to_place(at: InSpace<VoxelPos>) -> types::Place {
         y: at.pos.y(),
         z: at.pos.z(),
     }
+}
+
+fn subject(of: types::Subject) -> Result<Subject, String> {
+    Ok(match of {
+        types::Subject::World => Subject::World,
+        types::Subject::Player(player) => Subject::Player(player_id(player)),
+        types::Subject::Voxel(at) => Subject::Voxel(inside(place(at))?),
+    })
 }
 
 fn micro_pos(index: u16) -> wasmtime::Result<MicroPos> {

@@ -52,7 +52,7 @@ pub use hs_core::{
 };
 pub use start::{Mod, Start};
 pub use types::{Brick, Caller, Cell, Change, Error, Material, Place, Player, Result, Target};
-pub use value::{PlayerValue, Property, Value, WorldValue};
+pub use value::{PlayerValue, Property, Value, VoxelValue, WorldValue};
 pub use world::{World, log};
 
 /// Sines, powers, logarithms, and so on. In contrast to those of the standard library, they give
@@ -67,7 +67,8 @@ pub mod math {
 pub mod prelude {
     pub use crate::{
         Brick, Caller, Cell, Change, Error, Face, Material, MicroPos, Mod, Place, Player, PlayerId,
-        PlayerValue, Property, Result, Rng, Seed, Start, Target, World, WorldValue, log,
+        PlayerValue, Property, Result, Rng, Seed, Start, Target, VoxelValue, World, WorldValue,
+        log,
     };
 }
 

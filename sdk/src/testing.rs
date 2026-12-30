@@ -16,7 +16,7 @@ use hs_server::{
 use hs_sim::movement::{Abilities, Body, Mover, Target as ServerTarget};
 use hs_world::{
     chunk::Chunk,
-    grid::{ChunkChange, DEFAULT_MAX_REFINED, Grid, Rules},
+    grid::{DEFAULT_MAX_REFINED, Grid, Rules},
     material::MaterialId,
 };
 
@@ -116,7 +116,7 @@ impl<M: Mod> Game<M> {
         let (transaction, result) = host::enter(access, Some(transaction), || run(&mut World(())));
         let transaction = transaction.expect("it was there before");
         let (result, changes) = self.world.end(transaction, result)?;
-        self.mods.note(&changes);
+        self.mods.note(&changes.chunks);
         Ok(result)
     }
 
@@ -127,7 +127,7 @@ impl<M: Mod> Game<M> {
         self.mods.begin_tick();
         self.mods.begin_telling();
         while let Some(changes) = self.mods.tell(&mut self.world, &self.settings) {
-            self.mods.note(&changes);
+            self.mods.note(&changes.chunks);
         }
         self.world.time.0 += 1;
         match self.failures() == failures {
@@ -162,8 +162,8 @@ impl<M: Mod> Game<M> {
         };
         let (world, settings) = (&mut self.world, &self.settings);
         let result = self.mods.command(world, settings, &name, &caller, content);
-        let changes: Vec<ChunkChange> = result.expect("the mod has this command")?;
-        self.mods.note(&changes);
+        let changes = result.expect("the mod has this command")?;
+        self.mods.note(&changes.chunks);
         Ok(())
     }
 

@@ -18,7 +18,7 @@ use hs_core::{
     rng::{Rng, Seed},
 };
 use hs_mod::{
-    Content,
+    Content, FieldId, Owner, Source, Value,
     worldgen::{Failure, Missing, Pending},
 };
 use hs_net::{
@@ -27,7 +27,7 @@ use hs_net::{
     memory::{Link, MemoryConnection, pair},
     message::{self, ToServer, VERSION},
 };
-use hs_server::{Server, Settings, Unmade, World, WriteError};
+use hs_server::{Server, Settings, Subject, Unmade, World, WriteError};
 use hs_world::{
     chunk::{Brick, Chunk, Solid},
     grid::{Grid, Rules},
@@ -82,14 +82,42 @@ struct View {
 /// How many there are, apart from air.
 const MATERIALS: usize = 1_000;
 
+/// A mod with the ID `a` that remembers a number for each voxel.
+fn marks() -> (Content, FieldId) {
+    let manifest = "id = 'a'\nname = 'A'\nversion = '1.0.0'";
+    let data = "[state.voxel.mark]\nversion = 1\n\
+                fields.count = { type = 'integer', visible = 'server', default = 0 }";
+    let files = [("mod.toml", manifest), ("data/x.toml", data)];
+    let content = Content::resolve(vec![Source {
+        folder: "mods/a".into(),
+        files: files.map(|(at, text)| (at.into(), text.into())).into(),
+        ..Source::default()
+    }]);
+    let content = content.unwrap_or_else(|problems| panic!("{problems}"));
+    let field = content.find_field(Owner::Voxel, "a:mark", "count");
+    (content, field.unwrap())
+}
+
+/// All marks of a loaded chunk, by the index of the voxel.
+fn marks_in(server: &Server, at: InSpace<ChunkPos>) -> BTreeMap<usize, i64> {
+    let state = server.world().memory.chunk(at);
+    let values = state.into_iter().flat_map(|state| state.iter());
+    let marks = values.map(|(at, _, value)| match value {
+        Value::Integer(count) => (at.index(), *count),
+        other => panic!("{other:?} is no mark"),
+    });
+    marks.collect()
+}
+
 /// A server without any chunks, and with room for one refined voxel per chunk. Its only command
-/// brings players to the middle of any chunk.
+/// brings players to the middle of any chunk. It knows the fields of [`marks`].
 fn server(settings: Settings) -> Server {
     let rules = Rules {
         max_refined: 1,
         materials: Arc::new(Materials::new([true; MATERIALS])),
     };
-    let world = World::new(Grid::new(rules));
+    let mut world = World::new(Grid::new(rules));
+    world.memory.use_content(&marks().0);
     let mut server = Server::new(world, settings, ABILITIES, |_, _, _| {
         Some(middle(chunk(0, 0, 0)))
     });
@@ -253,8 +281,10 @@ fn random_players(seed: u64) {
             Player::new(&mut server, number, view)
         })
         .collect();
-    // All changes so far.
+    // All changes so far. A chunk that only got marks counts, too.
     let mut changes: BTreeMap<_, BTreeMap<usize, MaterialId>> = BTreeMap::new();
+    let mark = marks().1;
+    let mut marks: BTreeMap<_, BTreeMap<usize, i64>> = BTreeMap::new();
     let content = |changes: &BTreeMap<_, BTreeMap<usize, MaterialId>>, at| {
         let mut solids = vec![MaterialId::AIR; LocalPos::COUNT];
         natural(at).read_solids(&mut solids);
@@ -275,12 +305,31 @@ fn random_players(seed: u64) {
             let who = &players[rng.below(3) as usize];
             let sees = who.sees();
             let at = sees[rng.below(sees.len() as u32) as usize];
-            let index = rng.below(LocalPos::COUNT as u32) as usize;
-            let material = MaterialId(100 + rng.below(100) as u16);
+            let index = rng.below(40) as usize * 800;
+            let place = voxel(at, index);
             let loaded = is_loaded(&server, at);
+            if rng.below(2) == 0 {
+                let count = 1 + i64::from(rng.below(9));
+                let (subject, value) = (Subject::Voxel(place), Value::Integer(count));
+                let result: Result<(), WriteError> =
+                    server.transact(|change| change.remember("a", mark, subject, value));
+                assert_eq!(result.is_ok(), loaded);
+                if loaded {
+                    changes.entry(at).or_default();
+                    marks.entry(at).or_default().insert(index, count);
+                }
+                continue;
+            }
+            let material = MaterialId(100 + rng.below(3) as u16);
             let result: Result<bool, WriteError> =
-                server.transact(|change| change.set(voxel(at, index), material));
+                server.transact(|change| change.set(place, material));
             assert_eq!(result.is_ok(), loaded);
+            // A mark goes with the material.
+            if result == Ok(true)
+                && let Some(marks) = marks.get_mut(&at)
+            {
+                marks.remove(&index);
+            }
             if loaded {
                 changes.entry(at).or_default().insert(index, material);
             }
@@ -293,8 +342,11 @@ fn random_players(seed: u64) {
             && let Some(chunk) = server.world().grid.chunk(at)
         {
             assert_eq!(chunk, &content(&changes, at));
+            let marks = marks.get(&at).cloned().unwrap_or_default();
+            assert_eq!(marks_in(&server, at), marks);
         }
     }
+    assert!(marks.len() > 50, "{}", marks.len());
     assert!(changes.len() > 100, "{}", changes.len());
 
     // When all is quiet, exactly what someone is near to is loaded.
@@ -316,6 +368,9 @@ fn random_players(seed: u64) {
         });
         far.next().is_none()
     });
+    let loaded = |at: &_| is_loaded(&server, *at);
+    let mut gone = marks.keys().filter(|at| !loaded(at));
+    assert!(gone.all(|&at| server.world().memory.chunk(at).is_none()));
     // Everything that was ever changed is still there.
     for &at in changes.keys() {
         players[0].look(view(at, 0, 0));
@@ -324,6 +379,8 @@ fn random_players(seed: u64) {
             is_loaded(s, at)
         });
         assert_eq!(server.world().grid.chunk(at), Some(&content(&changes, at)));
+        let marks = marks.get(&at).cloned().unwrap_or_default();
+        assert_eq!(marks_in(&server, at), marks);
     }
 }
 

@@ -5,7 +5,7 @@ use hs_core::{id::PlayerId, pos::MicroPos, time::WorldTime};
 use crate::{
     host,
     types::{Brick, Cell, Material, Place, Player, Result},
-    value::{PlayerValue, Value, WorldValue, checked},
+    value::{PlayerValue, Subject, Value, VoxelValue, WorldValue, checked},
 };
 
 /// The world, including everything that this handler has already changed.
@@ -66,23 +66,40 @@ impl World {
 
     /// What a mod remembers about the world.
     pub fn get<T: Value>(&self, value: WorldValue<T>) -> T {
-        let found = host::get(value.field, None);
+        let found = host::get(value.field, Subject::World);
         checked(found.expect("every field about the world has a value"))
     }
 
     /// Only possible for fields that this mod has declared.
     pub fn put<T: Value>(&mut self, value: WorldValue<T>, to: T) -> Result {
-        Ok(host::put(value.field, None, to.into_any())?)
+        Ok(host::put(value.field, Subject::World, to.into_any())?)
     }
 
     /// What a mod remembers about a player. Fails if the player has never been here.
     pub fn get_of<T: Value>(&self, value: PlayerValue<T>, player: PlayerId) -> Result<T> {
-        Ok(checked(host::get(value.field, Some(player))?))
+        Ok(checked(host::get(value.field, Subject::Player(player))?))
     }
 
     /// Only possible for fields that this mod has declared, and players who have been here.
     pub fn put_of<T: Value>(&mut self, value: PlayerValue<T>, player: PlayerId, to: T) -> Result {
-        Ok(host::put(value.field, Some(player), to.into_any())?)
+        Ok(host::put(
+            value.field,
+            Subject::Player(player),
+            to.into_any(),
+        )?)
+    }
+
+    /// What a mod remembers about a voxel. Fails if that place is not loaded.
+    pub fn get_at<T: Value>(&self, value: VoxelValue<T>, at: Place) -> Result<T> {
+        Ok(checked(host::get(value.field, Subject::Voxel(at))?))
+    }
+
+    /// Only possible for fields that this mod has declared, and places that are loaded.
+    ///
+    /// As soon as the voxel gets another material, all of its fields have their defaults again.
+    /// Whoever wants to keep a value reads it before that.
+    pub fn put_at<T: Value>(&mut self, value: VoxelValue<T>, at: Place, to: T) -> Result {
+        Ok(host::put(value.field, Subject::Voxel(at), to.into_any())?)
     }
 }
 

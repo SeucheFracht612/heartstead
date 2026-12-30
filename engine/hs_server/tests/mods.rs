@@ -22,7 +22,7 @@ use hs_net::{
     message::{self, Answer, Refusal, Step, ToClient, ToServer, VERSION},
 };
 use hs_server::{
-    BadCommands, Call, Caller, Code, Failure, Fault, Mods, Server, ServerThread, Settings,
+    BadCommands, Call, Caller, Code, Failure, Fault, Mods, Server, ServerThread, Settings, Subject,
     Transaction, World, WriteError,
 };
 use hs_sim::movement::{Abilities, Input};
@@ -280,9 +280,9 @@ fn a_handler_that_fails_changes_nothing_and_is_switched_off_in_the_end() {
         if handler == 1 {
             return Ok(());
         }
-        transaction.remember("a", count, None, Value::Integer(5))?;
-        transaction.remember("a", count, None, Value::Integer(6))?;
-        transaction.remember("a", score, Some(ALICE), Value::Integer(7))?;
+        transaction.remember("a", count, Subject::World, Value::Integer(5))?;
+        transaction.remember("a", count, Subject::World, Value::Integer(6))?;
+        transaction.remember("a", score, Subject::Player(ALICE), Value::Integer(7))?;
         transaction.set(voxel(20), SAND)?;
         // Neither is where the player was before.
         transaction.move_player(ALICE, middle(chunk(1)))?;
@@ -304,7 +304,10 @@ fn a_handler_that_fails_changes_nothing_and_is_switched_off_in_the_end() {
         let count = memory.find(Owner::World, "a:all", "count").unwrap();
         let score = memory.find(Owner::Player, "a:each", "score").unwrap();
         let at = world.players.get(ALICE).unwrap().body().at;
-        let values = [memory.get(count, None), memory.get(score, Some(ALICE))];
+        let values = [
+            memory.get(count, Subject::World),
+            memory.get(score, Subject::Player(ALICE)),
+        ];
         (
             material(world, 20),
             // They fall meanwhile, which is not what this is about.
@@ -361,7 +364,12 @@ fn one_call_can_only_change_so_much() {
             }
             let count = transaction.memory().find(Owner::World, "a:all", "count");
             for value in 0..remember {
-                let _ = transaction.remember("a", count.unwrap(), None, Value::Integer(value));
+                let _ = transaction.remember(
+                    "a",
+                    count.unwrap(),
+                    Subject::World,
+                    Value::Integer(value),
+                );
             }
             Ok(())
         })
@@ -381,7 +389,7 @@ fn one_call_can_only_change_so_much() {
         let memory = &server.world().memory;
         let count = memory.find(Owner::World, "a:all", "count").unwrap();
         let expected = Value::Integer(if is_fine { 6 } else { 0 });
-        assert_eq!(memory.get(count, None), Ok(&expected));
+        assert_eq!(memory.get(count, Subject::World), Ok(&expected));
     }
 }
 
@@ -623,10 +631,11 @@ fn new_mods_take_over_where_the_old_ones_stopped() {
         script(&["listen"], commands, move |_, call, transaction| {
             let count = transaction.memory().find(Owner::World, "a:all", "count");
             let count = count.unwrap();
-            let Value::Integer(before) = *transaction.memory().get(count, None).unwrap() else {
+            let Value::Integer(before) = *transaction.memory().get(count, Subject::World).unwrap()
+            else {
                 panic!("it is a number");
             };
-            transaction.remember("a", count, None, Value::Integer(before + 1))?;
+            transaction.remember("a", count, Subject::World, Value::Integer(before + 1))?;
             let place = match call {
                 Call::Change(change) => change.at.pos.x(),
                 Call::Command(_, content) => -i64::from(content[0]),

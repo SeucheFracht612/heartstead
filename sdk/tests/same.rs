@@ -18,7 +18,7 @@ use hs_net::{
     memory::{Link, MemoryConnection, pair},
     message::{self, Refusal, ToClient, ToServer, VERSION},
 };
-use hs_server::{Mods, Server, Settings, World as ServerWorld};
+use hs_server::{Mods, Server, Settings, Subject, World as ServerWorld};
 use hs_sim::movement::{Abilities, Target as ServerTarget};
 use hs_world::{
     chunk::Chunk,
@@ -188,7 +188,7 @@ fn compare(expected: &ServerWorld, found: &ServerWorld, when: &str) {
         let field = world
             .memory
             .find(hs_mod::Owner::World, "actions:all", "trace");
-        match world.memory.get(field.unwrap(), None) {
+        match world.memory.get(field.unwrap(), Subject::World) {
             Ok(Value::Bytes(bytes)) => String::from_utf8_lossy(bytes).into_owned(),
             other => panic!("the trace is {other:?}"),
         }

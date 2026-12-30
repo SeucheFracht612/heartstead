@@ -18,13 +18,13 @@ mod walk;
 #[cfg(feature = "wasm")]
 mod wasm;
 
-pub use access::{Access, Person, Shape, voxel};
+pub use access::{Access, Person, Shape, inside, voxel};
 pub use beginning::{Beginning, generator};
 pub use loader::Unmade;
-pub use memory::{Memory, MemoryError};
+pub use memory::{ChunkState, MAX_CHUNK_STATE, Memory, MemoryError, Subject};
 pub use mods::{Call, Change, Code, Fault, Handlers, ModStatus, Mods};
 pub use pace::{Due, MAX_CATCH_UP, Pace};
 pub use players::Players;
 pub use server::{BadCommands, Caller, Failure, Permission, Server, Settings};
 pub use thread::{Report, ServerThread};
-pub use transaction::{Limits, Transaction, World, WriteError};
+pub use transaction::{Changes, Limits, Transaction, World, WriteError};

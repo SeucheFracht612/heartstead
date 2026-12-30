@@ -55,7 +55,7 @@ fn every_hole_is_blasted_or_refused_but_never_too_much_work() {
         let content = radius.to_le_bytes();
         let result = mods.command(&mut world, &settings, &blast, &caller, &content);
         match result.unwrap() {
-            Ok(changes) => assert!(!changes.is_empty() && refused == 0, "{radius} m"),
+            Ok(changes) => assert!(!changes.chunks.is_empty() && refused == 0, "{radius} m"),
             Err(why) => {
                 let last = mods.status(&settings).remove(0).last;
                 assert_eq!(why, "a hole of this size is impossible", "{last:?}");

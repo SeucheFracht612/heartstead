@@ -15,7 +15,7 @@ use hs_world::{grid::ChunkChange, material::MaterialId};
 
 use crate::{
     server::{BadCommands, Caller, Settings},
-    transaction::{Limits, Transaction, World, WriteError},
+    transaction::{Changes, Limits, Transaction, World, WriteError},
 };
 
 /// Handlers of one mod, for changes and for commands together.
@@ -319,7 +319,7 @@ impl Mods {
 
     /// Tells one handler about one change, and returns what it has changed in turn. `None` if
     /// there is nothing left to do in this tick, or no time.
-    pub fn tell(&mut self, world: &mut World, settings: &Settings) -> Option<Vec<ChunkChange>> {
+    pub fn tell(&mut self, world: &mut World, settings: &Settings) -> Option<Changes> {
         while self.due > 0 {
             let Some(&(of, handler)) = self.listeners.get(self.told) else {
                 self.waiting.pop_front();
@@ -353,7 +353,7 @@ impl Mods {
         name: &Name,
         caller: &Caller,
         content: &[u8],
-    ) -> Option<Result<Vec<ChunkChange>, String>> {
+    ) -> Option<Result<Changes, String>> {
         let &(of, handler) = self.commands.get(name)?;
         if self.list[of].commands[handler].is_off(settings) {
             return Some(Err(format!(
@@ -379,7 +379,7 @@ impl Mods {
         settings: &Settings,
         (of, handler): (usize, usize),
         call: Call<'_>,
-    ) -> Result<Vec<ChunkChange>, Fault> {
+    ) -> Result<Changes, Fault> {
         let limits = self.limits(settings);
         let one = &mut self.list[of];
         let start = Instant::now();
