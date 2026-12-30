@@ -110,6 +110,10 @@ The most important of those bugs: without one of the checks when a world is open
 
 `cargo bench -p hs_server --bench saving` measures the first three. It fails if saving adds more than 1 ms to a tick.
 
+**An old mistake that came up:** with 60 ms of delay, a computer that stood still for two seconds was enough, and its player could not move any more. The server goes on without players who say nothing for half a second, and it counted what it made up as their steps. So everything that they did afterwards came too late, for good. This has been there since chunk 7. Now only a player's own steps are counted, and they can go on as soon as the server hears of them, also with 100 to 120 ms of delay and 3% loss.
+
+One test should have noticed: "a player can go on after a long silence". It only counted the steps on the player's own screen, while not a single one happened on the server. Now the server has to confirm them.
+
 **Good to know:**
 
 - After opening a world, its time already goes on while the chunks around players are still loading.
