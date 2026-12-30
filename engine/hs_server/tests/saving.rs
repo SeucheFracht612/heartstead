@@ -28,6 +28,7 @@ use hs_net::{
     memory::{Link, MemoryConnection, pair},
     message::{self, Step, ToClient, ToServer, VERSION},
 };
+use hs_persist::{Database, Table};
 use hs_server::{
     About, Call, Change, Code, Fault, Mods, Save, Server, ServerThread, Settings, Subject,
     Transaction, UsedMod, WriteError,
@@ -976,6 +977,79 @@ fn a_damaged_chunk_ends_the_game_and_stays_as_it_is() {
     check_end(&mut server, player, "the world cannot be loaded: ");
     drop(server);
     assert_eq!(records(&folder), damaged);
+}
+
+#[test]
+#[should_panic(expected = "there already is a world")]
+fn nobody_creates_a_world_over_another_one() {
+    let mut save = common::save();
+    let about = save.about().cloned().unwrap();
+    save.create(about);
+}
+
+type Raw = Vec<(Vec<u8>, Vec<u8>)>;
+
+/// All records of a table, without their checksums.
+fn raw(database: &Database, table: Table) -> Raw {
+    let all = database.reader().all(table).unwrap().into_iter();
+    all.map(|(key, record)| (key, record.data)).collect()
+}
+
+/// Opens the world after somebody has changed the records of a table. Their checksums are right.
+fn open_changed(folder: &Folder, table: Table, change: fn(&mut Raw)) -> Result<Save, String> {
+    let mut database = Database::open(&folder.0, 1).unwrap();
+    let old = raw(&database, table);
+    database.begin(move |records| {
+        let mut new = old.clone();
+        change(&mut new);
+        (old.iter()).try_for_each(|(key, _)| records.remove(table, key))?;
+        (new.iter()).try_for_each(|(key, data)| records.put(table, key, data))
+    });
+    database.wait().unwrap().unwrap();
+    drop(database);
+    Save::open(&folder.0).map_err(|error| error.to_string())
+}
+
+#[test]
+fn whatever_no_game_would_have_written_is_refused() {
+    let folder = Folder::new();
+    let pool = JobPool::new(1, 1000).unwrap();
+    open_folder(&folder, &pool, rarely()).save().unwrap();
+    let file = folder.0.join("world.db");
+    let good = fs::read(&file).unwrap();
+    assert!(open_changed(&folder, Table::Materials, |_| {}).is_ok());
+    let check = |what: &str, table, change| {
+        fs::write(&file, &good).unwrap();
+        let why = open_changed(&folder, table, change).map(drop).unwrap_err();
+        assert!(why.contains("damaged") && why.contains(what), "{why}");
+    };
+    let names = "the names of all materials";
+    check(names, Table::Materials, |all| {
+        let (first, second) = all.split_at_mut(1);
+        std::mem::swap(&mut first[0].1, &mut second[0].1);
+    });
+    check(names, Table::Materials, |all| all[1].1.push(0));
+    check("number 1 of Materials", Table::Materials, |all| {
+        all.remove(1);
+    });
+    check("number 0 of Fields", Table::Fields, |all| {
+        all.remove(0);
+    });
+
+    // As if there had been another format before the first one.
+    fs::write(&file, &good).unwrap();
+    let database = Database::open(&folder.0, 1).unwrap();
+    let all = Table::ALL.map(|table| (table, raw(&database, table)));
+    let other = Folder::new();
+    let mut database = Database::open(&other.0, 0).unwrap();
+    database.begin(move |records| {
+        let mut all = (all.iter()).flat_map(|(table, all)| all.iter().map(move |one| (table, one)));
+        all.try_for_each(|(table, (key, data))| records.put(*table, key, data))
+    });
+    database.wait().unwrap().unwrap();
+    drop(database);
+    let why = Save::open(&other.0).map(drop).unwrap_err().to_string();
+    assert!(why.contains("damaged"), "{why}");
 }
 
 #[test]
