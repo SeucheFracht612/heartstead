@@ -174,7 +174,8 @@ fn a_save_says_how_much_it_was() {
     let saved = database.wait().unwrap().unwrap();
     assert!(!database.is_saving());
     assert_eq!(saved.records, 2);
-    assert!(saved.bytes >= 1000 && saved.bytes < 1100);
+    // Each with a key, its format, and a checksum.
+    assert_eq!(saved.bytes, 2 * (1 + 4 + 8 + 500));
     assert!(!saved.time.is_zero());
 }
 
