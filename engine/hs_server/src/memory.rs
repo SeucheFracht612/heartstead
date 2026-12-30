@@ -507,5 +507,16 @@ mod tests {
         let error = memory.set("a", text, voxel(21), hi()).unwrap_err();
         let words = "the state of all voxels in a chunk can have at most 1024 KiB";
         assert_eq!(error.to_string(), words);
+
+        // There is new room as soon as something is gone.
+        let chunk = InSpace {
+            space: SpaceId(1),
+            pos: ChunkPos::new(0, 0, 0).unwrap(),
+        };
+        let mut state = memory.take_chunk(chunk).unwrap();
+        Arc::make_mut(&mut state).retain(|at| at.x() != 20);
+        memory.put_chunk(chunk, state);
+        assert_eq!(memory.set("a", raw, voxel(20), bytes(left + 1)), full);
+        assert_eq!(memory.set("a", raw, voxel(20), bytes(left)), Ok(None));
     }
 }
