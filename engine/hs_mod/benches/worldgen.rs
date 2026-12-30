@@ -70,7 +70,9 @@ fn start(source: &Source, what: &str) -> f64 {
     let result = Worldgen::load(&content, Seed(0), Settings::default());
     let time = start.elapsed();
     let why = result.expect_err("it never ends").to_string();
-    assert!(why.contains("instructions"), "{what}: {why}");
+    // Worlds keep all questions and answers, so those have a limit of their own.
+    let is_used_up = ["instructions", "about the mods"].map(|limit| why.contains(limit));
+    assert!(is_used_up.contains(&true), "{what}: {why}");
     time.as_secs_f64() * 1000.0
 }
 
