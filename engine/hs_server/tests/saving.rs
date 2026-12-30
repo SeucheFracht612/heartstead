@@ -3,7 +3,7 @@
 mod common;
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
     sync::Arc,
@@ -838,6 +838,137 @@ fn a_world_can_keep_all_land_that_somebody_has_seen() {
             server.save().unwrap();
         }
     }
+}
+
+/// What somebody has left in a chunk: what it is made of, one voxel that can be something else, and
+/// what a mod remembers about another one.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Left {
+    whole: MaterialId,
+    voxel: MaterialId,
+    mark: i64,
+}
+
+impl Left {
+    fn new(whole: MaterialId) -> Self {
+        let voxel = whole;
+        Self {
+            whole,
+            voxel,
+            mark: 0,
+        }
+    }
+
+    fn places(at: InSpace<ChunkPos>) -> [InSpace<VoxelPos>; 3] {
+        [[0, 0, 0], [5, 6, 7], [20, 1, 9]].map(|[x, y, z]| InSpace {
+            space: at.space,
+            pos: at.pos.voxel(LocalPos::new(x, y, z).unwrap()),
+        })
+    }
+
+    /// `None` if it is not loaded.
+    fn find(server: &Server, mark: FieldId, at: InSpace<ChunkPos>) -> Option<Self> {
+        let [whole, voxel, marked] = Self::places(at);
+        server.world().grid.revision(at)?;
+        let mark = server.world().memory.get(mark, Subject::Voxel(marked));
+        let Ok(Value::Integer(mark)) = mark else {
+            panic!("{mark:?} is no number");
+        };
+        Some(Self {
+            whole: material_at(server, whole),
+            voxel: material_at(server, voxel),
+            mark: *mark,
+        })
+    }
+}
+
+#[test]
+fn chunks_are_as_somebody_has_left_them_wherever_they_were_meanwhile() {
+    let threads = (0..4).map(|seed| std::thread::spawn(move || random_chunks(seed)));
+    let threads: Vec<_> = threads.collect();
+    for thread in threads {
+        thread.join().unwrap();
+    }
+}
+
+fn random_chunks(seed: u64) {
+    let mut rng = Rng::new(Seed(seed));
+    let folder = Folder::new();
+    let pool = JobPool::new(1, 1000).unwrap();
+    let places: Vec<_> = (0..4).map(|x| chunk(x, 0, 0)).collect();
+    // Those that are missing are as the generator makes them.
+    let mut left: BTreeMap<InSpace<ChunkPos>, Left> = BTreeMap::new();
+    let mut seen = 0;
+    for visit in 0..40 {
+        let any = |rng: &mut Rng| MaterialId(1 + rng.below(3) as u16);
+        let (land, fields) = (any(&mut rng), two_mods().1);
+        let mut save = Save::open(&folder.0).unwrap();
+        if visit == 0 {
+            save.create(About {
+                seed: Seed(0),
+                max_refined: DEFAULT_MAX_REFINED,
+                save_all: false,
+            });
+        }
+        let world = save.world(&two_mods().0, &ABILITIES).unwrap();
+        let settings = Settings {
+            save_time: Duration::from_millis([0, 1, 1_000_000][rng.below(3) as usize]),
+            max_unloaded: [1, 3, 1_000][rng.below(3) as usize],
+            ..rarely()
+        };
+        let mut server = Server::new(world, settings, ABILITIES, |_, _, _| None);
+        let content = two_mods().0;
+        server.use_mods(Mods::new(content, []).unwrap()).unwrap();
+        server.load_with(&pool, save, uniform(land));
+        for step in 0..100 {
+            let at = places[rng.below(4) as usize];
+            let [_, voxel, marked] = Left::places(at);
+            let is_loaded = is_loaded(&server, at);
+            match rng.below(8) {
+                0 | 1 => {
+                    let wanted = places.iter().filter(|_| rng.below(2) == 0);
+                    load(&mut server, wanted.copied().collect::<Vec<_>>());
+                }
+                2 => {
+                    let whole = any(&mut rng);
+                    server.insert_chunk(at, Chunk::uniform(whole));
+                    left.insert(at, Left::new(whole));
+                }
+                3 => {
+                    server.remove_chunk(at);
+                    left.remove(&at);
+                }
+                4 if is_loaded => {
+                    let material = any(&mut rng);
+                    let result: Result<_, WriteError> =
+                        server.transact(|transaction| transaction.set(voxel, material));
+                    if result.unwrap() {
+                        left.entry(at).or_insert(Left::new(land)).voxel = material;
+                    }
+                }
+                5 if is_loaded => {
+                    let (mark, of) = (fields.mark, Subject::Voxel(marked));
+                    let more = 1 + i64::from(rng.below(100));
+                    let result =
+                        server.transact(|transaction| add(transaction, "a", (mark, of), more));
+                    result.unwrap();
+                    left.entry(at).or_insert(Left::new(land)).mark += more;
+                }
+                6 if rng.below(4) == 0 => server.save().unwrap(),
+                _ => (0..rng.below(4)).for_each(|_| server.tick()),
+            }
+            assert!(server.broken().is_none(), "{:?}", server.broken());
+            for at in &places {
+                if let Some(found) = Left::find(&server, fields.mark, *at) {
+                    let expected = left.get(at).copied().unwrap_or(Left::new(land));
+                    assert_eq!(found, expected, "{at:?} {seed} {visit} {step}");
+                    seen += 1;
+                }
+            }
+        }
+        server.save().unwrap();
+    }
+    assert!(seen > 1000, "{seen}");
 }
 
 #[test]
