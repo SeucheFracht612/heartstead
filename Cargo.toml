@@ -35,6 +35,7 @@ hs_core = { path = "engine/hs_core" }
 # Without `wasm`, unless a crate asks for it. Then nobody who tests a mod has to build Wasmtime.
 hs_mod = { path = "engine/hs_mod", default-features = false }
 hs_net = { path = "engine/hs_net" }
+hs_persist = { path = "engine/hs_persist" }
 hs_render = { path = "engine/hs_render" }
 hs_render_headless = { path = "engine/hs_render_headless" }
 hs_render_vk = { path = "engine/hs_render_vk" }
@@ -48,6 +49,8 @@ png = "0.18"
 postcard = { version = "1", default-features = false, features = ["use-std"] }
 proptest = "1.12"
 raw-window-handle = "0.6"
+# With SQLite itself, so that every computer has the same one.
+rusqlite = { version = "0.44", default-features = false, features = ["bundled", "cache"] }
 semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_bytes = "0.11"
