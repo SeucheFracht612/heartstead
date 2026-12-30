@@ -529,12 +529,12 @@ fn a_chunk_that_cannot_be_made_stays_unknown_and_disturbs_nobody() {
         tick_until(
             &mut server,
             &mut players,
-            "the others are loaded",
-            |server| good.iter().all(|&at| is_loaded(server, at)),
+            "the others are loaded, and all have been tried",
+            |server| {
+                let is_tried = server.unmade().count == bad.len();
+                is_tried && good.iter().all(|&at| is_loaded(server, at))
+            },
         );
-        for _ in 0..20 {
-            tick(&mut server, &mut players);
-        }
         assert!(bad.iter().all(|&at| !is_loaded(&server, at)));
         // Going away and coming back does not help.
         players[0].look(view(chunk(500, 0, 0), 0, 0));
