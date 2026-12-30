@@ -716,7 +716,8 @@ fn the_game_ends_and_says_why_if_the_world_cannot_be_written() {
     game.client.input(Input::ToggleOverlay);
     let drawn = |game: &mut Tester| {
         (0..3).for_each(|_| _ = game.frame());
-        game.frame().overlay.vertices.len()
+        let vertices = game.frame().overlay.vertices.iter();
+        vertices.map(|vertex| vertex.pos).collect::<Vec<_>>()
     };
     let cross = drawn(&mut game);
 
@@ -727,7 +728,9 @@ fn the_game_ends_and_says_why_if_the_world_cannot_be_written() {
     let manifest = String::from_utf8(mods.original("mod.toml")).unwrap();
     mods.write("mod.toml", format!("{manifest}[needs]\nlands = \"1\""));
     game.play_until("the game ends", |client| client.game().end().is_some());
-    assert!(drawn(&mut game) > cross + 100, "nobody can see why");
+    let end = drawn(&mut game);
+    assert!(end.len() > cross.len() + 100, "nobody can see why");
+    assert!(!end.contains(&cross[0]), "the cross covers it");
     let why = game.fact("Game over").unwrap();
     assert!(why.starts_with("the world cannot be saved"), "{why}");
     let message = game.client.close().unwrap_err();
