@@ -218,13 +218,16 @@ fn no_damaged_byte_goes_unnoticed() {
     let mut noticed = 0;
     let anywhere = (0..800).map(|_| rng.below(good.len() as u32) as usize);
     let mut places: Vec<_> = anywhere.collect();
-    // Also in each place where a key is, because they are only a small part of the file. With
-    // another key, a record would seem to have never been there.
-    for (_, key) in model.keys().filter(|(_, key)| key.len() > 3) {
-        let found = (good.windows(key.len()).enumerate()).filter(|(_, bytes)| bytes == key);
-        places.extend(found.map(|(at, _)| at + rng.below(key.len() as u32) as usize));
+    // Also in each place where a key or the name of a table is, because they are only a small part
+    // of the file. With another key, a record would seem to have never been there.
+    let keys = model.keys().map(|(_, key)| &key[..]);
+    let names = "world materials fields generators players field_values chunks".split(' ');
+    let names = names.map(str::as_bytes);
+    for text in keys.filter(|key| key.len() > 3).chain(names) {
+        let found = (good.windows(text.len()).enumerate()).filter(|(_, bytes)| *bytes == text);
+        places.extend(found.map(|(at, _)| at + rng.below(text.len() as u32) as usize));
     }
-    assert!(places.len() > 800 + 2 * 40, "{}", places.len());
+    assert!(places.len() > 800 + 2 * (40 + 7), "{}", places.len());
     for place in places {
         let mut bad = good.clone();
         bad[place] ^= 1 << rng.below(8);
@@ -269,6 +272,22 @@ fn no_damaged_byte_goes_unnoticed() {
         }
     }
     assert!(noticed > 150, "only {noticed} were noticed");
+}
+
+/// Without it, nobody could notice a missing record any more.
+#[test]
+fn a_table_that_has_lost_its_checksum_is_damaged() {
+    let folder = Folder::new();
+    let mut database = open(&folder.world());
+    let put = |records: &mut Records| records.put(Table::Chunks, b"a", b"1");
+    write(&mut database, put).unwrap();
+    drop(database);
+    let raw = rusqlite::Connection::open(folder.world().join("world.db")).unwrap();
+    let sql = "DELETE FROM sums WHERE name = 'chunks'";
+    assert_eq!(raw.execute(sql, []), Ok(1));
+    drop(raw);
+    let opened = Database::open(&folder.world(), FORMAT).map(drop);
+    assert!(matches!(opened, Err(OpenError::Damaged(_))), "{opened:?}");
 }
 
 #[test]

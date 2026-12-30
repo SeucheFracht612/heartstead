@@ -122,12 +122,11 @@ impl Database {
         &mut self,
         write: impl FnOnce(&mut Records) -> Result<(), SaveError> + Send + 'static,
     ) {
-        assert!(!self.is_saving, "only one save at a time");
         let connection = self.connection.clone();
         let format = self.format;
         let job = move |_: &_| save(&connection, format, write);
         let submitted = self.lane.submit(Priority::Urgent, job);
-        submitted.expect("nothing else is waiting");
+        submitted.expect("only one save at a time");
         self.is_saving = true;
     }
 
