@@ -11,7 +11,6 @@ use std::{
 use client::{
     Client,
     game::{Game, Settings},
-    reload::Loaded,
     world::{Opened, Start},
 };
 use hs_core::{
@@ -27,13 +26,23 @@ use common::Place;
 
 const SEED: Seed = Seed(10);
 
+/// What a world uses.
+struct Used {
+    mods: Vec<String>,
+    worldgen: Worldgen,
+}
+
 /// Opens the world, and saves it.
 #[track_caller]
-fn visit(start: Start) -> Loaded {
-    let Opened { save, loaded } = Opened::new(&start).unwrap_or_else(|why| panic!("{why}"));
-    drop(save);
-    play(&start).close().unwrap();
-    loaded
+fn visit(start: Start) -> Used {
+    let opened = Opened::new(&start).unwrap_or_else(|why| panic!("{why}"));
+    let mods = opened.loaded.content.mods().iter();
+    let used = Used {
+        mods: mods.map(|one| one.id.clone()).collect(),
+        worldgen: opened.loaded.worldgen.clone(),
+    };
+    play(opened).close().unwrap();
+    used
 }
 
 #[track_caller]
@@ -41,19 +50,14 @@ fn refused(start: Start) -> String {
     Opened::new(&start).map(drop).unwrap_err()
 }
 
-fn play(start: &Start) -> Game {
+fn play(opened: Opened) -> Game {
     let settings = Settings {
         threads: 2,
         radius: 1,
         height: 1,
         ..Settings::default()
     };
-    Game::start(Opened::new(start).unwrap(), settings).unwrap()
-}
-
-fn mods(loaded: &Loaded) -> Vec<&str> {
-    let all = loaded.content.mods().iter();
-    all.map(|one| one.id.as_str()).collect()
+    Game::start(opened, settings).unwrap()
 }
 
 fn list(ids: &[&str]) -> Vec<String> {
@@ -78,22 +82,22 @@ fn a_world_keeps_its_mods() {
         remove: list(&["lands", "tools"]),
         ..place.start()
     });
-    assert_eq!(mods(&opened), ["copper", "sandbox"]);
+    assert_eq!(opened.mods, ["copper", "sandbox"]);
 
     // More are installed, but nobody has asked for them.
     place.write_mod("lamps", "");
-    assert_eq!(mods(&visit(place.start())), ["copper", "sandbox"]);
+    assert_eq!(visit(place.start()).mods, ["copper", "sandbox"]);
     let opened = visit(Start {
         remove: list(&["copper"]),
         ..place.start()
     });
-    assert_eq!(mods(&opened), ["sandbox"]);
+    assert_eq!(opened.mods, ["sandbox"]);
     let opened = visit(Start {
         add: list(&["tools"]),
         ..place.start()
     });
-    assert_eq!(mods(&opened), ["copper", "sandbox", "tools"]);
-    assert_eq!(mods(&visit(place.start())), ["copper", "sandbox", "tools"]);
+    assert_eq!(opened.mods, ["copper", "sandbox", "tools"]);
+    assert_eq!(visit(place.start()).mods, ["copper", "sandbox", "tools"]);
 
     // The list only changes if everything works.
     place.write_mod("broken", "[needs]\nnowhere = \"1\"");
@@ -101,7 +105,7 @@ fn a_world_keeps_its_mods() {
         add: list(&["broken"]),
         ..place.start()
     });
-    assert_eq!(mods(&visit(place.start())), ["copper", "sandbox", "tools"]);
+    assert_eq!(visit(place.start()).mods, ["copper", "sandbox", "tools"]);
 }
 
 #[test]
@@ -124,7 +128,7 @@ fn whatever_is_wrong_has_a_message_that_says_what_to_do() {
         "{message}"
     );
 
-    let game = play(&start);
+    let game = play(Opened::new(&start).unwrap());
     let message = refused(place.start());
     assert!(
         message.contains("already open in another game"),
@@ -180,13 +184,13 @@ fn an_old_world_keeps_its_land_until_somebody_wants_new_one() {
     // From now on, it comes last.
     let manifest = place.a_mod("lands").join("mod.toml");
     let text = fs::read_to_string(&manifest).unwrap();
-    assert_eq!(mods(&visit(place.start())), ["lands", "sandbox"]);
+    assert_eq!(visit(place.start()).mods, ["lands", "sandbox"]);
     fs::write(
         &manifest,
         format!("{text}\n[optional]\nsandbox = \"0.1\"\n"),
     )
     .unwrap();
-    assert_eq!(mods(&visit(place.start())), ["sandbox", "lands"]);
+    assert_eq!(visit(place.start()).mods, ["sandbox", "lands"]);
     check("another order", place.start());
 
     let without = Start {
@@ -246,8 +250,9 @@ fn a_new_world_keeps_its_mods_and_its_land_if_somebody_edits_them() {
         remove: list(&["lands"]),
         ..place.start()
     };
-    let old = Opened::new(&start).unwrap().loaded.worldgen;
-    let (mut client, mut renderer) = (Client::new(play(&start)), Headless::new(SIZE));
+    let opened = Opened::new(&start).unwrap();
+    let old = opened.loaded.worldgen.clone();
+    let (mut client, mut renderer) = (Client::new(play(opened)), Headless::new(SIZE));
     let manifest = place.a_mod("sandbox").join("mod.toml");
     let text = fs::read_to_string(&manifest).unwrap();
     assert!(text.contains("\"0.1.0\""));
@@ -291,7 +296,8 @@ fn a_world_can_save_everything_from_some_day_on() {
 
 /// Every chunk in view, once all of them are there.
 fn see(start: &Start) -> BTreeMap<InSpace<ChunkPos>, Chunk> {
-    let (mut client, mut renderer) = (Client::new(play(start)), Headless::new(SIZE));
+    let game = play(Opened::new(start).unwrap());
+    let (mut client, mut renderer) = (Client::new(game), Headless::new(SIZE));
     play_until(&mut client, &mut renderer, |client| {
         client.game().player().is_some() && client.game().grid().positions().count() == 27
     });
