@@ -214,6 +214,19 @@ fn a_running_world_cannot_merge_or_rename_what_it_may_contain() {
     assert_eq!(names(&merged), ["m:a", "m:b", "m:d"]);
     let new = plain(&["a", "b", "c", "d"], "").after(&merged).unwrap();
     assert_eq!(names(&new), ["m:a", "m:b", "m:d", "m:c"]);
+    // This world has begun without the old name, so nothing in it can still have that.
+    let old = plain(&["a", "b"], renamed).continuing(&old.numbers());
+    let new = plain(&["a", "b", "d"], renamed).after(&old.unwrap());
+    let replaced = BTreeMap::from([(MaterialId(3), MaterialId(1))]);
+    assert_eq!(**new.unwrap().replaced(), replaced);
+}
+
+#[test]
+#[should_panic(expected = "this is for another world")]
+fn content_only_fits_one_world() {
+    let known = |names: &[&str]| plain(names, "").numbers();
+    let one = plain(&["a"], "").continuing(&known(&["b"])).unwrap();
+    let _ = one.continuing(&known(&["c"]));
 }
 
 #[test]
