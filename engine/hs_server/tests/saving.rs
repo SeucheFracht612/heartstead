@@ -1362,6 +1362,61 @@ fn mods_hear_of_materials_by_the_names_that_they_have_now() {
     assert_eq!(changes, [change]);
 }
 
+/// The state of a voxel is gone with its material, but not if only the name is another one.
+#[test]
+fn a_refined_voxel_loses_its_state_if_it_becomes_one_of_its_parts() {
+    let folder = Folder::new();
+    let pool = JobPool::new(1, 1000).unwrap();
+    let [new, old, rock] = [1, 2, 3].map(MaterialId);
+    let mark = state("voxel.mark", "count", "integer", "0");
+    let some = |names: &[&str]| -> String {
+        let materials = names.iter().map(|name| material(name, true));
+        materials.chain([mark.clone()]).collect()
+    };
+    let all = source("a", "", &some(&["new", "old", "rock"]));
+    let save = Save::open(&folder.0).unwrap();
+    let mut server = open_with(save, &pool, all, &Heard::new());
+    let chunks = [chunk(0, 0, 0), chunk(1, 0, 0)];
+    load(&mut server, chunks);
+    let [refined, whole] = [at(1, 2, 3), at(33, 2, 3)];
+    let mark = server.world().memory.find(Owner::Voxel, "a:mark", "count");
+    let mark = mark.unwrap();
+    let mut brick = Brick::filled(new);
+    brick.set(MicroPos::from_index(9).unwrap(), old);
+    let result = server.transact(|transaction| -> Result<(), Fault> {
+        transaction.set(refined, rock)?;
+        transaction.set(whole, old)?;
+        for at in [refined, whole] {
+            add(transaction, "a", (mark, Subject::Voxel(at)), 5)?;
+        }
+        transaction.set_brick(refined, rock, brick)?;
+        Ok(())
+    });
+    result.unwrap();
+    let marks = |server: &Server| {
+        [refined, whole].map(|at| {
+            let mark = server.world().memory.get(mark, Subject::Voxel(at));
+            mark.unwrap().clone()
+        })
+    };
+    assert_eq!(marks(&server), [5, 5].map(Value::Integer));
+    server.save().unwrap();
+    drop(server);
+
+    let renamed = "[renamed.material]\nold = \"new\"\n";
+    let fewer = source("a", "", &(some(&["new", "rock"]) + renamed));
+    let save = Save::open(&folder.0).unwrap();
+    let mut server = open_with(save, &pool, fewer, &Heard::new());
+    load(&mut server, chunks);
+    for at in [refined, whole] {
+        let found = server.world().grid.cell(at).unwrap().solid;
+        assert!(matches!(found, Solid::Whole(material) if material == new));
+    }
+    assert_eq!(marks(&server), [0, 5].map(Value::Integer));
+    let has_state = chunks.map(|at| server.world().memory.chunk(at).is_some());
+    assert_eq!(has_state, [false, true]);
+}
+
 #[test]
 fn what_happens_before_the_world_is_loaded_is_told_after_what_was_still_waiting() {
     let folder = Folder::new();
