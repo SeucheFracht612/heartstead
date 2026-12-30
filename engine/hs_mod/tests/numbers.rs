@@ -196,6 +196,22 @@ fn others_only_see_that_nobody_says_anything_about_a_missing_material() {
 }
 
 #[test]
+fn nobody_can_merge_what_is_missing() {
+    let one = |id| source(id, "", "[material.copper]\ncolor = \"#000000\"\n");
+    let both = Content::resolve(vec![one("a"), one("b")]).unwrap();
+    let pairs = |content: &Content| {
+        let pairs = content.duplicates().into_iter();
+        let pairs = pairs.map(|(one, other)| (one.to_string(), other.to_string()));
+        pairs.collect::<Vec<_>>()
+    };
+    assert_eq!(pairs(&both), [("b:copper".into(), "a:copper".into())]);
+    let left = Content::resolve(vec![one("b")]).unwrap();
+    let left = left.continuing(&both.numbers()).unwrap();
+    assert_eq!(names(&left), ["a:copper", "b:copper"]);
+    assert_eq!(pairs(&left), []);
+}
+
+#[test]
 fn a_running_world_cannot_merge_or_rename_what_it_may_contain() {
     let old = plain(&["a", "b", "c"], "");
     let merge = "[merge.material]\n\"m:c\" = \"m:a\"\n";
