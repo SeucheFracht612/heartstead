@@ -693,6 +693,13 @@ fn whoever_comes_back_is_where_they_were_unless_something_is_there() {
     let (mut walker, begins) = arrive(&mut server, 1);
     let (mut flyer, _) = arrive(&mut server, 2);
     flyer.command(&[5, 0, 0, 0, 0]);
+    let quick = Abilities {
+        speed: 6.0,
+        ..ABILITIES
+    };
+    let result: Result<_, WriteError> =
+        server.transact(|transaction| transaction.set_abilities(PlayerId(1), quick));
+    result.unwrap();
     for _ in 0..60 {
         for player in [&mut walker, &mut flyer] {
             player.walk(Input {
@@ -730,6 +737,7 @@ fn whoever_comes_back_is_where_they_were_unless_something_is_there() {
     let mut server = open_folder(&folder, &pool, rarely());
     let now = [1, 2].map(|number| arrive(&mut server, number));
     assert_eq!(now[0].1.body().at, begins.body().at);
+    assert_eq!(*now[0].1.abilities(), quick);
     // They can go through everything.
     assert_eq!(now[1].1, before[1]);
 }
@@ -1709,6 +1717,27 @@ fn the_copy_has_the_land_with_which_the_world_was_opened() {
             assert_eq!(made_by(&copy), expected);
         }
     }
+}
+
+#[test]
+fn new_land_is_there_at_once_except_where_somebody_has_changed_something() {
+    let folder = Folder::new();
+    let pool = JobPool::new(1, 1000).unwrap();
+    let mut server = open_folder(&folder, &pool, rarely());
+    load(&mut server, [chunk(0, 9, 0), chunk(1, 9, 0)]);
+    let [changed, beside, far] = [at(1, 290, 1), at(2, 290, 1), at(33, 290, 1)];
+    set(&mut server, changed, GLASS);
+    let before = [beside, far].map(|at| material_at(&server, at));
+    assert_eq!(before, [MaterialId::AIR; 2]);
+    let land = Land {
+        begins: [0; 3],
+        plan: Box::new(|_| 0),
+        chunk: Box::new(|_, _| Ok(vec![SAND; LocalPos::COUNT])),
+    };
+    server.use_land(worldgen(&two_mods().0, land));
+    tick_until(&mut server, |server| material_at(server, far) == SAND);
+    let now = [changed, beside].map(|at| material_at(&server, at));
+    assert_eq!(now, [GLASS, MaterialId::AIR]);
 }
 
 #[test]
