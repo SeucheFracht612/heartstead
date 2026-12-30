@@ -425,7 +425,8 @@ impl Save {
                 Subject::Player(player) => Some(player),
                 Subject::Voxel(_) => unreachable!("they belong to their chunk"),
             };
-            (field, player, world.memory.stored(field, subject).cloned())
+            let value = world.memory.stored(field, subject);
+            (field, player, value.expect("somebody has set it").clone())
         });
         let values: Vec<_> = values.collect();
 
@@ -452,10 +453,10 @@ impl Save {
             format::put_waiting(records, &waiting)?;
             format::put_abilities(records, &usual)?;
             for (player, mover) in players {
-                format::put_player(records, player, &mover, &usual)?;
+                format::put_player(records, player, &mover)?;
             }
             for (field, player, value) in values {
-                format::put_value(records, field, player, value.as_ref())?;
+                format::put_value(records, field, player, &value)?;
             }
             let mut codec = Codec::new(rules);
             for (at, chunk) in chunks {

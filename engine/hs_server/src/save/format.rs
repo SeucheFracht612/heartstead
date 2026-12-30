@@ -147,9 +147,8 @@ struct PlayerRecord<'a> {
     at_edge: bool,
     button: ButtonRecord,
     climb: Option<ClimbRecord>,
-    /// `None` if they are those that everybody has.
     #[serde(borrow)]
-    abilities: Option<AbilitiesRecord<'a>>,
+    abilities: AbilitiesRecord<'a>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -550,18 +549,14 @@ fn value_key(field: FieldId, player: Option<PlayerId>) -> Vec<u8> {
     key
 }
 
-/// `None` if it is the default again.
 pub fn put_value(
     records: &mut Records,
     field: FieldId,
     player: Option<PlayerId>,
-    value: Option<&Value>,
+    value: &Value,
 ) -> Result<(), SaveError> {
-    let key = value_key(field, player);
-    match value {
-        Some(value) => records.put(Table::Values, &key, &write(&value_record(value))),
-        None => records.remove(Table::Values, &key),
-    }
+    let record = write(&value_record(value));
+    records.put(Table::Values, &value_key(field, player), &record)
 }
 
 /// Everything about players and the world.
@@ -593,12 +588,7 @@ fn abilities_record(abilities: &Abilities) -> AbilitiesRecord<'static> {
     }
 }
 
-pub fn put_player(
-    records: &mut Records,
-    player: PlayerId,
-    mover: &Mover,
-    usual: &Abilities,
-) -> Result<(), SaveError> {
+pub fn put_player(records: &mut Records, player: PlayerId, mover: &Mover) -> Result<(), SaveError> {
     let Body {
         at,
         velocity,
@@ -608,7 +598,6 @@ pub fn put_player(
         button,
         climb,
     } = *mover.body();
-    let own = Some(mover.abilities()).filter(|own| *own != usual);
     let record = PlayerRecord {
         space: mover.space().0,
         at: at.into(),
@@ -623,13 +612,13 @@ pub fn put_player(
             Button::Used => ButtonRecord::Used,
         },
         climb: climb.map(|Climb { along_x, edge, top }| ClimbRecord { along_x, edge, top }),
-        abilities: own.map(abilities_record),
+        abilities: abilities_record(mover.abilities()),
     };
     records.put(Table::Players, &player.0.to_be_bytes(), &write(&record))
 }
 
-/// What everybody can do unless there is something else about them. All players have to be written
-/// again when that changes.
+/// What everybody can do unless a mod has given them something else. All players have to be
+/// written again when that changes.
 pub fn put_abilities(records: &mut Records, usual: &Abilities) -> Result<(), SaveError> {
     records.put(Table::World, ABILITIES, &write(&abilities_record(usual)))
 }
@@ -649,22 +638,18 @@ pub fn players(reader: &Reader, usual: &Abilities) -> Result<Vec<(PlayerId, Move
         .map(|(key, record)| {
             let player = <[u8; 16]>::try_from(key).map_err(|_| damaged(what))?;
             let record: PlayerRecord = read(data(&record, what)?, what)?;
-            let abilities = match record.abilities {
-                None => *usual,
-                Some(own) => {
-                    let number = |ability: &Ability| {
-                        let own = own.numbers.get(ability.name).filter(|_| is_same);
-                        own.copied().unwrap_or_else(|| ability.of(usual))
-                    };
-                    let flight = |[speed, sprint_speed]: [f64; 2]| Flight {
-                        speed,
-                        sprint_speed,
-                    };
-                    Abilities {
-                        flying: own.flying.map(flight),
-                        ..Abilities::from_fn(number)
-                    }
-                }
+            let own = record.abilities;
+            let number = |ability: &Ability| {
+                let own = own.numbers.get(ability.name).filter(|_| is_same);
+                own.copied().unwrap_or_else(|| ability.of(usual))
+            };
+            let flight = |[speed, sprint_speed]: [f64; 2]| Flight {
+                speed,
+                sprint_speed,
+            };
+            let abilities = Abilities {
+                flying: own.flying.map(flight),
+                ..Abilities::from_fn(number)
             };
             let climb = |ClimbRecord { along_x, edge, top }| Climb { along_x, edge, top };
             let body = Body {

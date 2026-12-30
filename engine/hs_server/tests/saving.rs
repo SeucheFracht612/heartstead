@@ -33,7 +33,7 @@ use hs_server::{
     About, Call, Change, Code, Fault, Mods, Save, Server, ServerThread, Settings, Subject,
     Transaction, UsedMod, WriteError,
 };
-use hs_sim::movement::{Abilities, Flight, Input, Mover};
+use hs_sim::movement::{Abilities, Body, Button, Climb, Flight, Input, Mover};
 use hs_world::{
     chunk::{Brick, Chunk, Fluid, Solid},
     grid::DEFAULT_MAX_REFINED,
@@ -732,6 +732,65 @@ fn whoever_comes_back_is_where_they_were_unless_something_is_there() {
     assert_eq!(now[0].1.body().at, begins.body().at);
     // They can go through everything.
     assert_eq!(now[1].1, before[1]);
+}
+
+#[test]
+fn players_are_the_same_whatever_they_are_doing() {
+    let mut rng = Rng::new(Seed(8));
+    let folder = Folder::new();
+    let pool = JobPool::new(1, 1000).unwrap();
+    let mut save = Save::open(&folder.0).unwrap();
+    save.create(About {
+        seed: Seed(3),
+        max_refined: DEFAULT_MAX_REFINED,
+        save_all: false,
+    });
+    let mut world = save.world(&two_mods().0, &ABILITIES).unwrap();
+    let mut any = |far: f64| (f64::from(rng.below(1 << 30)) / f64::from(1 << 30) - 0.5) * far;
+    let mut three = |far| DVec3::new(any(far), any(far), any(far));
+    let expected = (0..200).map(|number| {
+        let is = |bit: u32| number >> bit & 1 == 1;
+        let mut climb = Climb {
+            along_x: is(0),
+            edge: 0.0,
+            top: 0.0,
+        };
+        [climb.edge, climb.top, _] = three(1e6).to_array();
+        let body = Body {
+            at: three(1e8),
+            velocity: three(50.0),
+            on_ground: is(1),
+            crouched: is(2),
+            at_edge: is(3),
+            button: [
+                Button::Free,
+                Button::Jumping,
+                Button::Reaching,
+                Button::Used,
+            ][number as usize / 16 % 4],
+            climb: is(6).then_some(climb),
+        };
+        let abilities = Abilities {
+            speed: if is(0) { 7.25 } else { ABILITIES.speed },
+            flying: is(1).then_some(FLIGHT),
+            ..ABILITIES
+        };
+        let space = SpaceId(number % 3);
+        let mover = Mover::new(space, body, abilities).unwrap();
+        (PlayerId(u128::from(number) << 64 | 5), mover)
+    });
+    let expected: Vec<_> = expected.collect();
+    for (player, mover) in &expected {
+        world.join(*player, *mover);
+    }
+    let mut server = Server::new(world, rarely(), ABILITIES, |_, _, _| None);
+    server.load_with(&pool, save, natural);
+    server.save().unwrap();
+    drop(server);
+    let mut save = Save::open(&folder.0).unwrap();
+    let world = save.world(&two_mods().0, &ABILITIES).unwrap();
+    let found = world.players.away().map(|(player, mover)| (player, *mover));
+    assert_eq!(found.collect::<Vec<_>>(), expected);
 }
 
 #[test]
@@ -1462,6 +1521,24 @@ fn the_save_knows_what_mods_and_materials_are_like_now() {
         let save = Save::open(&folder.0).unwrap();
         assert_eq!(save.numbers().materials[1].solid, solid);
         assert_eq!(save.mods()[0].version, version);
+    }
+}
+
+#[test]
+fn nothing_is_left_of_old_land() {
+    let folder = Folder::new();
+    let pool = JobPool::new(1, 1000).unwrap();
+    let two = old_land();
+    let mut one = two.clone();
+    one.generators.remove(0);
+    for land in [&one, &two, &one] {
+        let mut server = open_folder(&folder, &pool, rarely());
+        server.save().unwrap();
+        drop(server);
+        let mut save = Save::open(&folder.0).unwrap();
+        save.set_land(land.clone()).unwrap();
+        open(save, &pool, rarely()).save().unwrap();
+        assert_eq!(Save::open(&folder.0).unwrap().land(), Some(land));
     }
 }
 
