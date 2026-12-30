@@ -19,6 +19,7 @@ cargo test -p hs_client                                              # one crate
 cargo test -p hs_client --test surfaces no_change_ever_opens_a_gap   # one test
 cargo xtask check                # what CI runs: dependency rules, formatting, lints, all tests
 cargo xtask play                 # builds the mods, plays, and builds them again when their code is saved; `--help` lists the options
+cargo xtask play --world saves/test   # the same in a world that is kept, with its own mods and its own land
 cargo xtask world check          # looks for mistakes in world generators; `map` and `section` draw pictures
 pwsh tools/window_test.ps1       # after changes to the renderer or window; needs a screen, takes a minute
 cargo bench -p client            # also hs_client, hs_mod, hs_server, and hs_world; fails above its own limits
@@ -40,7 +41,7 @@ pwsh tools/laptop.ps1 cargo bench -p client   # the same on the Linux laptop; ta
 - Never special-case an input or a test value to get the right result.
 - No stubs or fake data outside tests. `todo!()` fails the lints, so leave unfinished parts out and tell me what is missing.
 - No trait for a single implementation, no options nobody asked for, no old version kept next to the new one. (`Connection` in `hs_net` has one implementation on purpose: QUIC follows in chunk 22.)
-- Nothing is released or saved yet, so change interfaces and formats freely and update every caller. Once saves (chunk 11) and the mod interfaces (chunk 9) exist, ask before changing those.
+- Ask before changing one of these: the format of saves (every world in `engine/hs_server/tests/worlds` has to open in every later version), `wit/worldgen.wit` (worlds contain code that was built for it), and the interface for mods (`wit/server.wit` and `sdk/`). Nothing is released yet, so change everything else freely and update every caller.
 - The order of a hash map must never influence a result. World generation has to be identical on every machine.
 - Dependencies are often newer than what you remember, and several versions may be on disk. Look up the version in `Cargo.lock` and read its source in `~/.cargo/registry/src` instead of guessing.
 - `///` says what something means or guarantees. `//` only says why. Neither describes the change you just made.
