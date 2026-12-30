@@ -725,6 +725,7 @@ fn whoever_comes_back_is_where_they_were_unless_something_is_there() {
     for (number, before) in [1, 2].into_iter().zip(before) {
         let (player, now) = arrive(&mut server, number);
         assert_eq!((now, player.goodbye), (before, None));
+        assert!(server.world().players.find_away(PlayerId(number)).is_none());
     }
     // Meanwhile, somebody builds where they were.
     server.tick();

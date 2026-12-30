@@ -481,6 +481,7 @@ mod tests {
             };
             // Without any state, there is nothing at all.
             let known = world.memory.chunk(chunk);
+            assert!(known.is_none_or(|state| !state.is_empty()));
             let known = known.map_or(vec![], |state| state.iter().collect());
             let mut expected = vec![];
             for (who, state) in state.iter().enumerate() {
