@@ -24,9 +24,9 @@ use hs_net::{
     memory::{Link, pair},
 };
 use hs_render::{RenderError, Renderer};
-use hs_server::{Beginning, Report, Server, ServerThread, World, generator};
+use hs_server::{About, Beginning, Report, Save, Server, ServerThread, generator};
 use hs_sim::movement::{Input, Mover, STEP};
-use hs_world::grid::{DEFAULT_MAX_REFINED, Grid, Rules};
+use hs_world::grid::{DEFAULT_MAX_REFINED, Grid};
 
 use crate::{
     reload::{Loaded, Watcher},
@@ -102,12 +102,16 @@ impl Game {
     /// version that has no mistakes.
     pub fn start(loaded: Loaded, settings: Settings) -> Result<Self, Box<dyn Error>> {
         let content = loaded.content.clone();
-        let rules = Rules {
+        let mut save = Save::temporary()?;
+        save.create(About {
+            seed: loaded.seed,
             max_refined: DEFAULT_MAX_REFINED,
-            materials: Arc::new(content.materials()),
-        };
+            save_all: false,
+        });
+        save.set_land(loaded.worldgen.stored());
+        let world = save.world(&content, &loaded.abilities)?;
+        let materials = world.grid.rules().materials.clone();
         let pool = JobPool::new(settings.threads, MAX_WAITING)?;
-        let world = World::new(Grid::new(rules.clone()));
         let mut server = Server::new(
             world,
             hs_server::Settings::default(),
@@ -117,12 +121,12 @@ impl Game {
         sandbox::register(&mut server);
         let watcher = Watcher::new(&loaded, server.native_commands());
         server.use_mods(loaded.mods)?;
-        server.load_with(&pool, generator(loaded.worldgen.clone()));
+        server.load_with(&pool, save, generator(loaded.worldgen.clone()));
         begin_at(&mut server, loaded.beginning);
         let server = ServerThread::start(server);
         let (ours, theirs) = pair(&Clock::real(), settings.link);
         server.connect(Box::new(theirs));
-        let mut client = Client::connect(Box::new(ours), PlayerId(1), rules.materials);
+        let mut client = Client::connect(Box::new(ours), PlayerId(1), materials);
         client.unpack_with(&pool);
         client.look(settings.radius, settings.height);
         Ok(Self {
@@ -188,7 +192,7 @@ impl Game {
                 tracing::error!("nobody can have the new abilities: {error}");
             }
             if is_new {
-                server.generate_anew(generator(worldgen));
+                server.use_land(worldgen);
             }
             begin_at(server, beginning);
         });
@@ -332,7 +336,7 @@ impl Game {
     #[cfg(test)]
     pub fn stop_server(&mut self) {
         let other = Server::new(
-            World::new(Grid::new(self.client.grid().rules().clone())),
+            hs_server::World::new(Grid::new(self.client.grid().rules().clone())),
             hs_server::Settings::default(),
             *self.player().expect("they are here").abilities(),
             |_, _, _| None,

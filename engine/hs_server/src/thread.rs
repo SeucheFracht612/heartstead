@@ -11,11 +11,13 @@ use std::{
 };
 
 use hs_net::{clock::Clock, connection::Connection};
+use hs_persist::Saved;
 
 use crate::{
     loader::Unmade,
     mods::ModStatus,
     pace::{Due, Pace},
+    save::Save,
     server::Server,
 };
 
@@ -24,12 +26,15 @@ const REPORT_TIME: Duration = Duration::from_millis(500);
 
 /// A server in its own thread, so that a slow frame of the game cannot hold it up.
 ///
-/// Dropping this ends the server, but only [`Self::stop`] gives it back.
+/// Dropping this ends the server and waits until everything is saved, but only [`Self::stop`]
+/// gives the server back.
 #[derive(Debug)]
 pub struct ServerThread {
-    requests: Sender<Request>,
+    /// `None` if it has to end.
+    requests: Option<Sender<Request>>,
     report: Arc<Mutex<Report>>,
-    thread: JoinHandle<Server>,
+    /// `None` if it has ended.
+    thread: Option<JoinHandle<Server>>,
 }
 
 type Request = Box<dyn FnOnce(&mut Server) + Send>;
@@ -40,6 +45,8 @@ pub struct Report {
     /// All mods that have code.
     pub mods: Vec<ModStatus>,
     pub unmade: Unmade,
+    /// How long ago the last save was, and what it has written.
+    pub saved: Option<(Duration, Saved)>,
 }
 
 impl Report {
@@ -47,6 +54,7 @@ impl Report {
         Self {
             mods: server.mods(),
             unmade: server.unmade(),
+            saved: server.storage().and_then(Save::last),
         }
     }
 }
@@ -59,9 +67,9 @@ impl ServerThread {
         let thread = thread::Builder::new().name("server".to_owned());
         let thread = thread.spawn(move || run(server, receiver, &own));
         Self {
-            requests,
+            requests: Some(requests),
             report,
-            thread: thread.expect("the system cannot start another thread"),
+            thread: Some(thread.expect("the system cannot start another thread")),
         }
     }
 
@@ -74,27 +82,40 @@ impl ServerThread {
     /// server has crashed.
     pub fn between_ticks(&self, run: impl FnOnce(&mut Server) + Send + 'static) {
         // On failure, it comes back and is dropped.
-        let _ = self.requests.send(Box::new(run));
+        let requests = self.requests.as_ref().expect("it only ends with this");
+        let _ = requests.send(Box::new(run));
     }
 
     pub fn report(&self) -> Report {
         self.report.lock().expect(NEVER_POISONED).clone()
     }
 
-    /// Lets the server finish its tick, and returns it.
+    /// Lets the server finish its tick and [save](Server::save), and returns it.
     ///
     /// # Panics
     /// If the server has panicked.
-    pub fn stop(self) -> Server {
-        drop(self.requests);
-        let result = self.thread.join();
+    pub fn stop(mut self) -> Server {
+        let result = self.join().expect("it only ends with this");
         result.unwrap_or_else(|payload| panic::resume_unwind(payload))
+    }
+
+    /// `None` if it has ended before.
+    fn join(&mut self) -> Option<thread::Result<Server>> {
+        self.requests = None;
+        self.thread.take().map(JoinHandle::join)
+    }
+}
+
+impl Drop for ServerThread {
+    fn drop(&mut self) {
+        // If it has panicked, the log says so, and nothing can be saved.
+        let _ = self.join();
     }
 }
 
 const NEVER_POISONED: &str = "nothing can panic while this is locked";
 
-/// Goes on until nobody can ask for anything any more.
+/// Goes on until nobody can ask for anything any more, and then saves.
 fn run(mut server: Server, requests: Receiver<Request>, report: &Mutex<Report>) -> Server {
     let clock = Clock::real();
     let mut pace = Pace::new(clock.now());
@@ -110,7 +131,11 @@ fn run(mut server: Server, requests: Receiver<Request>, report: &Mutex<Report>) 
             match requests.try_recv() {
                 Ok(request) => request(&mut server),
                 Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => return server,
+                Err(TryRecvError::Disconnected) => {
+                    // The server remembers if that fails.
+                    let _ = server.save();
+                    return server;
+                }
             }
         }
         match pace.next(clock.now()) {

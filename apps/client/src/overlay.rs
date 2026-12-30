@@ -8,7 +8,7 @@ use hs_client::surfaces;
 use hs_core::pos::InSpace;
 use hs_mod::Content;
 use hs_render_vk::Stats;
-use hs_server::{ModStatus, Unmade};
+use hs_server::{ModStatus, Saved, Unmade};
 use hs_sim::movement::STEP;
 use hs_world::material::MaterialId;
 
@@ -47,6 +47,8 @@ pub struct View {
     pub mods: Vec<ModStatus>,
     /// What was missing in the world a moment ago, because the mods could not make it.
     pub unmade: Unmade,
+    /// How long ago the world was saved, and what that has written.
+    pub saved: Option<(Duration, Saved)>,
     /// What is wrong with the files of the mods, so that the game still uses older ones.
     pub mistake: Option<String>,
     /// Whether the overlay is visible.
@@ -103,8 +105,14 @@ impl View {
                 ),
             ),
             ("Space", self.eyes.space.0.to_string()),
-            ("Chunk", list(chunk.x(), chunk.y(), chunk.z())),
-            ("Region", list(region.x(), region.y(), region.z())),
+            (
+                "Chunk",
+                format!(
+                    "{} in region {}",
+                    list(chunk.x(), chunk.y(), chunk.z()),
+                    list(region.x(), region.y(), region.z())
+                ),
+            ),
             (
                 "Direction",
                 format!("{yaw}° right of -z, {}° {up}", pitch.abs()),
@@ -121,6 +129,7 @@ impl View {
             ("Tools", self.tools()),
             ("Server", self.server()),
             ("Corrected", self.corrected()),
+            ("Saved", self.saved()),
             (
                 "Frame",
                 format!("{} ({rate:.0} fps)", times(&self.frame_times)),
@@ -213,6 +222,19 @@ impl View {
         let steps = self.behind;
         let time = steps as f64 * STEP * 1000.0;
         format!("{time:.0} ms behind ({steps} steps)")
+    }
+
+    fn saved(&self) -> String {
+        let Some((ago, saved)) = self.saved else {
+            return "not yet".to_owned();
+        };
+        let Saved {
+            records,
+            bytes,
+            time,
+        } = saved;
+        let (ago, kib, time) = (ago.as_secs(), bytes.div_ceil(1024), ms(time));
+        format!("{ago} s ago, {records} records with {kib} KiB in {time}")
     }
 
     fn corrected(&self) -> String {

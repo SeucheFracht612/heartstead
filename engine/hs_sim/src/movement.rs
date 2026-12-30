@@ -15,7 +15,7 @@ use hs_core::{
 use hs_world::{grid::Grid, material::MaterialId, sweep::Aabb};
 use serde::{Deserialize, Serialize};
 
-use crate::mantle::Climb;
+pub use crate::mantle::Climb;
 
 pub const STEPS_PER_TICK: u32 = 2;
 /// The length of one step, in seconds.
@@ -95,13 +95,14 @@ pub struct Body {
     pub crouched: bool,
     /// An edge has stopped the player, and they have not moved since then.
     pub at_edge: bool,
-    pub(crate) button: Button,
-    pub(crate) climb: Option<Climb>,
+    pub button: Button,
+    /// `None` if the player does not climb.
+    pub climb: Option<Climb>,
 }
 
 /// What the button for jumping has been doing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub(crate) enum Button {
+pub enum Button {
     #[default]
     Free,
     /// It was pressed on the ground. While it is held, the player jumps again and again.
@@ -203,6 +204,11 @@ impl Ability {
         ]
     };
 
+    /// The number that somebody has there.
+    pub fn of(&self, abilities: &Abilities) -> f64 {
+        *(self.field)(&mut { *abilities })
+    }
+
     /// Whether somebody could have this number, as long as it fits to their others.
     pub fn allows(&self, number: f64) -> bool {
         let is_up_to = |most| (0.0..=most).contains(&number);
@@ -275,9 +281,8 @@ impl Abilities {
 
     /// Whether somebody can be like this.
     pub fn check(&self) -> Result<(), BadAbility> {
-        let mut copy = *self;
         for ability in &Ability::ALL {
-            if !ability.allows(*(ability.field)(&mut copy)) {
+            if !ability.allows(ability.of(self)) {
                 return Err(BadAbility {
                     name: ability.name,
                     problem: "it is out of its range",

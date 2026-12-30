@@ -324,7 +324,7 @@ fn whoever_comes_into_a_new_world_waits_until_it_is_there() {
         materials: materials(),
     }));
     let mut server = Server::new(world, Settings::default(), ABILITIES, |_, _, _| None);
-    server.load_with(&pool, generator(worldgen));
+    server.load_with(&pool, common::save(), generator(worldgen));
     server.keep_loaded(beginning.chunks().clone());
     server.set_spawn(move |_, world, abilities| beginning.place(world, abilities));
     let _clients = [1, 2, 3].map(|number| {

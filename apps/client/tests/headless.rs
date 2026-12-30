@@ -1403,8 +1403,7 @@ fn the_facts_are_exact_at_negative_positions() {
         // Cut off instead of rounded, so that it never shows the wrong voxel.
         ("Position", "-1, 64, -536870912 + 0.999, 0.250, 0.000"),
         ("Space", "0"),
-        ("Chunk", "-1, 2, -16777216"),
-        ("Region", "-1, 0, -2097152"),
+        ("Chunk", "-1, 2, -16777216 in region -1, 0, -2097152"),
         ("Direction", "57° right of -z, 29° down"),
         ("Speed", "5.00 m/s"),
         ("Tools", "whole voxels, sandbox:dirt"),

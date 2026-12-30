@@ -9,17 +9,25 @@ use hs_core::{
     pos::{ChunkPos, InSpace},
     time::Ticks,
 };
-use hs_mod::worldgen::Missing;
+use hs_mod::worldgen::{Missing, Worldgen};
 use hs_net::{
     connection::Connection,
     message::{Answer, Refusal, ToClient, ToServer},
 };
+use hs_persist::SaveError;
 use hs_sim::movement::{Abilities, BadAbility, Body, Mover, Target};
-use hs_world::{chunk::Chunk, encode::Codec, grid::Snapshot};
+use hs_world::{
+    chunk::Chunk,
+    encode::Codec,
+    grid::{Rules, Snapshot},
+};
 
 use crate::{
-    loader::{Loader, Unmade},
+    beginning::{self, generator},
+    loader::{Loader, Presence, Unmade},
+    memory::Subject,
     mods::{ModStatus, Mods, shorten},
+    save::{Broken, Save},
     session::{Command, End, Session},
     transaction::{Changes, Transaction, World, WriteError},
     walk::Next,
@@ -48,6 +56,12 @@ pub struct Settings {
     pub keep_chunks: u8,
     /// How long the server may work on loading and unloading per tick. The rest waits.
     pub load_time: Duration,
+    /// How long it takes from the beginning of a save to the next one. Whatever happens in between
+    /// is lost if the computer fails.
+    pub save_time: Duration,
+    /// How many chunks can wait in memory only because they are not in the save yet. The world is
+    /// saved early if there are half as many, and with all of them, the server waits for the disk.
+    pub max_unloaded: usize,
     /// How long all mods together may work per tick. The rest waits.
     pub mod_time: Duration,
     /// How many changes can wait for the reaction of mods. Whatever would go beyond that fails.
@@ -73,6 +87,8 @@ impl Default for Settings {
             change_bytes: 8 << 20,
             keep_chunks: 2,
             load_time: Duration::from_millis(2),
+            save_time: Duration::from_secs(10),
+            max_unloaded: 1024,
             mod_time: Duration::from_millis(8),
             max_waiting: 1_000_000,
             max_failures: 10,
@@ -127,11 +143,19 @@ pub struct Server {
     commands: Vec<(Name, Option<Handler>)>,
     mods: Mods,
     sessions: Vec<Session>,
-    /// Whose messages are read first in the next tick.
-    first: usize,
     /// Only writes. That works with materials that it does not know.
     codec: Codec,
-    loader: Option<Loader>,
+    storage: Option<Storage>,
+    /// These have to be there before mods hear of the changes that were waiting in the save.
+    resuming: BTreeSet<InSpace<ChunkPos>>,
+    /// If there is a reason, nothing happens any more, and nothing is saved.
+    broken: Option<Broken>,
+}
+
+/// Where chunks come from, and where they go.
+struct Storage {
+    loader: Loader,
+    save: Save,
 }
 
 impl Server {
@@ -155,8 +179,9 @@ impl Server {
             commands: Vec::new(),
             mods: Mods::default(),
             sessions: Vec::new(),
-            first: 0,
-            loader: None,
+            storage: None,
+            resuming: BTreeSet::new(),
+            broken: None,
         }
     }
 
@@ -203,9 +228,9 @@ impl Server {
         if let Some(content) = mods.content() {
             self.world.memory.use_content(content);
             self.world.grid.set_materials(Arc::new(content.materials()));
-            let rules = self.world.grid.rules();
-            if let Some(loader) = &mut self.loader {
-                loader.set_rules(rules.clone());
+            if let Some(Storage { loader, save }) = &mut self.storage {
+                loader.use_content(content, self.world.grid.rules().clone());
+                save.use_content(content);
             }
         }
         mods.take_over(mem::take(&mut self.mods));
@@ -213,15 +238,15 @@ impl Server {
         Ok(())
     }
 
-    /// Changes what every player can do, also those who are here already. Whoever flies goes on
-    /// flying. If this fails, nothing changes.
+    /// Changes what every player can do, also those who have been here already. Whoever flies goes
+    /// on flying. If this fails, nothing changes.
     pub fn set_abilities(&mut self, abilities: Abilities) -> Result<(), BadAbility> {
         abilities.check()?;
         if abilities == self.abilities {
             return Ok(());
         }
         self.abilities = abilities;
-        for mover in self.world.players.iter_mut() {
+        for mover in self.world.players.all_mut() {
             let flying = mover.abilities().flying;
             let new = Abilities {
                 flying,
@@ -232,8 +257,9 @@ impl Server {
         Ok(())
     }
 
-    /// From now on, `spawn` decides where someone new appears, who can do this. Without a place,
-    /// they wait, and it is asked again in the next tick.
+    /// From now on, `spawn` decides where someone new appears, who can do this. The same goes for
+    /// those who come back, if something is in their place. Without a place, they wait, and it is
+    /// asked again in the next tick.
     pub fn set_spawn(
         &mut self,
         spawn: impl FnMut(PlayerId, &World, &Abilities) -> Option<InSpace<DVec3>> + Send + 'static,
@@ -253,7 +279,8 @@ impl Server {
     }
 
     /// From now on, loads all chunks that a player can see, and unloads those that nobody has been
-    /// near for a while.
+    /// near for a while. Whatever happens in the world goes into this save, which has to be the one
+    /// that [the world comes from](Save::world).
     ///
     /// `generate` makes chunks that nobody has changed yet, in the background. It has to make the
     /// same one every time, because only changed chunks are kept. If it fails, panics, or makes
@@ -261,9 +288,36 @@ impl Server {
     pub fn load_with(
         &mut self,
         pool: &JobPool,
+        mut save: Save,
         generate: impl Fn(InSpace<ChunkPos>) -> Result<Chunk, Missing> + Send + Sync + 'static,
     ) {
-        self.loader = Some(Loader::new(pool, Arc::new(generate), &self.world));
+        let mut loader = Loader::new(pool, Arc::new(generate), &self.world, &mut save);
+        if let Some(content) = self.mods.content() {
+            loader.use_content(content, self.world.grid.rules().clone());
+            save.use_content(content);
+        }
+        let waiting = save.take_waiting();
+        let chunks: BTreeSet<_> = waiting.iter().map(|change| change.at.chunk()).collect();
+        let near = chunks.iter().flat_map(|InSpace { space, pos }| {
+            let offsets = (-1..=1).flat_map(|x| (-1..=1).map(move |y| (x, y)));
+            let offsets = offsets.flat_map(|(x, y)| (-1..=1).map(move |z| (x, y, z)));
+            let near = offsets.filter_map(|(x, y, z)| pos.offset(x, y, z));
+            near.map(|pos| InSpace { space: *space, pos })
+        });
+        self.resuming = near.collect();
+        self.mods.resume(waiting);
+        self.storage = Some(Storage { loader, save });
+    }
+
+    /// From now on, the world has this land instead, also in its save. See
+    /// [`Self::generate_anew`].
+    ///
+    /// # Panics
+    /// If chunks are not loaded automatically.
+    pub fn use_land(&mut self, worldgen: Worldgen) {
+        let storage = self.storage.as_mut().expect(LOADS);
+        storage.save.set_land(worldgen.stored());
+        self.generate_anew(generator(worldgen));
     }
 
     /// From now on, uses another generator. Chunks that nobody has changed are made again, and
@@ -275,8 +329,8 @@ impl Server {
         &mut self,
         generate: impl Fn(InSpace<ChunkPos>) -> Result<Chunk, Missing> + Send + Sync + 'static,
     ) {
-        let loader = self.loader.as_mut().expect(LOADS);
-        loader.generate_anew(Arc::new(generate), &mut self.sessions);
+        let storage = self.storage.as_mut().expect(LOADS);
+        (storage.loader).generate_anew(Arc::new(generate), &mut self.sessions);
     }
 
     /// From now on, these chunks are loaded even if nobody is there, instead of those before.
@@ -284,13 +338,87 @@ impl Server {
     /// # Panics
     /// If chunks are not loaded automatically.
     pub fn keep_loaded(&mut self, chunks: BTreeSet<InSpace<ChunkPos>>) {
-        self.loader.as_mut().expect(LOADS).keep(chunks);
+        self.storage.as_mut().expect(LOADS).loader.keep(chunks);
     }
 
     /// How many chunks the generator cannot make.
     pub fn unmade(&self) -> Unmade {
-        let loader = self.loader.as_ref();
-        loader.map_or_else(Unmade::default, Loader::unmade)
+        let storage = self.storage.as_ref();
+        storage.map_or_else(Unmade::default, |storage| storage.loader.unmade())
+    }
+
+    /// `None` if chunks are not loaded automatically.
+    pub fn storage(&self) -> Option<&Save> {
+        self.storage.as_ref().map(|storage| &storage.save)
+    }
+
+    /// Why the server has stopped. From then on, nothing happens in the world, and nothing is
+    /// saved.
+    pub fn broken(&self) -> Option<&Broken> {
+        self.broken.as_ref()
+    }
+
+    /// Writes everything that is not in the save yet, and waits until it is there. Without this,
+    /// the end of the server is like a crash.
+    pub fn save(&mut self) -> Result<(), &Broken> {
+        if self.broken.is_none()
+            && let Err(error) = self.save_now()
+        {
+            self.stop(Broken::Saving(error));
+        }
+        self.broken.as_ref().map_or(Ok(()), Err)
+    }
+
+    fn save_now(&mut self) -> Result<(), SaveError> {
+        if let Some(storage) = &mut self.storage {
+            storage.save.wait()?;
+            self.begin_saving();
+        }
+        if let Some(storage) = &mut self.storage {
+            storage.save.wait()?;
+        }
+        Ok(())
+    }
+
+    fn save_when_due(&mut self) -> Result<(), SaveError> {
+        let Some(Storage { save, .. }) = &mut self.storage else {
+            return Ok(());
+        };
+        save.poll()?;
+        let most = self.settings.max_unloaded;
+        if save.unloaded() >= most {
+            save.wait()?;
+        }
+        if !save.is_saving() && (save.is_due() || save.unloaded() >= most / 2) {
+            self.begin_saving();
+        }
+        Ok(())
+    }
+
+    fn begin_saving(&mut self) {
+        let Storage { save, .. } = self.storage.as_mut().expect(LOADS);
+        let waiting = self.mods.waiting().copied().collect();
+        save.begin(
+            &self.world,
+            &self.abilities,
+            waiting,
+            self.settings.save_time,
+        );
+    }
+
+    /// Everybody has to go, and learns why.
+    fn stop(&mut self, broken: Broken) {
+        tracing::error!("the server has stopped: {broken}");
+        self.broken = Some(broken);
+        self.say_goodbye();
+    }
+
+    fn say_goodbye(&mut self) {
+        let reason = self.broken.as_ref().map(Broken::to_string);
+        for session in &mut self.sessions {
+            session.end(End::Broken(reason.clone().unwrap_or_default()));
+        }
+        self.forget_gone();
     }
 
     /// Adds a client, which still has to introduce itself.
@@ -312,25 +440,53 @@ impl Server {
 
     /// Moves the world ahead by one tick.
     pub fn tick(&mut self) {
+        if self.broken.is_some() {
+            // Somebody may have come since then.
+            return self.say_goodbye();
+        }
         self.mods.begin_tick();
         self.play();
-        self.mods.begin_telling();
-        while let Some(changes) = self.mods.tell(&mut self.world, &self.settings) {
-            self.note(changes);
+        if self.can_tell() {
+            self.mods.begin_telling();
+            while let Some(changes) = self.mods.tell(&mut self.world, &self.settings) {
+                self.note(changes);
+            }
         }
         for session in &mut self.sessions {
             session.look_around(&self.world);
         }
-        if let Some(loader) = &mut self.loader {
+        let first = self.first();
+        if let Some(Storage { loader, save }) = &mut self.storage {
             let (world, sessions) = (&mut self.world, &mut self.sessions[..]);
-            loader.step(world, sessions, &mut self.codec, &self.settings, self.first);
+            let result = loader.step(world, sessions, save, &self.settings, first);
+            if let Err(error) = result {
+                return self.stop(Broken::Loading(error));
+            }
         }
         self.world.time = self.world.time + Ticks(1);
         for session in &mut self.sessions {
-            let can_be_loaded = |at| (self.loader.as_ref()).is_some_and(|l| l.can_load(at));
+            let can_be_loaded =
+                |at| (self.storage.as_ref()).is_some_and(|storage| storage.loader.can_load(at));
             session.send_update(&self.world, &mut self.codec, &self.settings, can_be_loaded);
         }
         self.forget_gone();
+        if let Err(error) = self.save_when_due() {
+            self.stop(Broken::Saving(error));
+        }
+    }
+
+    /// Whether mods can hear of changes. After loading a world, they have to wait until everything
+    /// is there that they need to react.
+    fn can_tell(&mut self) -> bool {
+        if self.mods.waiting().len() == 0 {
+            self.resuming.clear();
+        }
+        let Some(Storage { loader, .. }) = &mut self.storage else {
+            return true;
+        };
+        let presence = self.resuming.iter().map(|at| loader.want(*at));
+        // Asks for all of them at once.
+        presence.filter(|it| *it == Presence::NotYet).count() == 0
     }
 
     /// Changes the world, or leaves it alone if `run` fails. Clients hear of it in the next tick.
@@ -348,8 +504,8 @@ impl Server {
     pub fn insert_chunk(&mut self, at: InSpace<ChunkPos>, chunk: Chunk) {
         self.world.grid.insert(at, chunk);
         self.world.memory.take_chunk(at);
-        if let Some(loader) = &mut self.loader {
-            loader.note_changed(at);
+        if let Some(Storage { loader, save }) = &mut self.storage {
+            loader.note_changed(at, save);
         }
         for session in &mut self.sessions {
             session.copy.note_loaded(at);
@@ -359,8 +515,8 @@ impl Server {
     /// Unloads a chunk. It disappears for all clients, and all changes in it are lost. If chunks
     /// are loaded automatically, a new one may take its place.
     pub fn remove_chunk(&mut self, at: InSpace<ChunkPos>) -> Option<Snapshot> {
-        if let Some(loader) = &mut self.loader {
-            loader.forget(at);
+        if let Some(Storage { loader, save }) = &mut self.storage {
+            loader.forget(at, save);
         }
         self.world.memory.take_chunk(at);
         let removed = self.world.grid.remove(at)?;
@@ -370,12 +526,18 @@ impl Server {
         Some(removed)
     }
 
-    /// Remembers for every client what is out of date now, and for mods what has changed.
+    /// Remembers for every client what is out of date now, for mods what has changed, and what has
+    /// to be saved.
     fn note(&mut self, changes: Changes) {
         self.mods.note(&changes.chunks);
-        if let Some(loader) = &mut self.loader {
+        if let Some(Storage { loader, save }) = &mut self.storage {
             for at in changes.in_chunks() {
-                loader.note_changed(at);
+                loader.note_changed(at, save);
+            }
+            for &(field, subject) in &changes.values {
+                if !matches!(subject, Subject::Voxel(_)) {
+                    save.note_value(field, subject);
+                }
             }
         }
         for change in changes.chunks {
@@ -386,12 +548,16 @@ impl Server {
         }
     }
 
+    /// Who comes first in this tick, modulo the number of players.
+    fn first(&self) -> usize {
+        self.world.time.0 as usize
+    }
+
     /// Every player does what they have sent. They take turns in being first.
     fn play(&mut self) {
         let count = self.sessions.len();
-        self.first += 1;
         for turn in 0..count {
-            let who = (self.first + turn) % count;
+            let who = (self.first() % count + turn) % count;
             self.read_messages(who);
             self.act(who);
         }
@@ -465,12 +631,11 @@ impl Server {
         let Some(player) = session.arriving() else {
             return;
         };
-        let Some(place) = (self.spawn)(player, &self.world, &self.abilities) else {
+        let Some(mover) = self.find_place(player) else {
             return;
         };
-        let mover = Mover::new(place.space, Body::new(place.pos), self.abilities);
-        self.world
-            .join(player, mover.expect("somebody can be there"));
+        self.world.join(player, mover);
+        let session = &mut self.sessions[who];
         session.let_in();
         let commands = self.commands.iter().map(|(name, _)| name.clone());
         session.send(&ToClient::Welcome {
@@ -478,6 +643,38 @@ impl Server {
             commands: commands.collect(),
             max_refined: self.world.grid.rules().max_refined as u32,
         });
+    }
+
+    /// Somebody who arrives, at the place where they go on. `None` if that is not clear yet.
+    fn find_place(&mut self, player: PlayerId) -> Option<Mover> {
+        const POSSIBLE: &str = "somebody can be there";
+        let before = self.world.players.find_away(player).copied();
+        if let Some(mover) = before {
+            if let Some(Storage { loader, .. }) = &mut self.storage {
+                let (at, space) = (mover.body().at, mover.space());
+                let radius = beginning::RADIUS;
+                let near = beginning::around(at, radius, radius, mover.abilities());
+                let presence = near
+                    .into_iter()
+                    .map(|pos| loader.want(InSpace { space, pos }));
+                // Asks for all of them at once.
+                if presence.filter(|it| *it == Presence::NotYet).count() > 0 {
+                    return None;
+                }
+            }
+            let Rules { materials, .. } = self.world.grid.rules();
+            let is_solid = |material| materials.is_solid(material);
+            let grid = &self.world.grid;
+            if mover.abilities().flying.is_some()
+                || grid.is_free(mover.space(), &mover.bounds(), is_solid)
+            {
+                return before;
+            }
+        }
+        let abilities = before.map_or(self.abilities, |mover| *mover.abilities());
+        let place = (self.spawn)(player, &self.world, &abilities)?;
+        let mover = Mover::new(place.space, Body::new(place.pos), abilities);
+        Some(mover.expect(POSSIBLE))
     }
 
     /// The steps and commands of one player that can happen in this tick.
@@ -545,7 +742,10 @@ impl Server {
     fn forget_gone(&mut self) {
         for session in self.sessions.extract_if(.., |session| session.is_over()) {
             if let Some(player) = session.player() {
-                self.world.players.remove(player);
+                self.world.players.leave(player);
+                if let Some(storage) = &mut self.storage {
+                    storage.save.note_player(player);
+                }
             }
         }
     }

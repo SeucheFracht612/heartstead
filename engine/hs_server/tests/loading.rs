@@ -269,7 +269,7 @@ fn random_players(seed: u64) {
         load_time: Duration::from_micros(seed * 100),
         ..Settings::default()
     });
-    server.load_with(&pool, |at| Ok(natural(at)));
+    server.load_with(&pool, common::save(), |at| Ok(natural(at)));
     let random_view = |rng: &mut Rng, wide: u32| {
         let mut axis = |range: u32| i64::from(rng.below(range)) - i64::from(range / 2);
         let center = chunk(axis(wide), axis(5), axis(wide));
@@ -390,7 +390,7 @@ fn the_nearest_chunks_come_first_and_players_take_turns() {
     let mut server = server(Settings::default());
     let asked = Arc::new(Mutex::new(vec![]));
     let list = asked.clone();
-    server.load_with(&pool, move |at| {
+    server.load_with(&pool, common::save(), move |at| {
         list.lock().unwrap().push(at);
         Ok(Chunk::uniform(MaterialId(1)))
     });
@@ -452,7 +452,7 @@ fn a_slow_generator_holds_up_nobody_and_old_wishes_are_dropped() {
     let gate = Key::default();
     let asked = Arc::new(Mutex::new(vec![]));
     let (door, list) = (gate.0.clone(), asked.clone());
-    server.load_with(&pool, move |at| {
+    server.load_with(&pool, common::save(), move |at| {
         list.lock().unwrap().push(at);
         door.wait();
         Ok(natural(at))
@@ -507,7 +507,7 @@ fn a_chunk_that_cannot_be_made_stays_unknown_and_disturbs_nobody() {
         chunk(-1, 0, 0),
         chunk(0, 1, 0),
     ];
-    server.load_with(&pool, move |at| {
+    server.load_with(&pool, common::save(), move |at| {
         list.lock().unwrap().push(at);
         match bad.iter().position(|other| *other == at) {
             Some(0) => panic!("this generator is broken"),
@@ -565,7 +565,7 @@ fn only_changed_chunks_are_kept_and_removing_one_forgets_its_changes() {
     server.insert_chunk(by_hand, Chunk::uniform(MaterialId(77)));
     let asked = Arc::new(Mutex::new(vec![]));
     let list = asked.clone();
-    server.load_with(&pool, move |at| {
+    server.load_with(&pool, common::save(), move |at| {
         list.lock().unwrap().push(at);
         Ok(natural(at))
     });
@@ -628,7 +628,7 @@ fn a_chunk_by_hand_wins_over_one_that_is_being_made() {
     let gate = Key::default();
     let started = Arc::new(AtomicBool::new(false));
     let (door, flag) = (gate.0.clone(), started.clone());
-    server.load_with(&pool, move |at| {
+    server.load_with(&pool, common::save(), move |at| {
         flag.store(true, Ordering::SeqCst);
         door.wait();
         Ok(natural(at))
@@ -657,7 +657,7 @@ fn a_chunk_removed_while_it_is_on_its_way_does_not_bring_its_changes_back() {
     let gate = Key::default();
     let door = gate.0.clone();
     let (changed, slow) = (chunk(1, 0, 0), chunk(10, 0, 0));
-    server.load_with(&pool, move |at| {
+    server.load_with(&pool, common::save(), move |at| {
         if at == slow {
             door.wait();
         }
@@ -688,7 +688,7 @@ fn a_chunk_removed_while_it_is_on_its_way_does_not_bring_its_changes_back() {
 fn it_works_in_the_corner_of_the_world_and_in_other_spaces() {
     let pool = JobPool::new(2, 1000).unwrap();
     let mut server = server(Settings::default());
-    server.load_with(&pool, |at| match at.space {
+    server.load_with(&pool, common::save(), |at| match at.space {
         SpaceId(9) => Err(failed("there is nothing")),
         _ => Ok(natural(at)),
     });
@@ -721,7 +721,7 @@ fn players_take_turns_even_if_there_is_room_for_only_one_chunk_at_a_time() {
     let mut server = server(Settings::default());
     let asked = Arc::new(Mutex::new(vec![]));
     let list = asked.clone();
-    server.load_with(&pool, move |at| {
+    server.load_with(&pool, common::save(), move |at| {
         list.lock().unwrap().push(at);
         Ok(Chunk::uniform(MaterialId(1)))
     });
@@ -741,7 +741,7 @@ fn a_chunk_by_hand_where_none_can_be_made_comes_back_later() {
     let pool = JobPool::new(1, 1000).unwrap();
     let mut server = server(Settings::default());
     let hole = chunk(1, 0, 0);
-    server.load_with(&pool, move |at| match at == hole {
+    server.load_with(&pool, common::save(), move |at| match at == hole {
         true => Err(failed("this is a hole")),
         false => Ok(natural(at)),
     });
@@ -770,7 +770,7 @@ fn a_chunk_by_hand_where_none_can_be_made_comes_back_later() {
 fn chunks_just_out_of_view_stay_loaded() {
     let pool = JobPool::new(1, 1000).unwrap();
     let mut server = server(Settings::default());
-    server.load_with(&pool, |at| Ok(natural(at)));
+    server.load_with(&pool, common::save(), |at| Ok(natural(at)));
     let center = |x: i64| view(chunk(x, 0, 0), 1, 0);
     let mut players = vec![Player::new(&mut server, 1, center(0))];
     tick_until_all_is_loaded(&mut server, &mut players);
@@ -860,7 +860,7 @@ fn random_generators(seed: u64) {
         load_time: Duration::from_micros(seed * 100),
         ..Settings::default()
     });
-    server.load_with(&pool, generate(&content, version(0)));
+    server.load_with(&pool, common::save(), generate(&content, version(0)));
     let mut last = 0;
     let random_view = |rng: &mut Rng| {
         let mut axis = |range: u32| i64::from(rng.below(range)) - i64::from(range / 2);
@@ -952,7 +952,7 @@ fn random_generators(seed: u64) {
 fn new_land_comes_after_what_is_missing_and_then_the_nearest_first() {
     let pool = JobPool::new(1, 1000).unwrap();
     let mut server = server(Settings::default());
-    server.load_with(&pool, |_| Ok(Chunk::uniform(MaterialId(1))));
+    server.load_with(&pool, common::save(), |_| Ok(Chunk::uniform(MaterialId(1))));
     let near = view(chunk(0, 0, 0), 4, 4);
     // Somebody in another space is not near anything here.
     let elsewhere = InSpace {
@@ -1023,7 +1023,7 @@ fn whoever_needs_a_plan_that_is_being_made_leaves_the_threads_to_others() {
         chunk: Box::new(|_, _| Ok(vec![MaterialId(1); LocalPos::COUNT])),
         begins: [0; 3],
     };
-    server.load_with(&pool, generate(&content, land));
+    server.load_with(&pool, common::save(), generate(&content, land));
     // All 51 to the west need the same cell of the plan.
     let players = &mut [Player::new(&mut server, 1, view(chunk(0, 0, 1), 1, 8))];
     let (west, east): (Vec<_>, Vec<_>) = players[0].sees().iter().partition(|at| at.pos.x() < 0);
@@ -1042,7 +1042,7 @@ fn a_chunk_by_hand_is_not_lost_if_the_one_that_was_being_made_comes_much_later()
     let mut server = server(Settings::default());
     let gate = Key::default();
     let door = gate.0.clone();
-    server.load_with(&pool, move |at| {
+    server.load_with(&pool, common::save(), move |at| {
         door.wait();
         Ok(natural(at))
     });
@@ -1076,7 +1076,11 @@ fn what_a_new_generator_cannot_make_disappears_and_what_it_can_make_comes_back()
             false => Err(failed(why)),
         }
     };
-    server.load_with(&pool, only(|x| x <= 0, "it is too far east"));
+    server.load_with(
+        &pool,
+        common::save(),
+        only(|x| x <= 0, "it is too far east"),
+    );
     let near = view(chunk(0, 0, 0), 1, 0);
     let mut players = vec![Player::new(&mut server, 1, near)];
     let all = players[0].sees();
@@ -1116,7 +1120,7 @@ fn what_a_new_generator_cannot_make_disappears_and_what_it_can_make_comes_back()
 fn some_chunks_are_loaded_although_nobody_is_there() {
     let pool = JobPool::new(2, 1000).unwrap();
     let mut server = server(Settings::default());
-    server.load_with(&pool, |at| Ok(natural(at)));
+    server.load_with(&pool, common::save(), |at| Ok(natural(at)));
     let (first, second) = (chunk(3, 0, 0), chunk(-3, 0, 0));
     server.keep_loaded([first].into());
     tick_until(&mut server, &mut [], "it is loaded", |s| {
@@ -1142,7 +1146,7 @@ fn nothing_is_asked_for_twice() {
     let plan = Pending::default();
     let waits = plan.clone();
     let [slow, bad] = [chunk(40, 0, 0), chunk(-40, 0, 0)];
-    server.load_with(&pool, move |at| {
+    server.load_with(&pool, common::save(), move |at| {
         *list.lock().unwrap().entry(at).or_insert(0) += 1;
         if at == slow {
             door.wait();
@@ -1182,7 +1186,7 @@ fn only_so_many_chunks_wait_for_plans() {
     let asked = Arc::new(AtomicUsize::new(0));
     let list = asked.clone();
     let plan = Pending::default();
-    server.load_with(&pool, move |_| {
+    server.load_with(&pool, common::save(), move |_| {
         list.fetch_add(1, Ordering::Relaxed);
         Err(Missing::Waits(plan.clone()))
     });
@@ -1207,7 +1211,7 @@ fn old_land_is_replaced_even_if_nobody_is_near_for_a_moment() {
         load_time: Duration::ZERO,
         ..Settings::default()
     });
-    server.load_with(&pool, |_| Ok(Chunk::uniform(MaterialId(1))));
+    server.load_with(&pool, common::save(), |_| Ok(Chunk::uniform(MaterialId(1))));
     let here = view(chunk(0, 0, 0), 1, 1);
     let mut players = vec![Player::new(&mut server, 1, here)];
     tick_until_all_is_loaded(&mut server, &mut players);
@@ -1240,7 +1244,7 @@ fn a_chunk_by_hand_does_not_wait_for_a_plan() {
     let plan = Pending::default();
     let asked = Arc::new(AtomicUsize::new(0));
     let list = asked.clone();
-    server.load_with(&pool, move |_| {
+    server.load_with(&pool, common::save(), move |_| {
         list.fetch_add(1, Ordering::Relaxed);
         Err(Missing::Waits(plan.clone()))
     });
@@ -1270,7 +1274,7 @@ fn old_land_is_not_forgotten_while_there_is_no_room_for_more() {
         keep_chunks: 20,
         ..Settings::default()
     });
-    server.load_with(&pool, |at| match at.pos.x() <= 4 {
+    server.load_with(&pool, common::save(), |at| match at.pos.x() <= 4 {
         true => Ok(Chunk::uniform(MaterialId(1))),
         false => Err(failed("it is too far east")),
     });

@@ -104,6 +104,16 @@ impl ChunkState {
         before
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.values.is_empty()
+    }
+
+    /// Keeps only what is about these voxels.
+    pub(crate) fn retain(&mut self, is_kept: impl Fn(LocalPos) -> bool) {
+        self.values.retain(|(at, _), _| is_kept(*at));
+        self.bytes = self.values.values().map(Self::cost).sum();
+    }
+
     /// By place and field.
     pub fn iter(&self) -> impl Iterator<Item = (LocalPos, FieldId, &Value)> {
         let values = self.values.iter();
@@ -115,6 +125,17 @@ impl ChunkState {
         self.values
             .range(all)
             .map(|((_, field), value)| (*field, value))
+    }
+}
+
+/// The last value for the same voxel and field counts.
+impl FromIterator<(LocalPos, FieldId, Value)> for ChunkState {
+    fn from_iter<T: IntoIterator<Item = (LocalPos, FieldId, Value)>>(values: T) -> Self {
+        let mut state = Self::default();
+        for (at, field, value) in values {
+            state.put(at, field, Some(value));
+        }
+        state
     }
 }
 
@@ -171,17 +192,22 @@ impl Memory {
     /// Nobody checks whether a voxel is loaded. If it is not, this is the default.
     pub fn get(&self, field: FieldId, subject: Subject) -> Result<&Value, MemoryError> {
         let found = self.check(field, subject)?;
-        let value = match subject {
+        let value = self.stored(field, subject);
+        // What an earlier version of the mod has set may not fit any more.
+        let value = value.filter(|value| found.kind.check(value).is_ok());
+        Ok(value.unwrap_or(&found.default))
+    }
+
+    /// What somebody has set, even if that does not fit any more. `None` for the default.
+    pub(crate) fn stored(&self, field: FieldId, subject: Subject) -> Option<&Value> {
+        match subject {
             Subject::World => self.values.get(&(None, field)),
             Subject::Player(player) => self.values.get(&(Some(player), field)),
             Subject::Voxel(at) => {
                 let state = self.chunks.get(&at.chunk());
                 state.and_then(|state| state.values.get(&(at.pos.local(), field)))
             }
-        };
-        // What an earlier version of the mod has set may not fit any more.
-        let value = value.filter(|value| found.kind.check(value).is_ok());
-        Ok(value.unwrap_or(&found.default))
+        }
     }
 
     /// Changes a value for the mod with this ID. Returns what [`Self::restore`] needs to undo it.
@@ -205,7 +231,7 @@ impl Memory {
         }
         if let Subject::Voxel(at) = subject {
             let state = self.chunks.get(&at.chunk());
-            let old = state.and_then(|state| state.values.get(&(at.pos.local(), field)));
+            let old = self.stored(field, subject);
             let rest = state.map_or(0, |state| state.bytes) - old.map_or(0, ChunkState::cost);
             if rest + ChunkState::cost(&value) > MAX_CHUNK_STATE {
                 return Err(MemoryError::ChunkFull);
@@ -228,7 +254,7 @@ impl Memory {
                 let chunk = at.chunk();
                 let state = Arc::make_mut(self.chunks.entry(chunk).or_default());
                 let before = state.put(at.pos.local(), field, value);
-                if state.values.is_empty() {
+                if state.is_empty() {
                     self.chunks.remove(&chunk);
                 }
                 return before;

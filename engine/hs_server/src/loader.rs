@@ -13,10 +13,20 @@ use hs_core::{
     jobs::{Finished, JobHandle, JobId, JobPool, Lane, Outcome, Priority},
     pos::{ChunkPos, InSpace},
 };
-use hs_mod::worldgen::{Failure, Missing, Pending};
-use hs_world::{chunk::Chunk, encode::Codec, grid::Rules};
+use hs_mod::{
+    Content,
+    worldgen::{Failure, Missing, Pending},
+};
+use hs_persist::SaveError;
+use hs_world::{chunk::Chunk, grid::Rules, material::MaterialId};
 
-use crate::{copy, memory::ChunkState, server::Settings, session::Session, transaction::World};
+use crate::{
+    copy,
+    save::{self, Kept, Save, Source},
+    server::Settings,
+    session::Session,
+    transaction::World,
+};
 
 /// How many chunks can be in the making at the same time.
 const IN_PROGRESS: usize = 256;
@@ -47,14 +57,33 @@ enum Origin {
     Made,
     /// By a generator that is no longer used.
     MadeBefore,
-    /// Players or mods have changed it, so it stays as it is.
+    /// Players or mods have changed it, so it stays as it is. The same goes for everything that
+    /// somebody has seen, if the world wants that.
     Changed,
 }
 
+/// Why there is no chunk.
+enum Trouble {
+    Missing(Missing),
+    /// The save cannot be read.
+    Save(SaveError),
+}
+
+/// Whether a chunk is there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Presence {
+    Loaded,
+    NotYet,
+    /// It cannot be made.
+    Never,
+}
+
 pub struct Loader {
-    lane: Lane<Result<Chunk, Missing>>,
+    lane: Lane<Result<(Origin, Kept), Trouble>>,
     generate: Generate,
     rules: Rules,
+    /// Materials that are another one now, wherever a chunk comes from.
+    replaced: Arc<BTreeMap<MaterialId, MaterialId>>,
     /// The jobs whose results are still wanted.
     running: FixedHashMap<JobId, InSpace<ChunkPos>>,
     /// The same by place.
@@ -73,48 +102,58 @@ pub struct Loader {
     outdated: BTreeSet<(i64, InSpace<ChunkPos>)>,
     /// These are loaded in any case.
     kept: Arc<BTreeSet<InSpace<ChunkPos>>>,
+    /// The same, but only in the next step.
+    wanted: BTreeSet<InSpace<ChunkPos>>,
     /// The loaded chunk that was looked at last to find those that nobody needs.
     last_checked: Option<InSpace<ChunkPos>>,
-    /// Changed chunks that are not loaded. Lives in memory until worlds can be saved.
-    stored: FixedHashMap<InSpace<ChunkPos>, Stored>,
-}
-
-struct Stored {
-    /// In the format of the network.
-    bytes: Arc<Vec<u8>>,
-    state: Option<Arc<ChunkState>>,
 }
 
 impl Loader {
     /// Whatever is in the world already counts as changed.
-    pub fn new(pool: &JobPool, generate: Generate, world: &World) -> Self {
+    pub fn new(pool: &JobPool, generate: Generate, world: &World, save: &mut Save) -> Self {
         let loaded = world.grid.positions().map(|at| (at, Origin::Changed));
+        let loaded: BTreeMap<_, _> = loaded.collect();
+        loaded.keys().for_each(|&at| save.note_chunk(at));
         Self {
             lane: pool.lane(IN_PROGRESS),
             generate,
             rules: world.grid.rules().clone(),
+            replaced: Arc::default(),
             running: FixedHashMap::default(),
             requested: BTreeMap::new(),
             waiting: BTreeMap::new(),
             hopeless: BTreeSet::new(),
             last_reason: None,
             known_reasons: BTreeSet::new(),
-            loaded: loaded.collect(),
+            loaded,
             outdated: BTreeSet::new(),
             kept: Arc::default(),
+            wanted: BTreeSet::new(),
             last_checked: None,
-            stored: FixedHashMap::default(),
         }
     }
 
-    /// Chunks that are finished from now on are checked with these.
-    pub fn set_rules(&mut self, rules: Rules) {
+    /// From now on, chunks have materials of this content.
+    pub fn use_content(&mut self, content: &Content, rules: Rules) {
         self.rules = rules;
+        self.replaced = content.replaced().clone();
     }
 
     /// From now on, these are loaded even if nobody is there, instead of those before.
     pub fn keep(&mut self, chunks: BTreeSet<InSpace<ChunkPos>>) {
         self.kept = Arc::new(chunks);
+    }
+
+    /// Whether this chunk is there. The next step tries to load it, and does not unload it.
+    pub fn want(&mut self, at: InSpace<ChunkPos>) -> Presence {
+        self.wanted.insert(at);
+        if self.loaded.contains_key(&at) {
+            Presence::Loaded
+        } else if self.hopeless.contains(&at) {
+            Presence::Never
+        } else {
+            Presence::NotYet
+        }
     }
 
     /// Makes everything again that nobody has changed.
@@ -159,18 +198,18 @@ impl Loader {
     }
 
     /// The chunk is no longer what the generator made, or never was.
-    pub fn note_changed(&mut self, at: InSpace<ChunkPos>) {
+    pub fn note_changed(&mut self, at: InSpace<ChunkPos>, save: &mut Save) {
         self.loaded.insert(at, Origin::Changed);
         self.hopeless.remove(&at);
         self.waiting.remove(&at);
-        self.stored.remove(&at);
+        save.note_chunk(at);
         self.drop_job(at);
     }
 
     /// Someone removed the chunk, so its changes are gone as well.
-    pub fn forget(&mut self, at: InSpace<ChunkPos>) {
+    pub fn forget(&mut self, at: InSpace<ChunkPos>, save: &mut Save) {
         self.loaded.remove(&at);
-        self.stored.remove(&at);
+        save.forget_chunk(at);
         // What is on its way still has them.
         self.drop_job(at);
     }
@@ -183,37 +222,40 @@ impl Loader {
         }
     }
 
-    /// Does the work of one tick.
+    /// Does the work of one tick. Fails if the save cannot be read.
     pub fn step(
         &mut self,
         world: &mut World,
         sessions: &mut [Session],
-        codec: &mut Codec,
+        save: &mut Save,
         settings: &Settings,
         first: usize,
-    ) {
+    ) -> Result<(), SaveError> {
         let views: Vec<_> = (sessions.iter())
             .filter_map(|session| session.copy.view().copied())
             .collect();
         let keep = i64::from(settings.keep_chunks);
         let kept = self.kept.clone();
+        let wanted = mem::take(&mut self.wanted);
         let is_needed = |at| {
             kept.contains(&at)
+                || wanted.contains(&at)
                 || (views.iter()).any(|view| copy::distance(view, at, keep).is_some())
         };
 
         // Half of the time for each, so that neither has to wait for the other.
         let budget = || Budget::new(usize::MAX, settings.load_time / 2);
         self.wake(sessions);
-        self.collect(world, sessions, budget());
+        self.collect(world, sessions, save, budget())?;
         for (at, job) in &self.requested {
             // Loaded ones disappear on their own, and until then, they still have to be replaced.
             if !is_needed(*at) && !self.loaded.contains_key(at) {
                 job.cancel();
             }
         }
-        self.request(sessions, first);
-        self.unload(world, sessions, codec, budget(), is_needed);
+        self.request(sessions, save, kept.union(&wanted).copied(), first);
+        self.unload(world, sessions, save, budget(), is_needed);
+        Ok(())
     }
 
     /// Whatever has been waiting for a plan that is there now can be asked for again.
@@ -231,7 +273,14 @@ impl Loader {
 
     /// Puts finished chunks into the world. If nobody needs one any more, it is unloaded like all
     /// others.
-    fn collect(&mut self, world: &mut World, sessions: &mut [Session], mut budget: Budget) {
+    fn collect(
+        &mut self,
+        world: &mut World,
+        sessions: &mut [Session],
+        save: &mut Save,
+        mut budget: Budget,
+    ) -> Result<(), SaveError> {
+        let keeps_all = save.about().is_some_and(|about| about.save_all);
         while budget.take()
             && let Some(Finished { job, outcome }) = self.lane.try_next()
         {
@@ -242,19 +291,21 @@ impl Loader {
             let made = match outcome {
                 Outcome::Done(made) => made,
                 Outcome::Cancelled => continue,
-                Outcome::Panicked(reason) => Err(Missing::Failed(failure(at, reason))),
+                Outcome::Panicked(reason) => {
+                    Err(Trouble::Missing(Missing::Failed(failure(at, reason))))
+                }
             };
-            let stored = self.stored.remove(&at);
             match made {
-                Ok(chunk) => {
-                    let origin = match stored {
-                        Some(_) => Origin::Changed,
-                        None => Origin::Made,
-                    };
-                    if let Some(state) = stored.and_then(|stored| stored.state) {
+                Ok((origin, Kept { chunk, state })) => {
+                    if let Some(state) = state {
                         world.memory.put_chunk(at, state);
                     }
                     self.loaded.insert(at, origin);
+                    match origin {
+                        Origin::Changed => save.note_loaded(at),
+                        _ if keeps_all => self.note_changed(at, save),
+                        _ => {}
+                    }
                     // Clients do not need to hear of a new version that is the same.
                     if world.grid.chunk(at) != Some(&chunk) {
                         world.grid.insert(at, chunk);
@@ -263,11 +314,8 @@ impl Loader {
                         }
                     }
                 }
-                Err(Missing::Failed(failure)) => {
-                    assert!(
-                        stored.is_none(),
-                        "a changed chunk cannot be read: {failure}"
-                    );
+                Err(Trouble::Save(error)) => return Err(error),
+                Err(Trouble::Missing(Missing::Failed(failure))) => {
                     self.give_up(at, failure);
                     if self.loaded.remove(&at).is_some() {
                         world.grid.remove(at);
@@ -275,12 +323,13 @@ impl Loader {
                     }
                     note_unavailable(at, sessions);
                 }
-                Err(Missing::Waits(plan)) => {
+                Err(Trouble::Missing(Missing::Waits(plan))) => {
                     self.waiting.insert(at, plan);
                     note_unavailable(at, sessions);
                 }
             }
         }
+        Ok(())
     }
 
     fn give_up(&mut self, at: InSpace<ChunkPos>, failure: Failure) {
@@ -295,17 +344,23 @@ impl Loader {
         }
     }
 
-    /// Starts to make more chunks. What is missing comes first. Players take turns, each with the
-    /// nearest one.
-    fn request(&mut self, sessions: &[Session], first: usize) {
-        let kept: Vec<_> = (self.kept.iter().copied())
+    /// Starts to load more chunks. What is missing comes first, and what is needed in any case
+    /// before that. Players take turns, each with the nearest one.
+    fn request(
+        &mut self,
+        sessions: &[Session],
+        save: &Save,
+        needed: impl Iterator<Item = InSpace<ChunkPos>>,
+        first: usize,
+    ) {
+        let needed: Vec<_> = needed
             .filter(|at| {
                 let is_there = self.loaded.contains_key(at) || self.requested.contains_key(at);
                 !is_there && self.can_load(*at)
             })
             .collect();
-        for at in kept {
-            if !self.submit(at, Priority::Near) {
+        for at in needed {
+            if !self.submit(at, save, Priority::Near) {
                 return;
             }
         }
@@ -324,18 +379,18 @@ impl Loader {
                     true => Priority::Near,
                     false => Priority::Far,
                 };
-                full = full || !self.submit(at, priority);
+                full = full || !self.submit(at, save, priority);
                 !full
             });
             if full {
                 return;
             }
         }
-        self.remake();
+        self.remake(save);
     }
 
     /// Starts to make chunks again that are as an older generator made them.
-    fn remake(&mut self) {
+    fn remake(&mut self, save: &Save) {
         if self.outdated.is_empty() {
             return;
         }
@@ -348,7 +403,7 @@ impl Loader {
                 continue;
             }
             // Even the nearest one is less urgent than one that is missing.
-            if !self.submit(at, Priority::Far) {
+            if !self.submit(at, save, Priority::Far) {
                 self.outdated.insert((distance, at));
                 return;
             }
@@ -357,26 +412,33 @@ impl Loader {
     }
 
     /// Whether there was room for one more job.
-    fn submit(&mut self, at: InSpace<ChunkPos>, priority: Priority) -> bool {
+    fn submit(&mut self, at: InSpace<ChunkPos>, save: &Save, priority: Priority) -> bool {
         if self.waiting.len() + self.requested.len() >= WAITING {
             return false;
         }
         let rules = self.rules.clone();
-        let result = if let Some(stored) = self.stored.get(&at) {
-            let bytes = stored.bytes.clone();
-            self.lane.submit(priority, move |_| {
-                let chunk = Codec::new(rules).read_chunk(&bytes);
-                chunk.map_err(|error| Missing::Failed(failure(at, error.to_string())))
-            })
-        } else {
-            let generate = self.generate.clone();
-            self.lane.submit(priority, move |_| {
-                let chunk = generate(at)?;
-                let checked = rules.check(&chunk);
-                checked.map_err(|error| Missing::Failed(failure(at, error.to_string())))?;
-                Ok(chunk)
-            })
-        };
+        let replaced = self.replaced.clone();
+        let generate = self.generate.clone();
+        let source = save.find(at);
+        let result = self.lane.submit(priority, move |_| {
+            let saved = match source {
+                Source::Kept(chunk) => Some(chunk),
+                Source::Reader(reader) => {
+                    let chunk = save::read_chunk(&reader, at, rules.clone(), &replaced);
+                    chunk.map_err(Trouble::Save)?
+                }
+                Source::Nowhere => None,
+            };
+            if let Some(chunk) = saved {
+                return Ok((Origin::Changed, chunk));
+            }
+            let mut chunk = generate(at).map_err(Trouble::Missing)?;
+            chunk.replace_materials(&replaced);
+            rules.check(&chunk).map_err(|error| {
+                Trouble::Missing(Missing::Failed(failure(at, error.to_string())))
+            })?;
+            Ok((Origin::Made, Kept { chunk, state: None }))
+        });
         // If there is no room, the next tick tries again.
         let Ok(job) = result else {
             return false;
@@ -392,7 +454,7 @@ impl Loader {
         &mut self,
         world: &mut World,
         sessions: &mut [Session],
-        codec: &mut Codec,
+        save: &mut Save,
         mut budget: Budget,
         is_needed: impl Fn(InSpace<ChunkPos>) -> bool,
     ) {
@@ -412,8 +474,8 @@ impl Loader {
                 };
                 let state = world.memory.take_chunk(at);
                 if origin == Origin::Changed {
-                    let bytes = Arc::new(codec.write_chunk(removed.chunk()));
-                    self.stored.insert(at, Stored { bytes, state });
+                    let chunk = removed.chunk().clone();
+                    save.unload(at, Kept { chunk, state });
                 }
                 self.loaded.remove(&at);
                 for session in &mut *sessions {

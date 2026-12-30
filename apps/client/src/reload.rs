@@ -32,7 +32,7 @@ pub struct Loaded {
     pub mods: Mods,
     pub worldgen: Worldgen,
     pub beginning: Beginning,
-    seed: Seed,
+    pub seed: Seed,
     folders: Vec<PathBuf>,
     /// From just before they were read, so that no edit can be missed.
     stamp: Stamp,

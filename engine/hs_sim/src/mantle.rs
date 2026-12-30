@@ -13,7 +13,7 @@ const GRASP: f64 = 0.25;
 /// The way to an edge: first up, then sideways until the middle of the player is above it. The
 /// player is crouched meanwhile.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub(crate) struct Climb {
+pub struct Climb {
     /// The wall is along x, otherwise along z.
     pub along_x: bool,
     /// Where the wall begins on that axis.

@@ -5,15 +5,24 @@
 pub mod land;
 
 use std::{
-    sync::{Arc, Mutex},
+    fs,
+    path::PathBuf,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU32, Ordering},
+    },
     time::Duration,
 };
 
 use glam::DVec3;
-use hs_core::pos::{ChunkPos, InSpace, LocalPos, SpaceId, VoxelPos};
+use hs_core::{
+    pos::{ChunkPos, InSpace, LocalPos, SpaceId, VoxelPos},
+    rng::Seed,
+};
 use hs_mod::{Content, Source};
 use hs_server::{
-    Call, Change, Code, Fault, Handlers, Mods, Server, Settings, Transaction, World, WriteError,
+    About, Call, Change, Code, Fault, Handlers, Mods, Save, Server, Settings, Transaction, World,
+    WriteError,
 };
 use hs_sim::movement::{Abilities, Body, Mover};
 use hs_world::{
@@ -44,6 +53,58 @@ pub const ABILITIES: Abilities = Abilities {
 
 pub fn mover(at: InSpace<DVec3>) -> Mover {
     Mover::new(at.space, Body::new(at.pos), ABILITIES).unwrap()
+}
+
+/// A new world that disappears with the server.
+pub fn save() -> Save {
+    let mut save = Save::temporary().unwrap();
+    save.create(About {
+        seed: Seed(0),
+        max_refined: DEFAULT_MAX_REFINED,
+        save_all: false,
+    });
+    save
+}
+
+/// A folder for a world, which disappears with everything in it.
+pub struct Folder(pub PathBuf);
+
+impl Folder {
+    pub fn new() -> Self {
+        static COUNT: AtomicU32 = AtomicU32::new(0);
+        let number = COUNT.fetch_add(1, Ordering::Relaxed);
+        let name = format!("hs_server-{}-{number}", std::process::id());
+        Self(std::env::temp_dir().join(name))
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A mod that only consists of data. `more` is about how it uses others.
+pub fn source(id: &str, more: &str, data: &str) -> Source {
+    let manifest = format!("id = \"{id}\"\nname = \"{id}\"\nversion = \"1.0.0\"\n{more}");
+    let files = [("mod.toml", manifest), ("data/x.toml", data.to_owned())];
+    Source {
+        folder: format!("mods/{id}"),
+        files: files.map(|(path, text)| (path.to_owned(), text)).into(),
+        ..Source::default()
+    }
+}
+
+pub fn material(name: &str, solid: bool) -> String {
+    format!("[material.{name}]\ncolor = \"#102030\"\nsolid = {solid}\n")
+}
+
+/// A state with one field.
+pub fn state(of: &str, name: &str, kind: &str, default: &str) -> String {
+    format!(
+        "[state.{of}]\nversion = 1\n[state.{of}.fields.{name}]\ntype = \"{kind}\"\n\
+         default = {default}\nvisible = \"server\"\n"
+    )
 }
 
 /// The place in the middle of a chunk.
@@ -85,30 +146,11 @@ pub fn content() -> Arc<Content> {
 
 /// The same with other materials, by number.
 pub fn content_with(materials: &[&str]) -> Arc<Content> {
-    let color = |name: &&str| format!("[material.{name}]\ncolor = \"#000000\"\n");
-    let materials: String = materials.iter().map(color).collect();
-    let state = |of: &str, name: &str| {
-        format!(
-            "[state.{of}]\nversion = 1\n[state.{of}.fields.{name}]\n\
-             type = \"integer\"\ndefault = 0\nvisible = \"server\"\n"
-        )
-    };
-    let data = state("world.all", "count") + &state("player.each", "score");
-    let source = |id: &str| {
-        let manifest = format!("id = \"{id}\"\nname = \"{id}\"\nversion = \"1.0.0\"");
-        let materials = if id == "a" { &materials[..] } else { "" };
-        let files = [
-            ("mod.toml", manifest),
-            ("data/x.toml", data.clone()),
-            ("data/y.toml", materials.to_owned()),
-        ];
-        Source {
-            folder: format!("mods/{id}"),
-            files: files.map(|(path, text)| (path.to_owned(), text)).into(),
-            ..Source::default()
-        }
-    };
-    Arc::new(Content::resolve(vec![source("a"), source("b")]).unwrap())
+    let materials = materials.iter().map(|name| material(name, true));
+    let count = |of, name| state(of, name, "integer", "0");
+    let data = count("world.all", "count") + &count("player.each", "score");
+    let a = materials.collect::<String>() + &data;
+    Arc::new(Content::resolve(vec![source("a", "", &a), source("b", "", &data)]).unwrap())
 }
 
 pub type Run = Box<dyn FnMut(usize, Call<'_>, &mut Transaction) -> Result<(), Fault> + Send>;

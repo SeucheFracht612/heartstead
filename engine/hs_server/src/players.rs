@@ -1,4 +1,4 @@
-//! Everyone who is in the world right now.
+//! Everyone who has ever been in the world.
 
 use std::collections::BTreeMap;
 
@@ -6,38 +6,56 @@ use hs_core::{id::PlayerId, pos::SpaceId};
 use hs_sim::movement::Mover;
 use hs_world::sweep::Aabb;
 
-/// The players who are connected. Whoever leaves is forgotten.
+/// The players who are connected, and what those were like who have gone.
 #[derive(Debug, Default)]
-pub struct Players(BTreeMap<PlayerId, Mover>);
+pub struct Players {
+    here: BTreeMap<PlayerId, Mover>,
+    away: BTreeMap<PlayerId, Mover>,
+}
 
 impl Players {
+    /// `None` if the player is not connected.
     pub fn get(&self, player: PlayerId) -> Option<&Mover> {
-        self.0.get(&player)
+        self.here.get(&player)
     }
 
-    /// Ordered by ID.
+    /// Everyone who is connected, ordered by ID.
     pub fn iter(&self) -> impl Iterator<Item = (PlayerId, &Mover)> {
-        self.0.iter().map(|(player, mover)| (*player, mover))
+        self.here.iter().map(|(player, mover)| (*player, mover))
     }
 
     /// Whether a part of any player is in there.
     pub fn are_in(&self, space: SpaceId, place: &Aabb) -> bool {
-        (self.0.values()).any(|mover| mover.space() == space && mover.bounds().overlaps(place))
+        (self.here.values()).any(|mover| mover.space() == space && mover.bounds().overlaps(place))
+    }
+
+    /// Everyone who has gone, ordered by ID.
+    pub fn away(&self) -> impl Iterator<Item = (PlayerId, &Mover)> {
+        self.away.iter().map(|(player, mover)| (*player, mover))
+    }
+
+    /// Somebody who has gone, as they were at that moment.
+    pub fn find_away(&self, player: PlayerId) -> Option<&Mover> {
+        self.away.get(&player)
     }
 
     pub(crate) fn get_mut(&mut self, player: PlayerId) -> Option<&mut Mover> {
-        self.0.get_mut(&player)
+        self.here.get_mut(&player)
     }
 
-    pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = &mut Mover> {
-        self.0.values_mut()
+    /// Also those who have gone.
+    pub(crate) fn all_mut(&mut self) -> impl Iterator<Item = &mut Mover> {
+        self.here.values_mut().chain(self.away.values_mut())
     }
 
     pub(crate) fn insert(&mut self, player: PlayerId, mover: Mover) {
-        self.0.insert(player, mover);
+        self.away.remove(&player);
+        self.here.insert(player, mover);
     }
 
-    pub(crate) fn remove(&mut self, player: PlayerId) {
-        self.0.remove(&player);
+    pub(crate) fn leave(&mut self, player: PlayerId) {
+        if let Some(mover) = self.here.remove(&player) {
+            self.away.insert(player, mover);
+        }
     }
 }

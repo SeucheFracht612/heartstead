@@ -132,7 +132,7 @@ fn each_reason_for_missing_chunks_is_there_once(lines: &Heard<String>) {
     // One thread, so that they come in the same order as they were asked for.
     let pool = JobPool::new(1, 1000).unwrap();
     let mut server = server(patient(), mods(vec![]));
-    server.load_with(&pool, bad(2));
+    server.load_with(&pool, common::save(), bad(2));
     server.keep_loaded((1..=200).map(chunk).collect());
     let until_all_failed = |server: &mut Server| {
         let end = Instant::now() + Duration::from_secs(20);

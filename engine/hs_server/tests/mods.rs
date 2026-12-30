@@ -689,7 +689,7 @@ fn new_mods_can_bring_new_materials() {
     let pool = JobPool::new(1, 100).unwrap();
     let mut server = server(patient(), mods(vec![]));
     // Everything far away consists of it.
-    server.load_with(&pool, |at| {
+    server.load_with(&pool, common::save(), |at| {
         let material = if at.pos.x() < 9 { STONE } else { NEW };
         Ok(Chunk::uniform(material))
     });

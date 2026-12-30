@@ -180,6 +180,7 @@ impl Client {
                 mistake: None,
                 mods: vec![],
                 unmade: Unmade::default(),
+                saved: None,
                 overlay: true,
                 borders: Borders::None,
                 vsync: true,
@@ -422,6 +423,7 @@ impl Client {
         Report {
             mods: self.view.mods,
             unmade: self.view.unmade,
+            saved: self.view.saved,
         } = self.game.report();
         let steps = self.game.advance(seconds, self.movement());
         if steps > 0 {

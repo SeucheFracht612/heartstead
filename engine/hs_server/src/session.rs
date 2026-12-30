@@ -68,6 +68,9 @@ pub enum End {
     Steps(#[from] BadSteps),
     #[error("the number of a command was not the next one")]
     Number,
+    /// The server has stopped.
+    #[error("{0}")]
+    Broken(String),
 }
 
 impl Session {

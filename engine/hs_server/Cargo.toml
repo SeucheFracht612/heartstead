@@ -15,14 +15,20 @@ glam.workspace = true
 hs_core.workspace = true
 hs_mod.workspace = true
 hs_net.workspace = true
+hs_persist.workspace = true
 hs_sim.workspace = true
 hs_world.workspace = true
+postcard.workspace = true
 semver = { workspace = true, optional = true }
+serde.workspace = true
+serde_bytes.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 wasmtime = { workspace = true, optional = true }
+zstd.workspace = true
 
 [dev-dependencies]
+rusqlite.workspace = true
 xtask = { path = "../../xtask" }
 
 [lints]

@@ -18,7 +18,7 @@ use crate::transaction::World;
 /// How far the ground can be from where the generator says that the world begins, in metres.
 const MAX_WAY: i64 = 256;
 /// How far from the beginning somebody can appear, in metres along x and z.
-const RADIUS: i64 = 8;
+pub(crate) const RADIUS: i64 = 8;
 /// The same, up and down.
 const HEIGHT: i64 = 16;
 
@@ -130,7 +130,7 @@ fn is_free(grid: &Grid, at: DVec3, abilities: &Abilities) -> bool {
 }
 
 /// All chunks that somebody can touch who goes this far from there.
-fn around(at: DVec3, radius: i64, height: i64, abilities: &Abilities) -> Vec<ChunkPos> {
+pub(crate) fn around(at: DVec3, radius: i64, height: i64, abilities: &Abilities) -> Vec<ChunkPos> {
     let way = DVec3::new(radius as f64, height as f64, radius as f64);
     let body = body(at, abilities);
     let size = CHUNK_SIZE as f64;

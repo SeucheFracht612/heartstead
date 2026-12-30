@@ -265,6 +265,17 @@ impl Mods {
         }
     }
 
+    /// These changes are told before all others.
+    pub fn resume(&mut self, mut waiting: Vec<Change>) {
+        waiting.extend(self.waiting.drain(..));
+        self.waiting = waiting.into();
+    }
+
+    /// Everything that mods still have to hear of.
+    pub fn waiting(&self) -> impl ExactSizeIterator<Item = &Change> {
+        self.waiting.iter()
+    }
+
     /// From now on, everything counts for a new tick.
     pub fn begin_tick(&mut self) {
         /// About a second.

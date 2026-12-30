@@ -1349,13 +1349,19 @@ dependencies = [
  "hs_core",
  "hs_mod",
  "hs_net",
+ "hs_persist",
  "hs_sim",
  "hs_world",
+ "postcard",
+ "rusqlite",
  "semver",
+ "serde",
+ "serde_bytes",
  "thiserror 2.0.27",
  "tracing",
  "wasmtime",
  "xtask",
+ "zstd",
 ]
 
 [[package]]

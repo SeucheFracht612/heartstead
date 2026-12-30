@@ -2,7 +2,7 @@
 
 use hs_core::id::Name;
 
-use crate::state::Owner;
+use crate::{resolve::AIR, state::Owner};
 
 /// Every material and field that a world has ever had, by number. Both lists only ever grow.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -10,6 +10,14 @@ pub struct Numbers {
     /// The first one is air. Empty for a new world.
     pub materials: Vec<KnownMaterial>,
     pub fields: Vec<KnownField>,
+}
+
+impl Numbers {
+    /// Whether a world can have these.
+    pub fn is_possible(&self) -> bool {
+        let first = self.materials.first();
+        first.is_none_or(|first| first.name.as_str() == AIR)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
