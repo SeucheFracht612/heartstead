@@ -113,7 +113,7 @@ heartstead/
 │   ├── hs_objects/             # PlacementWorld, occupancy, EntityWorld, ItemStore, AssemblyWorld
 │   ├── hs_sim/                 # Movement, light, enclosure, activity tiers, processes, events, physics, queries
 │   ├── hs_mod/                 # Content discovery, provenance DB, Wasmtime + WIT host
-│   ├── hs_persist/             # World database, migrations, MissingPrototypeObject
+│   ├── hs_persist/             # The database of a world: records, checksums, saving in the background
 │   ├── hs_net/                 # Message framing, in-memory & QUIC transports
 │   ├── hs_server/              # Tick loop, transactions, interest, replication
 │   ├── hs_client/              # Replica, prediction, streaming, client mod host

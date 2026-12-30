@@ -134,6 +134,8 @@ server         never leaves the server
 
 The engine stores, saves, replicates, and inspects state from this declaration. A raw-bytes field type exists as an escape hatch and is always `server`. Voxels without state allocate nothing. State belonging to a missing mod is preserved untouched (12.4).
 
+The state of a voxel belongs to its material: it is gone as soon as the voxel gets another one. A chunk can have at most 1 MiB of it.
+
 ---
 
 ## 5. Objects, Entities, Items, and Assemblies
@@ -373,8 +375,9 @@ All lasting mod state lives in engine stores (4.1). Wasm memory is only a cache,
 ### 11.5 Content pipeline & compatibility
 
 - Content loads in deterministic stages: `discovery -> dependency/order resolution -> schema & semantic validation -> data patches & provenance trace -> asset/shader cooking -> Wasm component instantiation -> save migration hooks`.
-- The resolved prototype database is immutable for a world session and records per-field provenance for debugging and conflict inspection. During development, hot reload replaces the whole database and all mod code at a tick boundary. Materials keep their runtime numbers, new ones are added at the end, and one that disappeared needs a restart.
+- The resolved prototype database is immutable for a world session and records per-field provenance for debugging and conflict inspection. During development, hot reload replaces the whole database and all mod code at a tick boundary. Materials keep their runtime numbers, new ones are added at the end, and one that disappeared becomes a placeholder (12.4). Merging or renaming a material needs a restart.
 - **Merging:** any mod that lists both can declare that one material is another one. Its name then means the remaining material everywhere, in data and in code. Values of the remaining one win, and gaps are filled from the merged one. The engine reports materials that probably exist twice.
+- **Renaming:** a mod can say which name one of its materials had before. Existing worlds then have the new one.
 - Multiplayer handshakes verify compatible mod sets, versions, and content fingerprints before session join. Players install mods themselves; downloading them from a server is out of scope for now, because it is a security project of its own.
 
 ### 11.6 Mod SDK
@@ -388,23 +391,29 @@ All lasting mod state lives in engine stores (4.1). Wasm memory is only a cache,
 ### 12.1 One transactional database
 
 - Each world is one SQLite database. A save is **one transaction across every store**, so a crash leaves either the previous save or the new one, never a mixture.
-- Only changed records are written. Snapshots are taken from immutable views and written on a background thread.
-- It stores: world metadata (seed, `world_time`, config), the active mod set and content hashes, a table mapping stable namespaced IDs to compact save-local numbers, modified chunks, objects, entities, items, assemblies, scheduled events and processes, per-mod world state, and player profiles.
+- Only changed records are written. Snapshots are taken from immutable views and written on a background thread, every ten seconds and at the end.
+- Each world has its own list of mods. A mod that is installed later has to be added to it.
+- It stores: world metadata (seed, `world_time`, config), the active mod set with its versions, a table mapping stable namespaced IDs to compact save-local numbers, modified chunks, objects, entities, items, assemblies, scheduled events and processes, changes that mods have not been told about yet, per-mod world state, and player profiles.
+- Materials and fields of mods have the same numbers in the save and in the running game. A number is never used for something else.
+- If a save cannot be written, the server ends with the reason. A server that has crashed never saves.
 
 ### 12.2 Saves do not depend on today's generator
 
 - Unmodified chunks are not saved. They are regenerated.
 - A **modified chunk is saved whole**, including its generated objects, and never as a delta against generated terrain.
-- The save stores **a copy of the generator component** it was created with and keeps using it. A mod update does not change an existing world's terrain unless someone explicitly upgrades the world.
+- The save stores **a copy of the generator component** it was created with, together with the answers that it got when it started, and keeps using it. A mod update does not change an existing world's terrain unless someone explicitly upgrades the world. Then, everything that nobody has changed is made again.
+- A world can also save every chunk that somebody has seen. Then, an upgrade only affects places where nobody has been.
 
 ### 12.3 Format rules
 
-- Records carry version headers and checksums. Schemas have explicit migrations.
+- Records carry version headers and checksums. Schemas have explicit migrations. Values that a field can no longer have stay in the save until something else is written there.
 - **Derived data is disposable:** Visual meshes, collision shapes, light, enclosed volumes, and spatial acceleration structures are never treated as authoritative save state.
 
 ### 12.4 Missing prototypes
 
-If a mod is removed or fails to load, unknown materials, items, objects, entities, or assemblies are preserved as `MissingPrototypeObject` placeholders retaining their original namespaced ID and payload—never silently deleted or reinterpreted.
+If a mod is removed or fails to load, unknown materials, items, objects, entities, or assemblies are preserved as `MissingPrototypeObject` placeholders retaining their original namespaced ID and payload—never silently deleted or reinterpreted. Materials keep their number and whether they are solid, and look like something is missing.
+
+A mod that is on the world's list but not installed is an error. Taking it out is an explicit step.
 
 ---
 
@@ -500,6 +509,8 @@ Recorded so they are not reopened by accident. "Old engine" means measurements f
 - **Lazy process rules (8.3).** v0.3 capped catch-up work and evaluated on inspection and saving. Results could then depend on the budget, or on how often someone looked.
 - **State schemas (4.1).** The engine cannot strip private fields from, or inspect, bytes it cannot read.
 - **SQLite over region files (12.1).** Several files cannot be replaced atomically together, so a crash could duplicate or delete items. The usual answer is a custom journal; the old engine had one, and a full checkpoint of 16,384 chunk records took about 48 seconds. `redb` was the pure-Rust alternative, but it has already dropped support for an older file format, while SQLite commits to its format through 2050.
+- **One list of numbers for the save and the game (12.1).** With names in every chunk, or with other numbers in memory, each chunk would have to be translated, and the stored generator would still use the old numbers.
+- **The position of a chunk is a separate index (12.1).** As the key of the table itself, it made the file 1.7 times as large, and reading 6 times as slow, because the records are too large for it.
 - **Coordinate limit (2.1).** Checked arithmetic at every step is slow and easy to forget, and squared distances overflow long before positions do. Reaching the limit at 5 m/s takes over three years.
 - **Bit-packed bricks over sparse lists (3.2).** A sparse list at two bytes per entry is larger than a full two-material brick once 6.25% of cells differ, which burrows and chiselled blocks pass at once.
 - **Refinement cap (3.2).** One fully refined chunk would hold 134 million microvoxels.

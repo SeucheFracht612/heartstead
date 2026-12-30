@@ -138,7 +138,7 @@ Stacks, containers, slots, transfers and dropped items (§5.4).
 **Done when:** a randomized test of thousands of transfers, failures and crashes never creates or loses an item.
 
 ### 14. Time and processes
-Scheduled events, lazy processes, and active, background and suspended areas (§8).
+Scheduled events, lazy processes, and active, background and suspended areas (§8). Mods can convert values that an older version of them has saved.
 **Done when:** a test machine produces the same output whether watched, ignored, unloaded or restarted midway.
 
 ### 15. Assemblies and ports
@@ -154,7 +154,7 @@ Sun and block light, sky exposure, and the enclosure service (§6).
 ## E. A client worth playing on
 
 ### 17. Client mods, input and UI
-Client-side mod components, rebindable named actions, widgets, layout and text (§11.2, §13.4), and a screen to choose the mods of a world.
+Client-side mod components, rebindable named actions, widgets, layout and text (§11.2, §13.4), and a screen to create worlds and to choose their mods, which also asks about new land.
 **Done when:** the sandbox chest has a working screen written entirely as a mod.
 
 ### 18. Models, animation and plants
