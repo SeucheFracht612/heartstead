@@ -46,3 +46,8 @@ required-features = ["wasm"]
 name = "mods"
 harness = false
 required-features = ["wasm"]
+
+[[bench]]
+name = "saving"
+harness = false
+required-features = ["wasm"]
