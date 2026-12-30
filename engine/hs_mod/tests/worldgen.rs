@@ -1406,6 +1406,29 @@ struct Curious {
     changes: Option<AtomicU32>,
 }
 
+/// Gets how often the generator has started before.
+type Ask = fn(u32, &mut Questions) -> Result<(), String>;
+
+/// Asks what this says.
+struct Asking {
+    ask: Ask,
+    starts: AtomicU32,
+}
+
+impl Code for Asking {
+    fn start(&self, seed: Seed, mut questions: Questions) -> (Questions, Result<Started, String>) {
+        let count = self.starts.fetch_add(1, Ordering::Relaxed);
+        match (self.ask)(count, &mut questions) {
+            Ok(()) => Listener(Arc::default()).start(seed, questions),
+            Err(why) => (questions, Err(why)),
+        }
+    }
+
+    fn content(&self) -> &[u8] {
+        &[]
+    }
+}
+
 impl Code for Curious {
     fn start(&self, seed: Seed, mut questions: Questions) -> (Questions, Result<Started, String>) {
         let mut ask = || {
@@ -1546,6 +1569,79 @@ fn a_generator_has_to_want_the_same_every_time() {
         why(0),
         "mods/c/world: `terrain0`: it is not the same each time it starts"
     );
+}
+
+#[test]
+fn a_generator_has_to_ask_the_same_every_time() {
+    let second = |ask: Ask| {
+        let code: Box<dyn Code> = Box::new(Asking {
+            ask,
+            starts: AtomicU32::new(0),
+        });
+        let settings = Settings {
+            reuse: false,
+            ..Settings::default()
+        };
+        let worldgen = Worldgen::new(&content(&["c"]), Seed(1), settings, [(0, code)]).unwrap();
+        let mut made = [0, 1].map(|x| worldgen.chunk(ChunkPos::new(x, 0, 0).unwrap()));
+        assert!(made[0].is_ok());
+        let made = std::mem::replace(&mut made[1], Ok(Chunk::uniform(MaterialId::AIR)));
+        made.map(drop).map_err(|failure| failure.what.to_string())
+    };
+    let same = second(|_, questions| {
+        questions.material("c:stone")?;
+        // A wrong question is one, too, and nobody has to care about the answer.
+        let _ = questions.has("x");
+        questions.has("c").map(drop)
+    });
+    assert_eq!(same, Ok(()));
+    let not_the_same = "mods/c/world: `terrain0`: it is not the same each time it starts";
+    let others: [Ask; 5] = [
+        |count, questions| {
+            questions
+                .material(["c:stone", "c:dirt"][count as usize])
+                .map(drop)
+        },
+        |count, questions| match count {
+            0 => questions.material("c:stone").map(drop),
+            _ => questions.has("c").map(drop),
+        },
+        |count, questions| (count..1).try_for_each(|_| questions.has("c").map(drop)),
+        |count, questions| (0..count).try_for_each(|_| questions.has("c").map(drop)),
+        |count, questions| {
+            let kind = [PlainKind::Number, PlainKind::Text][count as usize];
+            let _ = questions.property("c:hardness", kind);
+            Ok(())
+        },
+    ];
+    for other in others {
+        assert_eq!(second(other), Err(not_the_same.to_owned()));
+    }
+    let refused = second(|count, _| match count {
+        0 => Ok(()),
+        _ => Err("not today".to_owned()),
+    });
+    let why = "mods/c/world: `terrain0`: it does not start again: not today";
+    assert_eq!(refused, Err(why.to_owned()));
+}
+
+/// Worlds keep everything that it got.
+#[test]
+fn a_generator_can_only_ask_for_so_much() {
+    let code: Box<dyn Code> = Box::new(Asking {
+        ask: |_, questions| {
+            let name = "x".repeat(1 << 20);
+            for _ in 0..100 {
+                let _ = questions.has(&name);
+            }
+            Ok(())
+        },
+        starts: AtomicU32::new(0),
+    });
+    let content = content(&["c"]);
+    let worldgen = Worldgen::new(&content, Seed(1), Settings::default(), [(0, code)]);
+    let why = "mods/c/world: it asks for more than 64 MiB about the mods when it starts";
+    assert_eq!(worldgen.map(drop).unwrap_err().to_string(), why);
 }
 
 #[test]

@@ -3,7 +3,10 @@
 use std::{path::Path, sync::Arc, thread};
 
 use heartstead::{prelude::Seed, worldgen::testing::World};
-use hs_mod::{Content, worldgen::Settings};
+use hs_mod::{
+    Content,
+    worldgen::{Settings, Worldgen},
+};
 use sandbox_world::Sandbox;
 use world_tool::check::{Extent, check, hash};
 
@@ -29,6 +32,13 @@ fn the_sandbox_is_the_same_everywhere_and_in_every_way() {
         let is_normal = usage.most > 0 && usage.most < usage.limit / 2;
         assert!(is_normal && usage.calls > 0, "{usage:?}");
     }
+
+    // From what a world keeps, without the mods.
+    let settings = Settings::default();
+    let kept = Worldgen::load(&content, Seed(SEED), settings);
+    let kept = Worldgen::from_stored(kept.unwrap().stored(), Seed(SEED), settings);
+    let kept = hash(&kept.unwrap(), Seed(SEED), extent);
+    assert_eq!(kept, findings.hash, "a world cannot keep its land");
 
     // Without a sandbox around it, and compiled by somebody else.
     let native = World::<Sandbox>::with(mods, "sandbox", SEED);

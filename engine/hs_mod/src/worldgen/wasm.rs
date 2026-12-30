@@ -10,8 +10,9 @@ use hs_world::material::MaterialId;
 use wasmtime::{Store, component::Linker};
 
 use super::{
-    Area, Code, Fault, FeatureKind, Halted, Handlers, Limits, NOT_AT_THE_START, NOT_YET, PlanKind,
-    Questions, Running, Settings, Solids, Started, Work, Worldgen,
+    Area, Code, Fault, FeatureKind, Halted, Handlers, Limits, NOT_AT_THE_START, NOT_YET,
+    NewGenerator, PlanKind, Questions, Running, Settings, Solids, Started, StoredWorldgen, Work,
+    Worldgen,
 };
 use crate::{
     access::{Plain, PlainKind},
@@ -79,6 +80,13 @@ struct Sandboxed {
     limits: Limits,
 }
 
+/// Makes generators out of files.
+struct Compiler {
+    runtime: Runtime,
+    linker: Linker<InMod>,
+    limits: Limits,
+}
+
 struct Copy {
     runtime: Runtime,
     limits: Limits,
@@ -86,10 +94,8 @@ struct Copy {
     code: WorldMod,
 }
 
-impl Worldgen {
-    /// Loads the generators of all mods, and starts them. Reports everything that is wrong with
-    /// any of them.
-    pub fn load(content: &Arc<Content>, seed: Seed, settings: Settings) -> Result<Self, Problems> {
+impl Compiler {
+    fn new(settings: Settings) -> Self {
         let no_number = match settings.same_nan {
             true => NoNumber::Same,
             false => NoNumber::AsItComes,
@@ -97,8 +103,33 @@ impl Worldgen {
         let runtime = Runtime::new(no_number);
         let mut linker = Linker::new(runtime.engine());
         link(&mut linker).expect("the interface has everything that is linked");
+        Self {
+            runtime,
+            linker,
+            limits: settings.limits,
+        }
+    }
+
+    fn compile(&self, bytes: Arc<[u8]>) -> Result<Box<dyn Code>, String> {
+        let component = self.runtime.compile(&bytes, &INTERFACE)?;
+        let program = self.linker.instantiate_pre(&component);
+        let program = program.and_then(WorldModPre::new);
+        Ok(Box::new(Sandboxed {
+            runtime: self.runtime.clone(),
+            program: program.map_err(|error| format!("the code does not fit: {error:#}"))?,
+            bytes,
+            limits: self.limits,
+        }))
+    }
+}
+
+impl Worldgen {
+    /// Loads the generators of all mods, and starts them. Reports everything that is wrong with
+    /// any of them.
+    pub fn load(content: &Arc<Content>, seed: Seed, settings: Settings) -> Result<Self, Problems> {
+        let compiler = Compiler::new(settings);
         let report = Report::default();
-        let mut codes: Vec<(usize, Box<dyn Code>)> = vec![];
+        let mut codes = vec![];
         for (by, one) in content.mods().iter().enumerate() {
             let bytes = match &one.world {
                 Module::None => continue,
@@ -110,26 +141,39 @@ impl Worldgen {
                 }
                 Module::Built(bytes) => bytes.clone(),
             };
-            let program = runtime.compile(&bytes, &INTERFACE).and_then(|component| {
-                let program = linker.instantiate_pre(&component);
-                let program = program.and_then(WorldModPre::new);
-                program.map_err(|error| format!("the code does not fit: {error:#}"))
-            });
-            match program {
-                Ok(program) => {
-                    let code = Sandboxed {
-                        runtime: runtime.clone(),
-                        program,
-                        bytes,
-                        limits: settings.limits,
-                    };
-                    codes.push((by, Box::new(code)));
-                }
+            match compiler.compile(bytes) {
+                Ok(code) => codes.push((by, code)),
                 Err(why) => report.about(&format!("{}/{BUILT_WORLD}", one.folder), why),
             }
         }
         report.check()?;
         Self::new(content, seed, settings, codes)
+    }
+
+    /// Goes on with generators that a world has kept. With the same seed, they make the same land
+    /// as before, whatever has happened to the mods.
+    pub fn from_stored(
+        stored: StoredWorldgen,
+        seed: Seed,
+        settings: Settings,
+    ) -> Result<Self, Problems> {
+        let compiler = Compiler::new(settings);
+        let report = Report::default();
+        let mut codes = vec![];
+        for one in stored.generators {
+            let name = format!("`{}` as this world keeps it", one.mod_id);
+            match compiler.compile(one.code) {
+                Ok(code) => codes.push(NewGenerator {
+                    name,
+                    mod_id: one.mod_id,
+                    code,
+                    questions: Questions::again(one.asked),
+                }),
+                Err(why) => report.about(&name, why),
+            }
+        }
+        report.check()?;
+        Self::start(seed, settings, stored.materials, codes)
     }
 }
 

@@ -22,7 +22,7 @@ use hs_core::{
 };
 use hs_mod::{
     Content, Module, Source,
-    worldgen::{Code, Limits, Settings, Solids, Worldgen},
+    worldgen::{Asked, Code, Limits, Settings, Solids, StoredWorldgen, Worldgen},
 };
 use lands::Lands;
 
@@ -151,6 +151,64 @@ fn a_generator_does_the_same_natively_and_in_a_sandbox() {
     });
     let (mixed, refined) = (mixed.into_inner(), refined.into_inner());
     assert!(mixed > 40 && refined > 100, "{mixed} and {refined}");
+}
+
+/// A world keeps its generators, so that it needs nothing of the mods to make its land.
+#[test]
+fn a_stored_generator_makes_the_same_land() {
+    for_seeds(16, |seed, rng| {
+        let first = load("nothing", seed, SMALL).unwrap();
+        let stored = first.stored();
+        let again = Worldgen::from_stored(stored.clone(), Seed(seed), SMALL).unwrap();
+        assert!(again.makes_same_as(&first));
+        assert_eq!(again.stored(), stored);
+        assert_eq!(again.beginning(), first.beginning());
+        for _ in 0..4 {
+            let at = somewhere(rng);
+            assert_eq!(again.chunk(at).unwrap(), first.chunk(at).unwrap());
+        }
+    });
+}
+
+#[test]
+fn a_stored_generator_that_does_not_work_any_more_is_explained() {
+    let stored = load("nothing", 1, SMALL).unwrap().stored();
+    let load = |change: &dyn Fn(&mut StoredWorldgen)| {
+        let mut stored = stored.clone();
+        change(&mut stored);
+        let loaded = Worldgen::from_stored(stored, Seed(1), SMALL);
+        loaded.map_err(|problems| problems.to_string())
+    };
+    let who = "`lands` as this world keeps it: ";
+    let why = load(&|stored| stored.generators[0].code = [1, 2, 3].into());
+    let why = why.map(drop).unwrap_err();
+    assert!(why.starts_with(who), "{why}");
+    let same = format!("{who}it is not the same each time it starts");
+    // One question less than it asks, one more, and another one.
+    let changes: [fn(&mut Vec<Asked>); 3] = [
+        |asked| drop(asked.pop()),
+        |asked| asked.push(asked[0].clone()),
+        |asked| asked.swap(1, 2),
+    ];
+    for change in changes {
+        let why = load(&|stored| {
+            let mut asked = stored.generators[0].asked.to_vec();
+            change(&mut asked);
+            stored.generators[0].asked = asked.into();
+        });
+        assert_eq!(why.map(drop).unwrap_err(), same);
+    }
+    let why = load(&|stored| stored.generators.clear());
+    let expected = "all mods: nobody makes any terrain, so there is no world";
+    assert_eq!(why.map(drop).unwrap_err(), expected);
+
+    // Materials that came later do not exist for it, even if there are some with these numbers.
+    let fewer = load(&|stored| stored.materials = 2).unwrap();
+    let why = fewer
+        .terrain(ChunkPos::new(0, -30, 0).unwrap())
+        .unwrap_err();
+    let expected = format!("{who}`Lands::ground`: it uses a material that does not exist");
+    assert!(why.what.starts_with(&expected), "{}", why.what);
 }
 
 #[test]

@@ -11,7 +11,6 @@
 
 use std::{
     fmt,
-    hash::Hasher,
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -19,7 +18,6 @@ use std::{
 };
 
 use hs_core::{
-    hash::FixedHasher,
     pos::{CHUNK_SIZE, ChunkPos, VoxelPos},
     rng::Seed,
 };
@@ -52,6 +50,9 @@ pub const MAX_LOOKS: u32 = CHUNK_SIZE as u32;
 const PLAN_SIZES: (u32, u32) = (32, 1 << 20);
 /// How many functions of each kind a mod can have.
 const MAX_FUNCTIONS: usize = 64;
+/// How much a generator can ask for when it starts, in bytes. Worlds keep all of it.
+const MAX_ASKED: usize = 64 << 20;
+const NOT_THE_SAME: &str = "it is not the same each time it starts";
 /// The coarsest terrain, in metres per sample.
 const MAX_STEP: i64 = 256;
 
@@ -126,21 +127,62 @@ pub struct Handlers {
     pub beginning: Option<String>,
 }
 
+/// A question of a generator with its answer.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Asked {
+    Material(String, Result<MaterialId, String>),
+    /// Whether this mod is there.
+    Mod(String, Result<bool, String>),
+    /// The values of a property, by the number of the material.
+    Property(String, PlainKind, Result<Vec<Option<Plain>>, String>),
+}
+
 /// What a generator can ask when it starts, and only then. So everything that it knows about the
 /// other mods is known as well.
 #[derive(Debug)]
 pub struct Questions {
-    lookup: Lookup,
-    /// Stands for every question with its answer.
-    asked: FixedHasher,
+    answers: Answers,
+    /// Why it cannot start, whatever it makes of the answers.
+    problem: Option<String>,
+}
+
+/// Where they come from.
+#[derive(Debug)]
+enum Answers {
+    /// From the mods, for the first copy.
+    Mods {
+        lookup: Lookup,
+        asked: Vec<Asked>,
+        /// How much that is.
+        bytes: usize,
+    },
+    /// The same ones as before, for every other copy.
+    Before { asked: Arc<[Asked]>, next: usize },
+}
+
+/// Generators as they were when a world was made. Nothing else is needed to make its land.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StoredWorldgen {
+    /// How many materials there were, including air.
+    pub materials: usize,
+    /// In the order in which they work.
+    pub generators: Vec<StoredGenerator>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct StoredGenerator {
+    pub mod_id: String,
+    pub code: Arc<[u8]>,
+    /// Everything that it asked, in this order.
+    pub asked: Arc<[Asked]>,
 }
 
 /// A generator, which can be started any number of times.
 pub trait Code: Send + Sync {
     /// Starts a new copy with nothing in its memory. Fails in words for the author of the mod.
     ///
-    /// The same code always has to want the same and to ask the same. It hands back the questions,
-    /// whatever happens.
+    /// The same code always has to want the same and to ask the same, in the same order. It hands
+    /// back the questions, whatever happens.
     fn start(&self, seed: Seed, questions: Questions) -> (Questions, Result<Started, String>);
 
     /// Two generators are the same if this is the same.
@@ -235,13 +277,13 @@ struct PlanKey {
 }
 
 struct Generator {
-    /// Such as "mods/a/world".
+    /// For messages, such as "mods/a/world".
     name: String,
+    mod_id: String,
     code: Box<dyn Code>,
     handlers: Arc<Handlers>,
-    lookup: Lookup,
-    /// Stands for everything that it has asked, and for the answers.
-    asked: u64,
+    /// What the first copy has asked. All others get the same answers.
+    asked: Arc<[Asked]>,
     /// Copies that wait for work. There are never more than have worked at the same time.
     idle: Mutex<Vec<Box<dyn Running>>>,
     /// By kind and place.
@@ -260,6 +302,14 @@ enum Stage {
     Terrain,
     Features,
     Beginning,
+}
+
+/// A generator before its first start.
+struct NewGenerator {
+    name: String,
+    mod_id: String,
+    code: Box<dyn Code>,
+    questions: Questions,
 }
 
 /// One function of one generator.
@@ -344,32 +394,121 @@ impl Stage {
     }
 }
 
+impl Asked {
+    /// How much memory it takes, more or less.
+    fn bytes(&self) -> usize {
+        let more = |value: &Option<Plain>| match value {
+            Some(Plain::Text(text)) => text.len(),
+            Some(Plain::Bytes(bytes)) => bytes.len(),
+            _ => 0,
+        };
+        size_of::<Self>()
+            + match self {
+                Self::Material(name, _) | Self::Mod(name, _) => name.len(),
+                Self::Property(name, _, answer) => {
+                    let values = answer.as_deref().unwrap_or_default();
+                    name.len() + size_of_val(values) + values.iter().map(more).sum::<usize>()
+                }
+            }
+    }
+}
+
 impl Questions {
-    fn note<T: fmt::Debug>(
+    /// About the mods as they are now.
+    fn new(lookup: Lookup) -> Self {
+        Self {
+            answers: Answers::Mods {
+                lookup,
+                asked: vec![],
+                bytes: 0,
+            },
+            problem: None,
+        }
+    }
+
+    /// Only these, in the same order.
+    fn again(asked: Arc<[Asked]>) -> Self {
+        Self {
+            answers: Answers::Before { asked, next: 0 },
+            problem: None,
+        }
+    }
+
+    /// `answer` is for the first copy. `find` recognizes the same question and has its answer.
+    fn ask<T>(
         &mut self,
-        question: impl fmt::Debug,
-        answer: Result<T, String>,
+        answer: impl FnOnce(&Lookup) -> Asked,
+        find: impl Fn(&Asked) -> Option<Result<T, String>>,
     ) -> Result<T, String> {
-        self.asked
-            .write(format!("{question:?}: {answer:?}").as_bytes());
-        answer
+        let problem = match &mut self.answers {
+            Answers::Mods {
+                lookup,
+                asked,
+                bytes,
+            } => {
+                let new = answer(lookup);
+                *bytes += new.bytes();
+                if *bytes <= MAX_ASKED {
+                    let answer = find(&new).expect("it is the same question");
+                    asked.push(new);
+                    return answer;
+                }
+                let most = MAX_ASKED >> 20;
+                format!("it asks for more than {most} MiB about the mods when it starts")
+            }
+            Answers::Before { asked, next } => {
+                if let Some(answer) = asked.get(*next).and_then(find) {
+                    *next += 1;
+                    return answer;
+                }
+                NOT_THE_SAME.to_owned()
+            }
+        };
+        self.problem = Some(problem.clone());
+        Err(problem)
     }
 
     pub fn material(&mut self, name: &str) -> Result<MaterialId, String> {
-        let answer = self.lookup.material(name);
-        self.note(("material", name), answer)
+        self.ask(
+            |lookup| Asked::Material(name.to_owned(), lookup.material(name)),
+            |asked| match asked {
+                Asked::Material(other, answer) if other == name => Some(answer.clone()),
+                _ => None,
+            },
+        )
     }
 
     /// Whether a mod is there.
     pub fn has(&mut self, id: &str) -> Result<bool, String> {
-        let answer = self.lookup.has(id);
-        self.note(("mod", id), answer)
+        self.ask(
+            |lookup| Asked::Mod(id.to_owned(), lookup.has(id)),
+            |asked| match asked {
+                Asked::Mod(other, answer) if other == id => Some(answer.clone()),
+                _ => None,
+            },
+        )
     }
 
     /// The values of a property, by the number of the material.
     pub fn property(&mut self, name: &str, kind: PlainKind) -> Result<Vec<Option<Plain>>, String> {
-        let answer = self.lookup.property(name, kind);
-        self.note(("property", name, kind), answer)
+        self.ask(
+            |lookup| Asked::Property(name.to_owned(), kind, lookup.property(name, kind)),
+            |asked| match asked {
+                Asked::Property(other, also, answer) if other == name && *also == kind => {
+                    Some(answer.clone())
+                }
+                _ => None,
+            },
+        )
+    }
+
+    /// Everything that was asked. Fails if that is not the same as before.
+    fn finish(self) -> Result<Arc<[Asked]>, String> {
+        match self.answers {
+            Answers::Mods { asked, .. } => Ok(asked.into()),
+            Answers::Before { asked, next } if next == asked.len() => Ok(asked),
+            Answers::Before { .. } => Err(NOT_THE_SAME.to_owned()),
+        }
     }
 }
 
@@ -382,27 +521,50 @@ impl Worldgen {
         settings: Settings,
         codes: impl IntoIterator<Item = (usize, Box<dyn Code>)>,
     ) -> Result<Self, Problems> {
+        let codes = codes.into_iter().map(|(by, code)| {
+            let one = &content.mods()[by];
+            NewGenerator {
+                name: format!("{}/world", one.folder),
+                mod_id: one.id.clone(),
+                code,
+                questions: Questions::new(Lookup::new(content.clone(), by)),
+            }
+        });
+        Self::start(seed, settings, content.material_count(), codes)
+    }
+
+    fn start(
+        seed: Seed,
+        settings: Settings,
+        materials: usize,
+        codes: impl IntoIterator<Item = NewGenerator>,
+    ) -> Result<Self, Problems> {
         let report = Report::default();
         let mut generators = vec![];
-        for (by, code) in codes {
-            let name = format!("{}/world", content.mods()[by].folder);
-            let lookup = Lookup::new(content.clone(), by);
-            let (started, asked) = start(&*code, seed, &lookup);
-            let started = started.and_then(|started| {
+        for new in codes {
+            let NewGenerator {
+                name,
+                mod_id,
+                code,
+                questions,
+            } = new;
+            let (questions, started) = code.start(seed_of(seed, &mod_id), questions);
+            let problem = questions.problem.clone();
+            let started = problem.map_or(started, Err).and_then(|started| {
                 started.handlers.check()?;
-                Ok(started)
+                Ok((started, questions.finish()?))
             });
             match started {
-                Ok(Started { handlers, copy }) => {
+                Ok((Started { handlers, copy }, asked)) => {
                     let used = Stage::ALL.map(|stage| {
                         let names = handlers.names(stage);
                         names.iter().map(|_| Used::default()).collect()
                     });
                     generators.push(Generator {
                         name,
+                        mod_id,
                         code,
                         handlers: Arc::new(handlers),
-                        lookup,
                         asked,
                         idle: Mutex::new(vec![copy]),
                         used,
@@ -420,17 +582,30 @@ impl Worldgen {
             generators,
             settings,
             seed,
-            materials: content.material_count(),
+            materials,
             plans: Arc::new(Shelf::new(settings.kept_bytes)),
             terrain: Shelf::new(settings.kept_bytes),
         })))
+    }
+
+    /// Everything that a world has to keep for [`Self::from_stored`].
+    pub fn stored(&self) -> StoredWorldgen {
+        let generators = self.0.generators.iter().map(|one| StoredGenerator {
+            mod_id: one.mod_id.clone(),
+            code: one.code.content().into(),
+            asked: one.asked.clone(),
+        });
+        StoredWorldgen {
+            materials: self.0.materials,
+            generators: generators.collect(),
+        }
     }
 
     /// Whether both make the same world.
     pub fn makes_same_as(&self, other: &Self) -> bool {
         let same = |(one, other): (&Generator, &Generator)| {
             // The name is only for messages.
-            one.lookup.id() == other.lookup.id()
+            one.mod_id == other.mod_id
                 && one.code.content() == other.code.content()
                 && one.asked == other.asked
         };
@@ -532,26 +707,25 @@ fn waited<T>(result: Result<T, Missing>) -> Result<T, Failure> {
     })
 }
 
-fn start(code: &dyn Code, seed: Seed, lookup: &Lookup) -> (Result<Started, String>, u64) {
-    let questions = Questions {
-        lookup: lookup.clone(),
-        asked: FixedHasher::default(),
-    };
-    // Otherwise, two mods that use the same names would have trees in the same places.
-    let seed = seed.derive(lookup.id());
-    let (questions, started) = code.start(seed, questions);
-    (started, questions.asked.finish())
+/// Otherwise, two mods that use the same names would have trees in the same places.
+fn seed_of(world: Seed, mod_id: &str) -> Seed {
+    world.derive(mod_id)
 }
 
 impl Generator {
     /// Fails in words for the author of the mod.
     fn new_copy(&self, seed: Seed) -> Result<Box<dyn Running>, String> {
-        let (started, asked) = start(&*self.code, seed, &self.lookup);
-        let started = started.map_err(|why| format!("it does not start again: {why}"))?;
-        if started.handlers != *self.handlers || asked != self.asked {
-            return Err("it is not the same each time it starts".to_owned());
+        let questions = Questions::again(self.asked.clone());
+        let (questions, started) = self.code.start(seed_of(seed, &self.mod_id), questions);
+        if let Some(problem) = questions.problem {
+            return Err(problem);
         }
-        Ok(started.copy)
+        let started = started.map_err(|why| format!("it does not start again: {why}"))?;
+        questions.finish()?;
+        match started.handlers == *self.handlers {
+            true => Ok(started.copy),
+            false => Err(NOT_THE_SAME.to_owned()),
+        }
     }
 }
 
