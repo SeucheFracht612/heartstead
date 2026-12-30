@@ -642,7 +642,8 @@ fn rarely() -> Settings {
 fn tick_until(server: &mut Server, mut done: impl FnMut(&Server) -> bool) {
     let end = Instant::now() + Duration::from_secs(20);
     while !done(server) {
-        assert!(Instant::now() < end, "it takes too long");
+        let broken = server.broken();
+        assert!(Instant::now() < end, "it takes too long: {broken:?}");
         server.tick();
         std::thread::sleep(Duration::from_micros(50));
     }
@@ -951,6 +952,11 @@ fn a_damaged_chunk_ends_the_game_and_stays_as_it_is() {
     for x in [1, 161] {
         set(&mut server, at(x, 2, 3), STONE);
     }
+    // Otherwise, mods would still have to hear of them the next time, which loads both chunks.
+    let heard = two_mods().1.heard;
+    tick_until(&mut server, |server| {
+        server.world().memory.get(heard, Subject::World) == Ok(&Value::Integer(2))
+    });
     server.save().unwrap();
     drop(server);
     // One bit in the second one.
@@ -1010,17 +1016,36 @@ fn open_changed(folder: &Folder, table: Table, change: fn(&mut Raw)) -> Result<S
     Save::open(&folder.0).map_err(|error| error.to_string())
 }
 
+/// As if mods had still to hear of this change: its place, and what was there before.
+fn still_waiting(world: &mut Raw, (at, before): ([i64; 3], u16)) {
+    let list = postcard::to_stdvec(&vec![(0_u32, at, before)]).unwrap();
+    let mut records = world.iter_mut();
+    let waiting = records.find(|(key, _)| key == b"waiting").unwrap();
+    waiting.1 = zstd::encode_all(&*list, 1).unwrap();
+}
+
 #[test]
 fn whatever_no_game_would_have_written_is_refused() {
     let folder = Folder::new();
     let pool = JobPool::new(1, 1000).unwrap();
-    open_folder(&folder, &pool, rarely()).save().unwrap();
+    let mut server = open_folder(&folder, &pool, rarely());
+    let _player = arrive(&mut server, 1);
+    let score = (two_mods().1.score, Subject::Player(PlayerId(1)));
+    let result = server.transact(|transaction| add(transaction, "a", score, 1));
+    result.unwrap();
+    server.save().unwrap();
+    drop(server);
     let file = folder.0.join("world.db");
     let good = fs::read(&file).unwrap();
-    assert!(open_changed(&folder, Table::Materials, |_| {}).is_ok());
+    let load = |table, change| {
+        let mut save = open_changed(&folder, table, change)?;
+        let world = save.world(&two_mods().0, &ABILITIES);
+        world.map_err(|error| error.to_string())
+    };
+    assert!(load(Table::Materials, |_| {}).is_ok());
     let check = |what: &str, table, change| {
         fs::write(&file, &good).unwrap();
-        let why = open_changed(&folder, table, change).map(drop).unwrap_err();
+        let why = load(table, change).map(drop).unwrap_err();
         assert!(why.contains("damaged") && why.contains(what), "{why}");
     };
     let names = "the names of all materials";
@@ -1035,6 +1060,25 @@ fn whatever_no_game_would_have_written_is_refused() {
     check("number 0 of Fields", Table::Fields, |all| {
         all.remove(0);
     });
+    let remembers = "what mods remember";
+    check(remembers, Table::Values, |all| _ = all[0].0.pop());
+    check(remembers, Table::Values, |all| all[0].0 = vec![1, 2, 3]);
+    check("a player", Table::Players, |all| _ = all[0].0.pop());
+    check("a player", Table::Players, |all| {
+        // The first number after the space.
+        all[0].1[1..9].copy_from_slice(&f64::MAX.to_le_bytes());
+    });
+    // Neither this place nor this material exists.
+    let change = "still have to hear of";
+    check(change, Table::World, |all| {
+        still_waiting(all, ([i64::MAX, 0, 0], 0))
+    });
+    check(change, Table::World, |all| {
+        still_waiting(all, ([0, 0, 0], 4))
+    });
+    fs::write(&file, &good).unwrap();
+    let possible = |all: &mut Raw| still_waiting(all, ([0, 0, 0], 3));
+    assert!(load(Table::World, possible).is_ok());
 
     // As if there had been another format before the first one.
     fs::write(&file, &good).unwrap();
