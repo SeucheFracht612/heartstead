@@ -17,6 +17,8 @@ impl Folder {
         let number = COUNT.fetch_add(1, Ordering::Relaxed);
         let name = format!("hs_mod-{}-{number}", std::process::id());
         let path = std::env::temp_dir().join(name);
+        // An older process with the same number may have crashed.
+        _ = fs::remove_dir_all(&path);
         fs::create_dir(&path).unwrap();
         Self(path)
     }

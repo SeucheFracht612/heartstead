@@ -129,6 +129,8 @@ mod tests {
     #[test]
     fn many_can_replace_the_same_file_at_once() {
         let folder = env::temp_dir().join(format!("heartstead-replace-{}", process::id()));
+        // An older process with the same number may have crashed.
+        let _ = fs::remove_dir_all(&folder);
         fs::create_dir(&folder).unwrap();
         let file = folder.join("world.wasm");
         let content = vec![7; 100_000];

@@ -436,6 +436,8 @@ impl Edited {
     fn new(name: &str) -> Self {
         let name = format!("{name}-{}", process::id());
         let new = Self(Path::new(env!("CARGO_TARGET_TMPDIR")).join(name));
+        // An older process with the same number may have crashed.
+        let _ = fs::remove_dir_all(&new.0);
         fs::create_dir_all(new.0.join("sandbox/data")).unwrap();
         for file in ["mod.toml", MATERIALS, PLAYER, WORLD] {
             new.write(file, new.original(file));

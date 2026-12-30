@@ -74,7 +74,10 @@ impl Folder {
         static COUNT: AtomicU32 = AtomicU32::new(0);
         let number = COUNT.fetch_add(1, Ordering::Relaxed);
         let name = format!("hs_server-{}-{number}", std::process::id());
-        Self(std::env::temp_dir().join(name))
+        let path = std::env::temp_dir().join(name);
+        // An older process with the same number may have crashed.
+        let _ = fs::remove_dir_all(&path);
+        Self(path)
     }
 }
 

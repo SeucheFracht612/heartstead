@@ -83,6 +83,8 @@ mod tests {
     #[test]
     fn only_saved_code_is_built_again() {
         let folder = std::env::temp_dir().join(format!("heartstead-play-{}", process::id()));
+        // An older process with the same number may have crashed.
+        let _ = fs::remove_dir_all(&folder);
         let write = |path: &str, content: &str| {
             let path = folder.join(path);
             fs::create_dir_all(path.parent().unwrap()).unwrap();

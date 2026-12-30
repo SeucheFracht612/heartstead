@@ -20,6 +20,8 @@ impl Folder {
         let count = COUNT.fetch_add(1, Ordering::Relaxed);
         let name = format!("hs_persist-{}-{count}", std::process::id());
         let path = std::env::temp_dir().join(name);
+        // An older process with the same number may have crashed.
+        let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(&path).unwrap();
         Self(path)
     }

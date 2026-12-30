@@ -28,6 +28,8 @@ impl Place {
     pub fn new(name: &str) -> Self {
         let name = format!("{name}-{}", process::id());
         let new = Self(Path::new(env!("CARGO_TARGET_TMPDIR")).join(name));
+        // An older process with the same number may have crashed.
+        let _ = fs::remove_dir_all(&new.0);
         for folder in &*MODS {
             new.install(folder);
         }
