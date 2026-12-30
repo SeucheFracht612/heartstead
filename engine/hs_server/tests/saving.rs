@@ -1070,6 +1070,8 @@ fn random_chunks(seed: u64) {
                     let expected = left.get(at).copied().unwrap_or(Left::new(land));
                     assert_eq!(found, expected, "{at:?} {seed} {visit} {step}");
                     seen += 1;
+                } else {
+                    assert!(server.world().memory.chunk(*at).is_none());
                 }
             }
         }
@@ -1094,7 +1096,9 @@ fn chunks_that_wait_for_a_save_have_a_limit() {
                     (SELECT 1 UNION ALL SELECT n + 1 FROM numbers LIMIT 100000)
                     SELECT n FROM numbers); END;";
     tamper(&folder, slow);
-    let mut server = open_folder(&folder, &pool, settings());
+    let mut save = Save::open(&folder.0).unwrap();
+    save.save_all();
+    let mut server = open(save, &pool, settings());
     let all = || (0..40).map(|x| chunk(x, 0, 0));
     let inside = |at: InSpace<ChunkPos>| InSpace {
         space: at.space,
@@ -1368,9 +1372,15 @@ fn whatever_no_game_would_have_written_is_refused() {
     assert!(why.contains("damaged"), "{why}");
 }
 
-/// One mod in this world or a new one. Nothing changes by itself, and `heard` gets all changes that
-/// the mod hears of.
-fn open_with(mut save: Save, pool: &JobPool, one: Source, heard: &Heard<Change>) -> Server {
+/// One mod in this world or a new one, whose land consists of this material. Nothing changes by
+/// itself, and `heard` gets all changes that the mod hears of.
+fn open_with(
+    mut save: Save,
+    pool: &JobPool,
+    one: Source,
+    land: MaterialId,
+    heard: &Heard<Change>,
+) -> Server {
     let about = save.about().cloned().unwrap_or(About {
         seed: Seed(0),
         max_refined: DEFAULT_MAX_REFINED,
@@ -1389,7 +1399,7 @@ fn open_with(mut save: Save, pool: &JobPool, one: Source, heard: &Heard<Change>)
         Ok(())
     });
     server.use_mods(mods_with(content, vec![listener])).unwrap();
-    server.load_with(pool, save, uniform(MaterialId::AIR));
+    server.load_with(pool, save, uniform(land));
     server
 }
 
@@ -1400,7 +1410,7 @@ fn mods_hear_of_materials_by_the_names_that_they_have_now() {
     let heard = Heard::new();
     let two = material("new", true) + &material("old", true);
     let save = Save::open(&folder.0).unwrap();
-    let mut server = open_with(save, &pool, source("a", "", &two), &heard);
+    let mut server = open_with(save, &pool, source("a", "", &two), MaterialId::AIR, &heard);
     server.save().unwrap();
     drop(server);
     let old = |all: &mut Raw| still_waiting(all, ([1, 2, 3], 2));
@@ -1408,7 +1418,7 @@ fn mods_hear_of_materials_by_the_names_that_they_have_now() {
     let names = save.numbers().materials.iter().map(|one| one.name.as_str());
     assert_eq!(names.collect::<Vec<_>>(), ["engine:air", "a:new", "a:old"]);
     let one = material("new", true) + "[renamed.material]\nold = \"new\"\n";
-    let mut server = open_with(save, &pool, source("a", "", &one), &heard);
+    let mut server = open_with(save, &pool, source("a", "", &one), MaterialId::AIR, &heard);
     let mut changes = vec![];
     tick_until(&mut server, |_| {
         changes.extend(heard.take());
@@ -1434,7 +1444,7 @@ fn a_refined_voxel_loses_its_state_if_it_becomes_one_of_its_parts() {
     };
     let all = source("a", "", &some(&["new", "old", "rock"]));
     let save = Save::open(&folder.0).unwrap();
-    let mut server = open_with(save, &pool, all, &Heard::new());
+    let mut server = open_with(save, &pool, all, old, &Heard::new());
     let chunks = [chunk(0, 0, 0), chunk(1, 0, 0)];
     load(&mut server, chunks);
     let [refined, whole] = [at(1, 2, 3), at(33, 2, 3)];
@@ -1465,7 +1475,7 @@ fn a_refined_voxel_loses_its_state_if_it_becomes_one_of_its_parts() {
     let renamed = "[renamed.material]\nold = \"new\"\n";
     let fewer = source("a", "", &(some(&["new", "rock"]) + renamed));
     let save = Save::open(&folder.0).unwrap();
-    let mut server = open_with(save, &pool, fewer, &Heard::new());
+    let mut server = open_with(save, &pool, fewer, old, &Heard::new());
     load(&mut server, chunks);
     for at in [refined, whole] {
         let found = server.world().grid.cell(at).unwrap().solid;
@@ -1474,6 +1484,9 @@ fn a_refined_voxel_loses_its_state_if_it_becomes_one_of_its_parts() {
     assert_eq!(marks(&server), [0, 5].map(Value::Integer));
     let has_state = chunks.map(|at| server.world().memory.chunk(at).is_some());
     assert_eq!(has_state, [false, true]);
+    // Its generator still makes the old one.
+    load(&mut server, [chunk(2, 0, 0)]);
+    assert_eq!(material_at(&server, at(64, 2, 3)), new);
 }
 
 #[test]
@@ -1515,7 +1528,7 @@ fn the_save_knows_what_mods_and_materials_are_like_now() {
         let mut ice = source("a", "", &material("ice", solid));
         let manifest = ice.files.get_mut("mod.toml").unwrap();
         *manifest = manifest.replace("1.0.0", version);
-        let mut server = open_with(save, &pool, ice, &Heard::new());
+        let mut server = open_with(save, &pool, ice, MaterialId::AIR, &Heard::new());
         server.save().unwrap();
         drop(server);
         let save = Save::open(&folder.0).unwrap();
