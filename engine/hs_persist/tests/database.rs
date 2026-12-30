@@ -274,6 +274,27 @@ fn no_damaged_byte_goes_unnoticed() {
     assert!(noticed > 150, "only {noticed} were noticed");
 }
 
+#[test]
+fn a_record_that_has_been_cut_off_is_damaged() {
+    let folder = Folder::new();
+    let mut database = open(&folder.world());
+    let put = |records: &mut Records| records.put(Table::Chunks, b"a", b"1");
+    write(&mut database, put).unwrap();
+    drop(database);
+    let raw = rusqlite::Connection::open(folder.world().join("world.db")).unwrap();
+    let count = "SELECT length(record) FROM chunks";
+    let length: u32 = raw.query_row(count, [], |row| row.get(0)).unwrap();
+    for length in (0..length).rev() {
+        let sql = "UPDATE chunks SET record = substr(record, 1, ?1)";
+        assert_eq!(raw.execute(sql, [length]), Ok(1));
+        let read = open(&folder.world()).reader().get(Table::Chunks, b"a");
+        assert!(
+            matches!(read, Err(SaveError::Damaged(_))),
+            "{length}: {read:?}"
+        );
+    }
+}
+
 /// Without it, nobody could notice a missing record any more.
 #[test]
 fn a_table_that_has_lost_its_checksum_is_damaged() {
