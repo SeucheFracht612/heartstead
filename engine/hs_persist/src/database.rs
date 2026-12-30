@@ -305,6 +305,16 @@ fn crashed() -> SaveError {
 mod tests {
     use super::*;
 
+    /// Only a power failure could show that this is wrong.
+    #[test]
+    fn a_save_waits_until_it_is_on_the_disk() {
+        const FULL: i64 = 2;
+        let database = Database::temporary(1).unwrap();
+        let connection = database.connection.lock().unwrap();
+        let found = connection.pragma_query_value(None, "synchronous", |row| row.get(0));
+        assert_eq!(found, Ok(FULL));
+    }
+
     #[test]
     fn a_full_disk_is_an_error_and_loses_nothing() {
         let mut database = Database::temporary(1).unwrap();

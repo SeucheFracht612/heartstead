@@ -216,17 +216,39 @@ fn no_damaged_byte_goes_unnoticed() {
     let good = fs::read(&file).unwrap();
 
     let mut noticed = 0;
-    for _ in 0..800 {
+    let anywhere = (0..800).map(|_| rng.below(good.len() as u32) as usize);
+    let mut places: Vec<_> = anywhere.collect();
+    // Also in each place where a key is, because they are only a small part of the file. With
+    // another key, a record would seem to have never been there.
+    for (_, key) in model.keys().filter(|(_, key)| key.len() > 3) {
+        let found = (good.windows(key.len()).enumerate()).filter(|(_, bytes)| bytes == key);
+        places.extend(found.map(|(at, _)| at + rng.below(key.len() as u32) as usize));
+    }
+    assert!(places.len() > 800 + 2 * 40, "{}", places.len());
+    for place in places {
         let mut bad = good.clone();
-        let place = rng.below(good.len() as u32) as usize;
         bad[place] ^= 1 << rng.below(8);
         fs::write(&file, &bad).unwrap();
         match Database::open(&folder.world(), FORMAT) {
-            Ok(database) => match everything(&database.reader()) {
-                Ok(found) => assert!(found == model, "byte {place} changes what is read"),
-                Err(SaveError::Damaged(_)) => noticed += 1,
-                Err(error) => panic!("byte {place}: {error}"),
-            },
+            Ok(database) => {
+                let reader = database.reader();
+                // Single records are found in another way than all of them.
+                let one_by_one = model.keys().map(|(table, key)| {
+                    let record = reader.get(*table, key)?;
+                    Ok(record.map(|record| ((*table, key.clone()), record.data)))
+                });
+                let one_by_one: Result<Vec<_>, SaveError> = one_by_one.collect();
+                let one_by_one = one_by_one.map(|all| all.into_iter().flatten().collect());
+                let mut is_noticed = false;
+                for found in [everything(&reader), one_by_one] {
+                    match found {
+                        Ok(found) => assert!(found == model, "byte {place} changes what is read"),
+                        Err(SaveError::Damaged(_)) => is_noticed = true,
+                        Err(error) => panic!("byte {place}: {error}"),
+                    }
+                }
+                noticed += u32::from(is_noticed);
+            }
             Err(error) => {
                 noticed += 1;
                 assert!(
@@ -381,7 +403,8 @@ fn a_copy_is_a_world_like_the_original() {
         record.unwrap().unwrap().data
     };
     assert_eq!(copied("before"), b"1");
-    // Only the newest one stays.
+    // Only the newest one stays, also if the game has crashed while it made another one.
+    fs::write(folder.world().join("before.unfinished"), "half of it").unwrap();
     database.copy("before").unwrap();
     assert_eq!(copied("before"), b"2");
     let files = fs::read_dir(folder.world()).unwrap();
