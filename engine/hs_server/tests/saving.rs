@@ -36,7 +36,7 @@ use hs_server::{
 use hs_sim::movement::{Abilities, Body, Button, Climb, Flight, Input, Mover};
 use hs_world::{
     chunk::{Brick, Chunk, Fluid, Solid},
-    grid::DEFAULT_MAX_REFINED,
+    grid::{DEFAULT_MAX_REFINED, EditError},
     material::MaterialId,
 };
 
@@ -1002,7 +1002,12 @@ fn random_chunks(seed: u64) {
     let mut rng = Rng::new(Seed(seed));
     let folder = Folder::new();
     let pool = JobPool::new(1, 1000).unwrap();
-    let places: Vec<_> = (0..4).map(|x| chunk(x, 0, 0)).collect();
+    // The same places in two spaces.
+    let places = (0..4).map(|number| InSpace {
+        space: SpaceId(number % 2),
+        ..chunk(i64::from(number / 2), 0, 0)
+    });
+    let places: Vec<_> = places.collect();
     // Those that are missing are as the generator makes them.
     let mut left: BTreeMap<InSpace<ChunkPos>, Left> = BTreeMap::new();
     let mut seen = 0;
@@ -1487,6 +1492,115 @@ fn a_refined_voxel_loses_its_state_if_it_becomes_one_of_its_parts() {
     // Its generator still makes the old one.
     load(&mut server, [chunk(2, 0, 0)]);
     assert_eq!(material_at(&server, at(64, 2, 3)), new);
+}
+
+#[test]
+fn every_kind_of_value_comes_back() {
+    let folder = Folder::new();
+    let pool = JobPool::new(1, 1000).unwrap();
+    let kinds = [
+        ("bool", "default = false"),
+        ("integer", "default = 0"),
+        ("number", "default = 0.0"),
+        ("text", "default = \"\""),
+        ("choice", "default = \"low\"\nchoices = [\"low\", \"high\"]"),
+        ("material", "default = \"a:other\""),
+        ("bytes", ""),
+    ];
+    let values = [
+        Value::Bool(true),
+        Value::Integer(i64::MIN),
+        Value::Number(-0.1),
+        Value::Text("\u{e4}\n".into()),
+        Value::Choice("high".into()),
+        Value::Material("a:m".parse().unwrap()),
+        Value::Bytes([0, 255].into()),
+    ];
+    let player = PlayerId(7);
+    let owners = [
+        ("world", Owner::World, Subject::World),
+        ("player", Owner::Player, Subject::Player(player)),
+        ("voxel", Owner::Voxel, Subject::Voxel(at(1, 2, 3))),
+    ];
+    let mut data = material("m", true) + &material("other", true);
+    for (owner, ..) in owners {
+        data += &format!("[state.{owner}.all]\nversion = 1\n");
+        for (kind, rest) in kinds {
+            data += &format!("[state.{owner}.all.fields.{kind}]\ntype = \"{kind}\"\n");
+            // Nobody else knows what bytes mean, so nothing else can be said about them.
+            if !rest.is_empty() {
+                data += &format!("{rest}\nvisible = \"server\"\n");
+            }
+        }
+    }
+    for is_new in [true, false] {
+        let mut save = Save::open(&folder.0).unwrap();
+        if is_new {
+            save.create(About {
+                seed: Seed(3),
+                max_refined: DEFAULT_MAX_REFINED,
+                save_all: false,
+            });
+        }
+        let content = Content::resolve(vec![source("a", "", &data)]).unwrap();
+        let content = Arc::new(content.continuing(save.numbers()).unwrap());
+        let mut world = save.world(&content, &ABILITIES).unwrap();
+        if is_new {
+            let mover = Mover::new(SpaceId::DEFAULT, Body::new(DVec3::ZERO), ABILITIES);
+            world.join(player, mover.unwrap());
+        }
+        let mut server = Server::new(world, rarely(), ABILITIES, |_, _, _| None);
+        server.use_mods(Mods::new(content, []).unwrap()).unwrap();
+        server.load_with(&pool, save, uniform(MaterialId::AIR));
+        load(&mut server, [chunk(0, 0, 0)]);
+        for (_, owner, subject) in owners {
+            for ((kind, _), value) in kinds.iter().zip(&values) {
+                let field = server.world().memory.find(owner, "a:all", kind).unwrap();
+                if is_new {
+                    let result: Result<_, WriteError> = server.transact(|transaction| {
+                        transaction.remember("a", field, subject, value.clone())
+                    });
+                    result.unwrap();
+                }
+                assert_eq!(server.world().memory.get(field, subject), Ok(value));
+            }
+        }
+        server.save().unwrap();
+    }
+}
+
+#[test]
+fn a_world_has_its_own_limit_for_refined_voxels() {
+    let folder = Folder::new();
+    let pool = JobPool::new(1, 1000).unwrap();
+    let mut brick = Brick::filled(MaterialId(1));
+    brick.set(MicroPos::from_index(9).unwrap(), MaterialId::AIR);
+    let mut save = Save::open(&folder.0).unwrap();
+    save.create(About {
+        seed: Seed(3),
+        max_refined: 2,
+        save_all: false,
+    });
+    let mods = source("a", "", &material("m", true));
+    let mut server = open_with(save, &pool, mods.clone(), MaterialId::AIR, &Heard::new());
+    let place = chunk(0, 0, 0);
+    let refine = |server: &mut Server, x: i64| -> Result<bool, WriteError> {
+        server.transact(|transaction| {
+            transaction.set_brick(at(x, 0, 0), MaterialId(1), brick.clone())
+        })
+    };
+    load(&mut server, [place]);
+    assert_eq!([0, 1].map(|x| refine(&mut server, x)), [Ok(true), Ok(true)]);
+    server.save().unwrap();
+    drop(server);
+    let save = Save::open(&folder.0).unwrap();
+    let mut server = open_with(save, &pool, mods, MaterialId::AIR, &Heard::new());
+    load(&mut server, [place]);
+    let expected = EditError::TooManyRefined {
+        chunk: place,
+        limit: 2,
+    };
+    assert_eq!(refine(&mut server, 2), Err(WriteError::Edit(expected)));
 }
 
 #[test]
