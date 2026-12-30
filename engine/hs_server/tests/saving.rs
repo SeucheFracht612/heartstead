@@ -40,7 +40,11 @@ use hs_world::{
     material::MaterialId,
 };
 
-use common::{ABILITIES, Folder, material, patient, script, source, state};
+use common::{
+    ABILITIES, Folder, Heard,
+    land::{Land, worldgen},
+    listener, material, mods_with, patient, script, source, state,
+};
 
 fn at(x: i64, y: i64, z: i64) -> InSpace<VoxelPos> {
     InSpace {
@@ -1094,6 +1098,113 @@ fn whatever_no_game_would_have_written_is_refused() {
     drop(database);
     let why = Save::open(&other.0).map(drop).unwrap_err().to_string();
     assert!(why.contains("damaged"), "{why}");
+}
+
+/// One mod with this data, in this world or a new one. Nothing changes by itself, and `heard` gets
+/// all changes that the mod hears of.
+fn open_with(mut save: Save, pool: &JobPool, data: &str, heard: &Heard<Change>) -> Server {
+    let about = save.about().cloned().unwrap_or(About {
+        seed: Seed(0),
+        max_refined: DEFAULT_MAX_REFINED,
+        save_all: false,
+    });
+    if save.about().is_none() {
+        save.create(about);
+    }
+    let content = Content::resolve(vec![source("a", "", data)]).unwrap();
+    let content = Arc::new(content.continuing(save.numbers()).unwrap());
+    let world = save.world(&content, &ABILITIES).unwrap();
+    let mut server = Server::new(world, rarely(), ABILITIES, |_, _, _| None);
+    let heard = heard.clone();
+    let listener = listener(move |change, _| {
+        heard.add(change);
+        Ok(())
+    });
+    server.use_mods(mods_with(content, vec![listener])).unwrap();
+    server.load_with(pool, save, uniform(MaterialId::AIR));
+    server
+}
+
+#[test]
+fn mods_hear_of_materials_by_the_names_that_they_have_now() {
+    let folder = Folder::new();
+    let pool = JobPool::new(1, 1000).unwrap();
+    let heard = Heard::new();
+    let two = material("new", true) + &material("old", true);
+    let save = Save::open(&folder.0).unwrap();
+    open_with(save, &pool, &two, &heard).save().unwrap();
+    let old = |all: &mut Raw| still_waiting(all, ([1, 2, 3], 2));
+    let save = open_changed(&folder, Table::World, old).unwrap();
+    let names = save.numbers().materials.iter().map(|one| one.name.as_str());
+    assert_eq!(names.collect::<Vec<_>>(), ["engine:air", "a:new", "a:old"]);
+    let one = material("new", true) + "[renamed.material]\nold = \"new\"\n";
+    let mut server = open_with(save, &pool, &one, &heard);
+    let mut changes = vec![];
+    tick_until(&mut server, |_| {
+        changes.extend(heard.take());
+        !changes.is_empty()
+    });
+    let change = Change {
+        at: at(1, 2, 3),
+        before: MaterialId(1),
+    };
+    assert_eq!(changes, [change]);
+}
+
+#[test]
+fn the_save_knows_whether_materials_stop_players_now() {
+    let folder = Folder::new();
+    let pool = JobPool::new(1, 1000).unwrap();
+    for solid in [true, false, true] {
+        let save = Save::open(&folder.0).unwrap();
+        let mut server = open_with(save, &pool, &material("ice", solid), &Heard::new());
+        server.save().unwrap();
+        drop(server);
+        let save = Save::open(&folder.0).unwrap();
+        assert_eq!(save.numbers().materials[1].solid, solid);
+    }
+}
+
+#[test]
+fn the_copy_has_the_land_with_which_the_world_was_opened() {
+    // A mod with this ID makes it.
+    let land = |id: &str| {
+        let content = Content::resolve(vec![source(id, "", &material("m", true))]);
+        let land = Land {
+            begins: [0; 3],
+            plan: Box::new(|_| 0),
+            chunk: Box::new(|_, _| Ok(vec![STONE; LocalPos::COUNT])),
+        };
+        worldgen(&Arc::new(content.unwrap()), land)
+    };
+    let made_by = |folder: &Folder| {
+        let save = Save::open(&folder.0).unwrap();
+        save.land().unwrap().generators[0].mod_id.clone()
+    };
+    let folder = Folder::new();
+    let pool = JobPool::new(1, 1000).unwrap();
+    let file = folder.0.join("before_new_land.db");
+    for (visit, lands) in [vec!["one"], vec!["two", "three"], vec!["four"]]
+        .into_iter()
+        .enumerate()
+    {
+        let mut server = open_folder(&folder, &pool, rarely());
+        for id in &lands {
+            server.use_land(land(id));
+            server.save().unwrap();
+        }
+        drop(server);
+        assert_eq!(made_by(&folder), *lands.last().unwrap());
+        let expected = [None, Some("one"), Some("three")][visit];
+        assert_eq!(file.exists(), expected.is_some());
+        if let Some(expected) = expected {
+            // It is a world like any other.
+            let copy = Folder::new();
+            fs::create_dir_all(&copy.0).unwrap();
+            fs::copy(&file, copy.0.join("world.db")).unwrap();
+            assert_eq!(made_by(&copy), expected);
+        }
+    }
 }
 
 #[test]
